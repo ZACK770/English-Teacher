@@ -1,3 +1,4 @@
+import { spokenHebrewText } from "./spoken-hebrew";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
 import { b64decode, concat, meanSquare } from "./audio";
 import { synthesizeGoogleStandard } from "./pbx-pilot-google";
@@ -545,7 +546,7 @@ export class CascadeLive {
       let spoken = "";
       let speech = Promise.resolve();
       const queueSpeech = (chunk: string) => {
-        const speak = chunk.trim();
+        const speak = spokenHebrewText(chunk.trim());
         if (!speak) return;
         speech = speech.then(async () => {
           await this.speak(speak, signal);

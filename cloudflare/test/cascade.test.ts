@@ -80,6 +80,27 @@ function collectRateLimits(engine: CascadeLive) {
 }
 
 describe("isolated Technoline cascade", () => {
+  it("sends natural spoken Hebrew to TTS while retaining raw model transcript", async () => {
+    const raw = "נעים מאוד, מרים! אני הולך/הולכת עכשיו.";
+    const primary = sse({ choices: [{ delta: { content: raw } }] });
+    const { engine, requests } = fixture(false, false, undefined, 0, undefined, primary);
+    try {
+      await engine.connect();
+      engine.startGreeting("Hello");
+      const transcript: string[] = [];
+      for (;;) {
+        const e = await engine.next();
+        if (e.type === "transcript" && e.role === "tutor") transcript.push(e.text);
+        if (e.type === "turn_complete") break;
+      }
+      expect(transcript.join("")).toContain(raw);
+      const speech = requests.filter(r => r.url.includes("inworld.ai")).map(r => r.body.text).join(" ");
+      expect(speech).toContain("מִרְיָם");
+      expect(speech).toContain("הגיע הזמן להיפרד עכשיו");
+      expect(speech).not.toContain("/");
+    } finally { engine.close(); }
+  });
+
   it("calls Workers' native fetch with the global receiver", async () => {
     const socket = { accept: vi.fn(), send: vi.fn(), addEventListener: vi.fn(), close: vi.fn() };
     const request = vi.fn(function (this: unknown) {
