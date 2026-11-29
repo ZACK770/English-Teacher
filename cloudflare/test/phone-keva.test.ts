@@ -564,6 +564,15 @@ describe("in-call first monthly charge", () => {
     expect(db.sql.prepare("SELECT monthly_agorot,next_date FROM standing_orders").get()).toMatchObject({ monthly_agorot: 11900, next_date: "01/01/2027" });
   });
 
+  it("keeps the renewal on the first of the month across Israel's clock rollback", async () => {
+    vi.setSystemTime(new Date("2027-09-29T21:30:00Z"));
+    const module = await issue();
+    immediateProvider(String(module.category));
+    Object.assign(detail, { CreatedDate: "30/09/2027", KevaNextDate: "28/09/2027" });
+    expect(JSON.stringify(await respond(result))).toContain("התשלום אושר והחבילה נפתחה");
+    expect(providerForms().find(form => form.get("Action") === "UpdateKevaNew")!.get("NextDate")).toBe("01/11/2027");
+  });
+
   it.each(["network", "empty", "unknown", "missing transaction", "amount mismatch"])("holds a %s charge result without deleting or retrying", async failure => {
     const module = await issue();
     const charge = failure === "empty" ? {} : failure === "unknown" ? { Status: "Pending" } : failure === "missing transaction" ? { Status: "OK", Confirmation: "123" }

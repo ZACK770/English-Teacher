@@ -61,14 +61,13 @@ export type VerifiedPhoneCharge = { transactionId: string; confirmation: string;
 const israelDate = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", year: "numeric", month: "2-digit", day: "2-digit" });
 
 export function phoneRenewalSchedule(start: string) {
-  let end = addMonths(start, 1);
-  const [day, month, year] = israelDate.format(new Date(end)).split("/").map(Number);
+  const end = addMonths(start, 1);
+  const date = israelDate.format(new Date(end));
+  const [day, month, year] = date.split("/").map(Number);
   // The phone enrollment uses billing days 1–28. Never advance the renewal.
-  if (day > 28) {
-    const extraDays = new Date(Date.UTC(year, month, 0)).getUTCDate() + 1 - day;
-    end = new Date(Date.parse(end) + extraDays * 86400000).toISOString().replace("Z", "+00:00");
-  }
-  return { end, nextDate: israelDate.format(new Date(end)) };
+  if (day <= 28) return { end, nextDate: date };
+  const nextDate = israelDate.format(new Date(Date.UTC(year, month, 1)));
+  return { end: providerTime(nextDate + " 00:00"), nextDate };
 }
 
 export async function activatePaidKeva(env: Env, row: Record<string, unknown>, kevaId: string, enrollment?: Record<string, any>, immediate?: VerifiedPhoneCharge, knownDetail?: Record<string, any>) {
