@@ -6,7 +6,7 @@ export const googleStandardVoices = [
 ];
 
 export async function synthesizeGoogleStandard(
-  request: typeof fetch, key: string, voice: string, text: string, signal: AbortSignal,
+  request: typeof fetch, key: string, voice: string, text: string, signal: AbortSignal, speakingRate?: number,
 ): Promise<Uint8Array> {
   const response = await request("https://texttospeech.googleapis.com/v1/text:synthesize", {
     method: "POST",
@@ -15,7 +15,7 @@ export async function synthesizeGoogleStandard(
     body: JSON.stringify({
       input: { text },
       voice: { name: voice, languageCode: voice.slice(0, 5) },
-      audioConfig: { audioEncoding: "LINEAR16", sampleRateHertz: 24000 },
+      audioConfig: { audioEncoding: "LINEAR16", sampleRateHertz: 24000, speakingRate },
     }),
   });
   if (!response.ok) throw new Error("google_tts_" + response.status);

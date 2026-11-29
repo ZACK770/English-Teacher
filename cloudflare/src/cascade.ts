@@ -16,6 +16,9 @@ export type CascadeConfig = {
   tuning?: TurnTuning;
   model: string;
   voice: string;
+  speed?: number;
+  temperature?: number;
+  languages?: string[];
 };
 type Setup = {
   setup?: {
@@ -124,7 +127,7 @@ export class CascadeLive {
     });
     socket.addEventListener("close", () => this.close());
     socket.addEventListener("error", () => this.close());
-    const languages = this.setup.inputAudioTranscription?.languageCodes
+    const languages = this.config.languages ?? this.setup.inputAudioTranscription?.languageCodes
       ?.map((language) => language.toLowerCase().split("-")[0])
       .filter((language) => /^[a-z]{2}$/.test(language));
     const terms = this.setup.inputAudioTranscription?.customVocabulary?.slice(0, 100);
@@ -264,7 +267,7 @@ export class CascadeLive {
             { role: "system", content: [system, ...this.context].join("\n\n") }, ...this.history,
           ],
           ...(tools.length ? { tools } : {}),
-          temperature: this.setup.generationConfig?.temperature,
+          temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
           max_tokens: 300, stream: true, stream_options: { include_usage: true }, provider: { sort: "latency" },
         }),
       });
@@ -351,7 +354,7 @@ export class CascadeLive {
     if (this.config.googleKey) {
       const pcm24k = await synthesizeGoogleStandard(
         this.request, this.config.googleKey, this.config.voice, text,
-        AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+        AbortSignal.any([signal, AbortSignal.timeout(12000)]), this.config.speed,
       );
       if (signal.aborted) return;
       this.events.push({ type: "usage", usage: { cascade_tts_usd: Array.from(text).length * 4 / 1_000_000 } });
@@ -363,7 +366,7 @@ export class CascadeLive {
       method: "POST", signal, headers: { Authorization: "Basic " + this.config.inworldKey, "Content-Type": "application/json" },
       body: JSON.stringify({
         text, voiceId: this.config.voice, modelId: "inworld-tts-2-flash",
-        audioConfig: { audioEncoding: "PCM", sampleRateHertz: 24000 },
+        audioConfig: { audioEncoding: "PCM", sampleRateHertz: 24000, speakingRate: this.config.speed },
       }),
     });
     if (!response.ok) throw new Error("inworld_" + response.status);

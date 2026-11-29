@@ -43,14 +43,39 @@ describe("pilot voice lab", () => {
     expect(all).toHaveBeenCalledOnce();
   });
 
+  it("routes extension 888 without an Inworld key and checks the selected speech provider in the call object", async () => {
+    const env = { ...environment(), TEST_TEACHER_CHANNEL_ID: "pilot",
+      PBX_PILOT_SONIOX_KEY: "stt", PBX_PILOT_OPENROUTER_KEY: "llm" };
+    const fetch = vi.fn(async () => new Response("pilot object"));
+    const request = new Request(origin + "/v1/technoline/pilot", { headers: { Upgrade: "websocket" } });
+    const calls = { idFromName: vi.fn(), get: () => ({ fetch }) } as unknown as DurableObjectNamespace;
+    expect(await (await pilot.fetch(request, { ...env, CALLS: calls })).text()).toBe("pilot object");
+    const mixes = { active: { model: "qwen/test", speech: "google", voice: "he-IL-Standard-B" } };
+    const storage = { get: async (key: string) => key === "pilot-settings" ? mixes : undefined };
+    const waitUntil = vi.fn();
+    const db = { prepare: () => ({ bind: () => ({ run: async () => ({}) }) }) } as unknown as D1Database;
+    const callEnv: Env = { ...env, DB: db };
+    const session = new CallSession({ storage, waitUntil } as unknown as DurableObjectState, callEnv);
+    const ready = () => session.fetch(new Request(origin + "/v1/internal/pilot-ready")).then(response => response.json());
+    expect(await ready()).toEqual({ ok: true, configured: false });
+    expect((await session.fetch(request)).status).toBe(503);
+    callEnv.PBX_PILOT_GOOGLE_TTS_KEY = "google";
+    expect(await ready()).toEqual({ ok: true, configured: true });
+    mixes.active.speech = "inworld";
+    expect(await ready()).toEqual({ ok: true, configured: false });
+  });
+
   it("defaults legacy settings to capture and exports the saved mix without provider keys", async () => {
     const env = {
       ...environment(),
       PBX_PILOT_ADMIN_TOKEN: "test-admin",
       PBX_PILOT_OPENROUTER_KEY: "test-provider",
-      DB: { prepare: () => ({ bind: () => ({ first: async () => null }) }) } as unknown as D1Database,
+      DB: { prepare: () => ({ bind: () => ({ first: async () => ({
+        settings_json: JSON.stringify({ vad_silence_ms: 950, custom_instructions: "teacher-only instructions" }),
+      }) }) }) } as unknown as D1Database,
     };
-    const state = { storage: { get: async () => ({ active: { model: "qwen/test", voice: "Amos" } }) } } as unknown as DurableObjectState;
+    const state = { storage: { get: async () => ({ active: { model: "qwen/test", voice: "Amos", speed: 1.2,
+      temperature: 0, languages: ["he", "en"], base_prompt: "private instructions" } }) } } as unknown as DurableObjectState;
     const session = new CallSession(state, env);
     const result = await session.fetch(new Request(origin + "/v1/admin/pilot/settings?export=1", {
       headers: { Authorization: "Bearer test-admin" },
@@ -59,9 +84,13 @@ describe("pilot voice lab", () => {
     expect(config).toMatchObject({
       target: { extension: "1", status: "handoff_only" },
       pipeline: { model: { id: "qwen/test" }, speech: { voice: "Amos" } },
+      voice_mix: { speed: 1.2, temperature: 0, languages: ["he", "en"] },
+      turn_handling: { endpoint_ms: 950 },
       lab_transcript_enabled: true,
     });
     expect(JSON.stringify(config)).not.toContain("test-provider");
+    expect(JSON.stringify(config)).not.toContain("private instructions");
+    expect(JSON.stringify(config)).not.toContain("teacher-only instructions");
   });
 
   it("promotes a saved pilot snapshot and can return the production teacher to Gemini", async () => {
@@ -97,12 +126,15 @@ describe("pilot voice lab", () => {
       transaction: async (fn: any) => fn(storage),
     };
     const env = { ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin", PBX_PILOT_SONIOX_KEY: "stt",
-      PBX_PILOT_OPENROUTER_KEY: "llm", PBX_PILOT_INWORLD_KEY: "tts" };
+      PBX_PILOT_OPENROUTER_KEY: "llm", PBX_PILOT_INWORLD_KEY: "" };
     const session = new CallSession({storage} as unknown as DurableObjectState, env);
     const update = (body: object) => session.fetch(new Request(origin+"/v1/admin/pilot/settings", {
       method:"PUT", headers:{Authorization:"Bearer test-admin"}, body:JSON.stringify(body),
     }));
     const tuning = {energyThreshold:1800,minSoundMs:700,resumeSilenceMs:600};
+    expect((await update({model:"qwen/test",voice:"Amos",tuning})).status).toBe(400);
+    expect(values.size).toBe(0);
+    env.PBX_PILOT_INWORLD_KEY = "tts";
     expect((await update({model:"qwen/test",voice:"Amos",tuning:{...tuning,minSoundMs:1}})).status).toBe(400);
     expect(values.size).toBe(0);
     expect(await (await update({model:"qwen/test",voice:"Amos",tuning})).json()).toMatchObject({active:{tuning}});
