@@ -680,4 +680,18 @@ describe("phone continuity across lessons", () => {
     expect(await saveLearnerName(b, "alice", "אייזיק", [tutor("איך קור", true), tutor("אים לך?", true), answer])).toBe(false);
     expect(await saveLearnerName(b, "alice", "אייזיק", [tutor("תר"), tutor("גמו: איך קור"), tutor("אים לך?", true), answer])).toBe(false);
   });
+  it("accepts explicit Hebrew name corrections, but never infers a name from ordinary speech or an identity drill", async () => {
+    await b.savePreference("alice", { learner_name: "דנה", pace: "slow" });
+    const turns = (text: string, before = 'שלום, דנה! איך אומרים "מודעת דרושים" באנגלית?') => [
+      { role: "tutor", text: before, finished: true }, { role: "learner", text, finished: true },
+    ];
+    expect(await saveLearnerName(b, "alice", "יעל", turns("אני לא דנה, אני יעל."))).toBe(true);
+    expect(await saveLearnerName(b, "alice", undefined, turns("אני לא יודע, אני חושב."), true)).toBe(false);
+    expect(await saveLearnerName(b, "alice", undefined, turns("אני עייפה."), true)).toBe(false);
+    expect(await saveLearnerName(b, "alice", undefined, turns("קוראים לי דנה", "איך אומרים 'קוראים לי דנה' באנגלית?"), true)).toBe(false);
+    expect((await b.loadContext("preferences:alice"))).toMatchObject({ learner_name: "יעל", pace: "slow" });
+    expect(await saveLearnerName(b, "alice", undefined, turns("קוראים לי לאה.", "שלום!"), true)).toBe(true);
+    expect(await saveLearnerName(b, "alice", undefined, turns("שמי תמר.", "שלום!"), true)).toBe(true);
+    expect((await b.loadContext("preferences:alice"))).toMatchObject({ learner_name: "תמר", pace: "slow" });
+  });
 });

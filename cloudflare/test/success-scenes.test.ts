@@ -31,8 +31,10 @@ describe("curriculum-preserving success scenes", () => {
   it("adds scaffold, success and honest assessment to telephone English without changing existing mode or grading", () => {
     const p = plan([target("coffee"),target("water")]);
     const text = lessonInstruction(p,true);
+    expect(text.split("\n")[1]).toMatch(/^SUCCESS-ORIENTED TEACHING/);
+    expect(text).not.toContain("Lead an engaging, economical lesson");
     expect(text).toContain("order a drink politely");
-    expect(text).toContain("State the concrete mini-goal in Hebrew on the first practice turn, before any English example or exercise.");
+    expect(text).toContain("State the concrete mini-goal in Hebrew and set up its scenario on the first practice turn, before any English example or exercise.");
     expect(text).toContain("Praise only by naming what the learner actually said and what it accomplished.");
     expect(text).toContain("do not praise mere repetition");
     expect(text).toContain("Never score immediate repetition of a model utterance, even if correct.");
@@ -45,11 +47,12 @@ describe("curriculum-preserving success scenes", () => {
     expect(successSceneInstruction({...p,language:"yi"})).toBe("");
     expect(successSceneInstruction(plan([]))).toBe("");
   });
-  it("puts cold recall before the concrete goal when review is assigned", () => {
+  it("keeps review inside the phone scene without changing web recall", () => {
     const p = { ...plan([target("coffee"), target("water")]), review_vocabulary_ids: ["coffee"] };
     const text = lessonInstruction(p, true);
     expect(text).toContain('REVIEW FROM PRIOR LESSONS (IDs, not proof of mastery): ["coffee"]');
-    expect(text).toContain("Start practice with the cold recall above, without giving the English answer. State the concrete mini-goal in Hebrew on the first turn after cold recall");
-    expect(text).not.toContain("on the first practice turn, before any English example or exercise");
+    expect(text).toContain("elicit previously practiced words from memory inside the scene, not as a separate opening drill");
+    expect(text).not.toContain("At the start of practice, naturally elicit");
+    expect(lessonInstruction(p, false)).toContain("At the start of practice, naturally elicit");
   });
 });

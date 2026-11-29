@@ -206,6 +206,26 @@ describe("quick teacher direction", () => {
     expect(await b.loadContext("preferences:learner-a")).toMatchObject({ learner_name: "אייזיק" });
   });
 
+  it("persists an explicit school-cascade name correction without a model tool event", async () => {
+    await b.savePreference("learner-a", { learner_name: "Heidi" });
+    const bot = { id: "student", role: "teacher" } as const;
+    const session = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner", null) as any;
+    session.profileId = bot.id; session.customerId = "learner-a"; session.callId = "corrected-name"; session.schoolCascade = true;
+    session.controls = await applyLearnerControls(b, "learner-a", bot, controlsFromSettings(false), undefined, "phone");
+    const events: GeminiEvent[] = [
+      { type: "transcript", role: "tutor", text: 'שלום היי די! איך אומרים "מודעת דרושים" באנגלית?', finished: true },
+      { type: "transcript", role: "learner", text: "אני לא ID, אני יצחק.", finished: true },
+    ];
+    session.ai = { addContext: vi.fn(), next: async () => {
+      if (events.length) return events.shift();
+      session.abort.abort();
+      return { type: "closed" };
+    } };
+    await session.aiToOutput();
+    expect(await b.loadContext("preferences:learner-a")).toMatchObject({ learner_name: "יצחק" });
+    expect(session.ai.addContext).toHaveBeenCalledOnce();
+  });
+
   it("uses the saved level and style for voice controls without starting a second intake", async () => {
     expect((await request("/v1/portal/preferences", tokenA, { trial_setup: "selected", level: "intermediate", personality: "focused" })).status).toBe(200);
     const c = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false));
@@ -1935,6 +1955,19 @@ describe("real learner portal", () => {
     expect(await quickOpening(b, "quick-school")).toContain("ספיקול, פשוט לדבר. אם צריך את התפריט, מספיק לבקש.");
     expect(await quickOpening(b, "quick-translation")).toContain("ספיקול, תרגום. אם צריך את התפריט, מספיק לבקש. מה לתרגם?");
     expect(await runtimeContext(b, "quick-translation")).toContain("navigation request in the caller's own words");
+  });
+
+  it("uses the actual practical scene rather than a generic question in the school greeting", async () => {
+    await b.saveContext("scene-school", { quick_entry: "school" });
+    await b.savePreference("learner-a", { topic: "everyday", level: "beginner" });
+    const c = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false), undefined, "phone");
+    const opening = await quickOpening(b, "scene-school", c.lesson);
+    expect(opening).toContain('"start and finish a short polite conversation"');
+    expect(opening).toContain("state the concrete goal in Hebrew and set up the scenario");
+    expect(opening).not.toContain("פתחו בשאלה אחת שמתאימה לה");
+    await b.saveContext("scene-ad", { quick_entry: "school", entry: "ad" });
+    expect(await quickOpening(b, "scene-ad", c.lesson)).toContain("set up the scenario");
+    expect(await runtimeContext(b, "scene-ad", true)).not.toContain("Beginners practise a useful short English sentence");
   });
 
   it("routes an ad press-1 to the same school teacher with an ad opening, sales tools and a campaign report", async () => {
