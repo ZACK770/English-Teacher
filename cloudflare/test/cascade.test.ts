@@ -216,6 +216,37 @@ describe("isolated Technoline cascade", () => {
     }
   });
 
+  it("ignores an empty successful Whisper result without reporting an outage or retrying", async () => {
+    vi.useFakeTimers();
+    const transcribe = vi.fn<() => Promise<string>>().mockResolvedValueOnce("").mockResolvedValueOnce("Good morning");
+    const report = vi.fn();
+    const request = vi.fn(async (url: string) => url.startsWith("https://stt-rt")
+      ? new Response(null, { status: 429 }) : sse({ choices: [{ delta: { content: "Nice work." } }] }));
+    const engine = new CascadeLive(config, {}, request as typeof fetch, undefined, undefined, undefined, { transcribe, report });
+    const sendSound = () => {
+      engine.sendAudio(new Uint8Array(new Int16Array(3200).fill(3000).buffer));
+      engine.sendAudio(new Uint8Array(19200));
+    };
+    try {
+      const connect = engine.connect();
+      await vi.advanceTimersByTimeAsync(350);
+      await connect;
+      sendSound();
+      expect(await engine.next()).toMatchObject({ type: "voice_activity", activity: "start" });
+      expect(await engine.next()).toMatchObject({ type: "voice_activity", activity: "end" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transcribe).toHaveBeenCalledOnce();
+      expect(report).not.toHaveBeenCalledWith("whisper", expect.any(String));
+      sendSound();
+      expect(await engine.next()).toMatchObject({ type: "voice_activity", activity: "start" });
+      expect(await engine.next()).toMatchObject({ type: "voice_activity", activity: "end" });
+      expect(await engine.next()).toMatchObject({ type: "transcript", role: "learner", text: "Good morning" });
+    } finally {
+      engine.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("retries a refused Inworld request, then speaks via Google for the rest of the same call", async () => {
     vi.useFakeTimers();
     const request = vi.fn(async (url: string) => url.startsWith("https://api.inworld")

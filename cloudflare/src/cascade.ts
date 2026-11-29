@@ -301,10 +301,8 @@ export class CascadeLive {
         try {
           const utterance = await this.fallback!.transcribe!(pcm, this.lifetime.signal);
           if (this.closed) return;
-          if (utterance) {
-            this.hear(utterance);
-            return;
-          }
+          if (utterance) this.hear(utterance);
+          return;
         } catch {
           if (this.closed) return;
           this.fallback!.report("whisper", "whisper_turn_failed");
