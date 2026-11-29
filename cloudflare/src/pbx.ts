@@ -7,7 +7,7 @@ import { canCallWithLessonSummary, normalizePhone, SPEAKCALL_PHONE } from "./cal
 import { type Env, type Settings, HttpError, extensionPath, nowIso, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
 import { PaymentStore, paymentResponse, canPurchaseByPhone, SCHOOL_SALES_PACKAGE_IDS } from "./payments";
 import { ProgressStore } from "./progress";
-import { DEFAULT_TEACHER_NAME, PlanSchema, TeacherSchema, teachersKind } from "./learner";
+import { DEFAULT_TEACHER_NAME, learnerDisplayName, PlanSchema, TeacherSchema, teachersKind } from "./learner";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
 import { recordedHangup, withRecordedAudio } from "./phone-audio";
@@ -173,6 +173,12 @@ async function chooseLearnerTeacher(b: BusinessStore, progress: ProgressStore, s
   return menu("isaacBotChoice", content + " לחזרה הקישו 0.", [...Object.keys(mapping), ...(more ? ["9"] : []), "0"].join(","));
 }
 
+async function adLearnerNameKnown(b: BusinessStore, customerId: string | null, saved?: Record<string, any>) {
+  if (!customerId || customerId.startsWith("anonymous-")) return false;
+  const preferences = saved ?? await b.loadContext("preferences:" + customerId);
+  return !!learnerDisplayName(preferences.learner_name, preferences.learner_name ? undefined : (await b.record("customers", customerId))?.name);
+}
+
 export async function runtimeContext(b: BusinessStore, callId: string, sceneLeads = false): Promise<string> {
   const v = await b.loadContext(callId);
   const lines: string[] = [];
@@ -185,7 +191,7 @@ export async function runtimeContext(b: BusinessStore, callId: string, sceneLead
   if (v.language) lines.push(`Translation target selected in IVR: ${v.language}.`);
   if (v.mode === "free") lines.push("Routing mode: no assigned course selected. Follow the active personal lesson conversation_mode, correction policy and curriculum targets; this routing flag does not select a free-conversation teaching style.");
   if (v.mode === "course") lines.push("Caller chose a structured lesson; follow the assigned course if present, otherwise start with a useful lesson at the learner's level.");
-  const ad = adRuntimeContext(v, sceneLeads);
+  const ad = adRuntimeContext(v, sceneLeads, v.entry === "ad" && await adLearnerNameKnown(b, await b.customerForCall(callId)));
   if (ad) lines.push(ad);
   else if (v.quick_entry === "school") lines.push(PHONE_TUTOR_PITCH);
   return lines.join("\n");
@@ -200,7 +206,7 @@ export async function quickOpening(b: BusinessStore, callId: string, phoneLesson
     return `Say only: "${intro}מה לתרגם?" Then wait for speech, without further explanation.`;
   }
   const practice = phoneLesson && activePhoneSceneOpening(phoneLesson);
-  const ad = adOpening(context, practice);
+  const ad = adOpening(context, practice, context.entry === "ad" && await adLearnerNameKnown(b, customerId, saved));
   if (ad) return ad;
   if (context.quick_entry === "school") {
     const intro = saved.intro_school_seen ? "" : "פתחו בקצרה: ספיקול, פשוט לדבר. אם צריך את התפריט, מספיק לבקש. ";

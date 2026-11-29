@@ -41,6 +41,10 @@ export const DEFAULT_TEACHER_NAME = "יַנקי";
 const FEMALE_VOICES = new Set(["Zephyr", "Kore", "Leda", "Aoede", "Callirrhoe", "Autonoe", "Despina", "Erinome", "Laomedeia", "Achernar", "Gacrux", "Pulcherrima", "Vindemiatrix", "Sulafat"]);
 export const isFemaleVoice = (voice: string) => FEMALE_VOICES.has(voice);
 export const PHONE_SIGNUP_NAME = "לקוח מהטלפון";
+export function learnerDisplayName(preference: unknown, customer: unknown): string {
+  const customerName = String(customer || "").trim();
+  return String(preference || (customerName === PHONE_SIGNUP_NAME ? "" : customerName)).trim().slice(0, 40);
+}
 export const LearnerPreferencesSchema = z.object({
   trial_setup: z.enum(["selected", "skipped"]).optional(),
   personality: personality.optional(),
@@ -124,8 +128,7 @@ export async function applyLearnerControls(
   const teacher = await lessonTeacher(b, customerId, bot.id, p, previewTeacher);
   if (previewTeacher && !teacher) throw new HttpError(404, "המורה לא נמצא.");
   const customer = await b.record("customers", customerId);
-  const customerName = String(customer?.name || "").trim();
-  const learnerName = String(p.learner_name || (customerName === PHONE_SIGNUP_NAME ? "" : customerName)).trim().slice(0, 40);
+  const learnerName = learnerDisplayName(p.learner_name, customer?.name);
   const plan = PlanSchema.safeParse(p.plan);
   const trialSetup = p.trial_setup === "selected" || p.trial_setup === "skipped";
   const intakePending = !plan.success && !teacher && !trialSetup;

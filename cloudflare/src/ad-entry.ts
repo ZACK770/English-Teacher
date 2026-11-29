@@ -57,9 +57,10 @@ export async function registerPirsumfonEntry(b: BusinessStore, callId: string, c
     .bind(AD_ENTRIES, entryId, JSON.stringify({ call_id: callId, customer_id: customerId, campaign: name, new_caller: newCaller, at }), at, at).run();
 }
 
-export function adOpening(context: Record<string, any>, sceneOpening = ""): string | null {
+export function adOpening(context: Record<string, any>, sceneOpening = "", nameKnown = false): string | null {
   if (context.entry !== "ad") return null;
   if (context.ad_new_caller) {
+    if (nameKnown) return 'Say warmly and briefly in Hebrew: "שלום, כאן ספיקול!" Introduce yourself by name; greet the learner by their known name without asking for it. Ask only for their English level before practice. Do not mention a duration, menu or registration in the opening.';
     if (context.pirsumfon_sales) {
       return "This is the caller's first SpeakCall lesson after the Pirsumfon welcome. Say warmly and briefly in Hebrew: \"שלום, כאן ספיקול!\" Introduce yourself by name and ask for their first name only if unknown. Do not mention a duration, menu or registration in the opening.";
     }
@@ -90,17 +91,17 @@ export function hasEligibleSummaryCallResponse(speech: string) {
   return /\p{L}/u.test(response) && !/^(?:לא(?: תודה)?|no(?: thanks| thank you)?|nope)$/i.test(response) && !revokesSummaryCall(response);
 }
 
-export function adRuntimeContext(context: Record<string, any>, sceneLeads = false): string {
+export function adRuntimeContext(context: Record<string, any>, sceneLeads = false, nameKnown = false): string {
   if (context.entry !== "ad") return "";
   const plans = (Object.entries(SALES_PLANS) as [PlanId, { name: string; price: string }][]).map(([id, p]) => `${p.name} (${id}): ${p.price}`).join("; ");
   return [
     "Ad caller flow (authoritative for this call; it replaces the longer first-call intake):",
     context.ad_new_caller
-      ? '- Intake: one question at a time in Hebrew: first name if unknown, then level (רמת בסיס, ביניים או רמה מתקדמת). Ask nothing else before practice; no story request, length, topic, style or teacher gender. On learning level, call save_intake (goal other unless mentioned; learner_name only if given) and immediately start the first-minute practice below. Whenever asked for Hebrew, explain/translate and continue in Hebrew.'
+      ? `- Intake: one question at a time in Hebrew: ${nameKnown ? "the learner's name is already known; never ask for it. Ask only for level" : "first name if unknown, then level"} (רמת בסיס, ביניים או רמה מתקדמת). Ask nothing else before practice; no story request, length, topic, style or teacher gender. On learning level, call save_intake (goal other unless mentioned; learner_name only if given) and immediately start the first-minute practice below. Whenever asked for Hebrew, explain/translate and continue in Hebrew.`
       : "- Returning caller: skip the introductory questionnaire. Continue the lesson; if no level was saved, calibrate briefly in conversation and save the goal and level once known.",
     sceneLeads ? "- First minute: follow the goal and scenario in the active lesson's success-scene instructions." : "- First minute: frame practice in Hebrew, at the stated level and goal. Beginners practise a useful short English sentence; intermediate/advanced learners get a natural, open-ended question to answer in their own English, not a repeat-after-me drill.",
     "- Call start_ad_practice once after the first actual English-practice response, never for greeting, level assessment or intake.",
-    '- At a natural pause, describe the method briefly: "בספיקול לומדים לדבר דרך שיחה. השיטה מזהה מה כדאי לחזק ומתאימה את האימון לנושאים שחשוב לתרגל." Keep it to that one line and return to practice immediately. Demonstrate the method before describing it: connect one concrete successful response or a useful correction to a new, achievable challenge. Use actual evidence, not generic flattery; if the learner has not succeeded yet, show the next attainable step without claiming improvement. Do not make proficiency guarantees.',
+    '- Do not pitch or describe the method during practice. Connect one concrete successful response or a useful correction to a new, achievable challenge. Use actual evidence, not generic flattery; if the learner has not succeeded yet, show the next attainable step without claiming improvement. Do not make proficiency guarantees.',
     '- Only after the application signals 90 seconds of practice and the learner shows interest, ask "באיזו שעה נוח להמשיך מחר?" Call schedule_next_lesson only with explicit agreement and a time/part of day. Only on saved=true, confirm the time and invite registration at speakool.net to practise with saved progress. Never request registration email or claim to register them here.',
     "- Closing: give a short Hebrew recap with one actual result from this call. Do not inflate counts, interrupt practice or hold someone on the line to sell.",
     "- Do not offer to email the lesson summary or collect an email address unprompted. Only on explicit email-delivery request, accept letters/digits, preserving all digits and leading zeros; clarify only ambiguous characters. Call prepare_email with the full address, then say only \"הכתובת היא [address]. הכתובת נכונה?\", digits/symbols in English (zero, one, at, dot). Await explicit yes; corrections require preparing/reading back again. Failed confirmation: retry read-back once or say email was not sent. On accepted read-back, call save_email with the identical address, practised English words and one Hebrew summary sentence before continuing. Only its saved=true permits claiming saved/sent; prepare_email does neither.",
