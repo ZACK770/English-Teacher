@@ -1800,7 +1800,7 @@ describe("real learner portal", () => {
       for (const did of ["0765674487", "0765674429"]) {
         const id = "redial-" + did;
         expect(await dial(id, "school", "1", "0501112233", { PBXdid: did })).toMatchObject({ type: "goTo", goTo: "/7" });
-        expect(await b.loadContext(id)).toMatchObject({ entry: "ad", campaign: "pirsumfon", ad_new_caller: true });
+        expect(await b.loadContext(id)).toMatchObject({ entry: "ad", campaign: "pirsumfon", ad_new_caller: true, primary_teacher_entry: true });
         expect(await quickOpening(b, id)).toContain("first SpeakCall lesson after the Pirsumfon welcome");
         expect(await runtimeContext(b, id)).toContain("Ad caller flow");
       }
@@ -1860,17 +1860,18 @@ describe("real learner portal", () => {
   });
 
   it.each([
-    { lead: "campaign", context: { entry: "ad" }, primary: true },
-    { lead: "offer", context: { offer_call: "offer-id" }, primary: true },
-    { lead: "campaign", context: { entry: "ad" }, primary: false },
-    { lead: "offer", context: { offer_call: "offer-id" }, primary: false },
-  ])("uses the school voice mix for a $lead lead only on the primary entry (primary=$primary)", async ({ context, primary }) => {
+    { lead: "campaign", context: { entry: "ad" }, primary: true, available: true },
+    { lead: "offer", context: { offer_call: "offer-id" }, primary: true, available: true },
+    { lead: "campaign", context: { entry: "ad" }, primary: false, available: true },
+    { lead: "offer", context: { offer_call: "offer-id" }, primary: false, available: true },
+    { lead: "campaign", context: { entry: "ad" }, primary: true, available: false },
+  ])("uses the school voice mix for a $lead lead when configured for the primary entry (primary=$primary, available=$available)", async ({ context, primary, available }) => {
     vi.useFakeTimers();
     const callId = "school-voice";
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
-    const voiceSettings = vi.fn(async () => Response.json({
+    const voiceSettings = vi.fn(async () => Response.json(available ? {
       sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
-    }));
+    } : null));
     env.SCHOOL_VOICE_SETTINGS = { fetch: voiceSettings } as unknown as Fetcher;
     await b.identifyCall("0500000001", callId, "ivr");
     await b.saveContext(callId, { selected_bot: "student", quick_entry: "school", primary_teacher_entry: primary, ...context });
@@ -1884,8 +1885,8 @@ describe("real learner portal", () => {
     for (const task of ["pbxToAi", "aiToOutput", "pacedOutput", "watchdog"]) vi.spyOn(tutor, task).mockResolvedValue(undefined);
     await tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "router-channel", callId, caller: "0500000001" }), null, true);
     expect(voiceSettings).toHaveBeenCalledTimes(primary ? 1 : 0);
-    expect(cascade).toHaveBeenCalledTimes(primary ? 1 : 0);
-    expect(gemini).toHaveBeenCalledTimes(primary ? 0 : 1);
+    expect(cascade).toHaveBeenCalledTimes(primary && available ? 1 : 0);
+    expect(gemini).toHaveBeenCalledTimes(primary && available ? 0 : 1);
   });
 
   it("opens the lesson and translator without dictating a menu phrase", async () => {
@@ -1898,10 +1899,10 @@ describe("real learner portal", () => {
 
   it("routes an ad press-1 to the same school teacher with an ad opening, sales tools and a campaign report", async () => {
     const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/99" } as Env;
-    const call = (id: string, campaign: string) => handleCallback(new Request(`https://x/v1/technoline/ivr/ad?key=cb&PBXcallId=${id}&PBXnum=0765673575&PBXextensionPath=%2F99&PBXphone=0501112233&campaign=${encodeURIComponent(campaign)}`), pbxEnv, settings(pbxEnv), "ad");
+    const call = (id: string, campaign: string, choice = "") => handleCallback(new Request(`https://x/v1/technoline/ivr/ad?key=cb&PBXcallId=${id}&PBXnum=0765673575&PBXextensionPath=%2F99&PBXphone=0501112233&campaign=${encodeURIComponent(campaign)}${choice}`), pbxEnv, settings(pbxEnv), "ad");
     expect((await call("ad-1", "Radio News")).goTo).toBe("/99/7");
     const first = await b.loadContext("ad-1");
-    expect(first).toMatchObject({ entry: "ad", campaign: "radio-news", ad_new_caller: true, quick_entry: "school" });
+    expect(first).toMatchObject({ entry: "ad", campaign: "radio-news", ad_new_caller: true, quick_entry: "school", primary_teacher_entry: true });
     expect(first.selected_bot).toBeTruthy();
     expect(await quickOpening(b, "ad-1")).toContain("Do not mention a duration");
     expect(await quickOpening(b, "ad-1")).not.toContain("עשר הדקות");
@@ -1938,8 +1939,8 @@ describe("real learner portal", () => {
     await b.savePreference(customerId, { intro_school_seen: true });
     expect(await saveIntake(b, customerId, null, { goal: "other", level: "beginner" })).toBe(true);
     await call("ad-2", "radio-news");
-    await call("ad-2", "radio-news");
-    expect((await b.loadContext("ad-2")).ad_new_caller).toBe(false);
+    expect((await call("ad-2", "radio-news", "&isaacTeacher=1")).goTo).toBe("/99/7");
+    expect(await b.loadContext("ad-2")).toMatchObject({ ad_new_caller: false, quick_entry: "school", primary_teacher_entry: true });
     expect(await quickOpening(b, "ad-2")).toContain("returning learner");
     const report = await adCampaignReport(pbxEnv);
     expect(report.campaigns).toEqual([{ campaign: "radio-news", calls: 2, new_callers: 1, returning_callers: 1, lessons_booked: 1, emails: 1, payment_links: 2 }]);
