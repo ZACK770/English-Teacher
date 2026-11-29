@@ -93,7 +93,7 @@ async function load(env: Env) {
     const body = parse(r.body);
     if (r.kind === "customers") people.set(r.id, { ...people.get(r.id), ...body, id: r.id, created_at: people.get(r.id)?.created_at || r.created_at });
     else if (r.kind === "learner-phone-links") aliases.set(phoneKey(body.phone), body.customer_id);
-    else events.push({ ...body, id: r.id, kind: r.kind, at: body.at || r.created_at });
+    else events.push({ ...body, id: r.id, kind: r.kind, at: r.kind === "sales-offers" ? r.created_at : body.at || r.created_at });
   }
   for (const p of phones) { aliases.set(phoneKey(p.phone), p.customer_id); const person = people.get(p.customer_id); if (person && !person.phone) person.phone = p.phone; }
   for (const row of preferences) {
@@ -113,7 +113,10 @@ async function load(env: Env) {
   return { practice, activePackages, familySubscriptions, people, economics, bots: new Map(bots.map(b => [b.id, b.label])), sessions: group(sessions, "student_id"), receipts: group(receipts, "customer_id"), subscriptions: group(subscriptions, "customer_id"), callbacks: group(callbacks, "customer_id"), callbacksById: new Map(callbacks.map(c => [c.id, c])), voicemails: group(voicemails, "customer_id"), events: group(events, "customer_id"), analytics: group(analytics, "customer_id"), paymentOrders: group(paymentOrders, "customer_id"), allPaymentOrders: group(results[19].results, "customer_id"), cardPaymentAvailable };
 }
 type Data = Awaited<ReturnType<typeof load>>;
-const schoolEvents = (data: Data, id: string) => (data.events.get(id) || []).filter(e => !(e.kind === "ivr-events" && ["translator", "start-translation", "languages"].includes(e.route)));
+const schoolEvents = (data: Data, id: string) => (data.events.get(id) || []).filter(e => {
+  if (e.kind === "sales-offers") return !e.test && Date.parse(e.at) >= Date.parse(data.people.get(id)?.created_at);
+  return !(e.kind === "ivr-events" && ["translator", "start-translation", "languages"].includes(e.route));
+});
 function personDetails(data: Data, p: Row) {
   const sessions = (data.sessions.get(p.id) || []).sort((a, b) => a.started_at.localeCompare(b.started_at));
   const events = schoolEvents(data, p.id).sort((a, b) => stamp(a).localeCompare(stamp(b)));
@@ -167,7 +170,7 @@ function journey(data: Data, id: string) {
     if (e.kind === "ivr-events") add(e.kind, e, ROUTE_LABELS[e.route] || "תפריט נוסף", stamp(e), { channel: "phone", route: e.route, input: e.input || {}, destination: e.output?.goTo || null });
     if (e.kind === "ad-entries") add(e.kind, e, "כניסה מפרסומת", stamp(e), { channel: "phone", campaign: e.campaign });
     if (e.kind === "sales-followups") add(e.kind, e, ({ lesson: "בקשה לשיעור חוזר", email: "שמירת דואר אלקטרוני", payment_link: "בקשה לקישור תשלום" } as Row)[e.type] || "פנייה להמשך טיפול", stamp(e), { channel: "phone", status: e.status, plan: e.plan_id, scheduled_at: e.scheduled_at });
-    if (e.kind === "sales-offers" && !e.test) {
+    if (e.kind === "sales-offers") {
       if (e.answered_at) add("sales-offers-answer", e, "מענה לשיחת מכירה", e.answered_at, { channel: "phone" });
       if (e.accepted_at) add("sales-offers-accept", e, "הצעה התקבלה", e.accepted_at, { channel: "phone" });
     }
