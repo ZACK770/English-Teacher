@@ -1,5 +1,9 @@
 import type { Env } from "./env";
 import { googleStandardVoices } from "./pbx-pilot-google";
+import { voiceMixInput } from "./voice-mix";
+
+const previewTuning = voiceMixInput.pick({ speed: true, temperature: true, languages: true,
+  tuning: true, interruption: true, endpointMs: true });
 
 const models = [
   { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B · הקו הנוכחי" },
@@ -67,8 +71,9 @@ async function preview(request: Request, env: Env, googleKey: () => Promise<stri
     return json({ error: "הזן משפט לבדיקה, עד 1000 תווים." }, 400);
   }
   const key = typeof body.key === "string" ? body.key.trim() : "";
-  const speed = typeof body.speed === "number" && body.speed >= 0.5 && body.speed <= 1.5 ? body.speed : undefined;
-  const temperature = typeof body.temperature === "number" && body.temperature >= 0 && body.temperature <= 2 ? body.temperature : undefined;
+  const parsed = previewTuning.safeParse(body);
+  if (!parsed.success) return json({ error: "תמהיל הקול מכיל ערכים מחוץ לטווח הנתמך." }, 400);
+  const { speed, temperature } = parsed.data;
   const signal = AbortSignal.timeout(12_000);
   if (body.mode === "model" && models.some(model => model.id === body.model)) {
     const credential = key || env.PBX_PILOT_OPENROUTER_KEY;
@@ -76,7 +81,7 @@ async function preview(request: Request, env: Env, googleKey: () => Promise<stri
     const start = Date.now();
     const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST", signal, headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: body.model, max_tokens: 240, temperature, messages: [
+      body: JSON.stringify({ model: body.model, max_tokens: 240, temperature: temperature ?? undefined, messages: [
         { role: "system", content: typeof body.prompt === "string" ? body.prompt.slice(0, 4000) : "You are an English tutor. Give a short correction and ask the learner to try again." },
         { role: "user", content: body.text },
       ] }),

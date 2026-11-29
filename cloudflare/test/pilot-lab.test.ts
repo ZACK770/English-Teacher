@@ -193,11 +193,14 @@ describe("pilot voice lab", () => {
     const env = { ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin" };
     const call = new CallSession({ storage: { get: async () => "saved-test-key" } } as unknown as DurableObjectState, env);
     const gateway = { ...env, CALLS: { idFromName: () => "extension-888", get: () => call } as unknown as Env["CALLS"] };
-    const send = (requestOrigin: string, key?: string) => pilot.fetch(new Request(base + "/preview", {
+    const send = (requestOrigin: string, key?: string, tuning: object = {}) => pilot.fetch(new Request(base + "/preview", {
       method: "POST", headers: { Cookie: cookie, Origin: requestOrigin },
-      body: JSON.stringify({ mode: "google", voice: "he-IL-Standard-B", key, text: "שלום" }),
+      body: JSON.stringify({ mode: "google", voice: "he-IL-Standard-B", key, text: "שלום", ...tuning }),
     }), gateway);
     expect((await send("https://example.net")).status).toBe(403);
+    for (const invalid of [{ speed: 1.6 }, { temperature: -1 }, { tuning: { minSoundMs: 1 } }]) {
+      expect((await send(origin, undefined, invalid)).status).toBe(400);
+    }
     expect(synthesize).not.toHaveBeenCalled();
     const response = await send(origin);
     expect(response.status).toBe(200);
