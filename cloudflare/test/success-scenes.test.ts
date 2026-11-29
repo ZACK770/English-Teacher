@@ -34,6 +34,7 @@ describe("curriculum-preserving success scenes", () => {
     expect(text.split("\n")[1]).toMatch(/^SUCCESS-ORIENTED TEACHING/);
     expect(text).not.toContain("Lead an engaging, economical lesson");
     expect(text).toContain("order a drink politely");
+    expect(text).toContain("Accept a sensible unlisted drink");
     expect(text).toContain("State the concrete mini-goal in Hebrew and set up its scenario on the first practice turn, before any English example or exercise.");
     expect(text).toContain("Praise only by naming what the learner actually said and what it accomplished.");
     expect(text).toContain("do not praise mere repetition");
