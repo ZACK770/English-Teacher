@@ -414,6 +414,8 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
         : await reconcilePhoneKeva(env, order.id).catch(() => undefined);
       order = await store.orderForCall(callId);
       if (outcome === "declined") return selectionMenu("isaacPayExit", "הכרטיס לא אושר והמנוי לא נפתח. לחזרה הקישו 0. לשירות הקישו 9.");
+      if (order?.state === "awaiting_settlement" && outcome === "not_charged") return selectionMenu("isaacPayExit", "לא הצלחנו לאמת את מועד החידוש, ולכן לא שלחנו את החיוב הראשון. אל תנסו לשלם שוב לפני בדיקה. לחזרה הקישו 0. לשירות הקישו 9.");
+      if (order?.state === "awaiting_settlement" && outcome === "charged") return selectionMenu("isaacPayExit", "התשלום אושר, אך פתיחת המנוי עדיין בטיפול. אין צורך לשלם שוב. לחזרה הקישו 0. לשירות הקישו 9.");
     }
   }
   if (customerId.startsWith("anonymous-")) return selectionMenu("isaacPayExit", "לרכישת חבילה יש להתקשר ממספר גלוי. לשירות הקישו 9. לחזרה הקישו 0.");

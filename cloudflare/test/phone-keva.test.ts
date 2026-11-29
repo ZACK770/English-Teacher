@@ -80,7 +80,7 @@ function mockRefusalVoice() {
     ? dial(JSON.parse(String(init.body))) : provider(url, init));
   return dial;
 }
-function immediateProvider(category: string, amount = "59", options: { charge?: unknown; update?: unknown; deletion?: string; network?: string } = {}) {
+function immediateProvider(category: string, amount = "59", options: { charge?: unknown; update?: unknown; deletion?: string; network?: string; applyDate?: boolean } = {}) {
   provider(category, amount);
   rows[0].Success = "0";
   Object.assign(detail, { CreatedDate: "22/11/2026", KevaSuccess: "0", KevaNextDate: "22/11/2026", HistoryData: [] });
@@ -88,6 +88,10 @@ function immediateProvider(category: string, amount = "59", options: { charge?: 
     const form = new URLSearchParams(String(init.body)), action = form.get("Action");
     expect(form.get("MosadId")).toBe("7019554");
     expect(form.get("ApiPassword")).toBe("test-key");
+    if (action === "UpdateKevaNew") {
+      expect(form.get("MosadNumber")).toBe("7019554");
+      if (options.applyDate ?? (options.update === undefined && options.network !== action)) detail.KevaNextDate = form.get("NextDate");
+    }
     if (options.network === action) throw new Error("Provider unavailable");
     if (action === "GetKevaJson") return Response.json(rows);
     if (action === "GetKevaId") return Response.json(detail);
@@ -459,9 +463,9 @@ describe("in-call first monthly charge", () => {
     const module = await issue(String(choice));
     immediateProvider(String(module.category), String(amount));
     expect(JSON.stringify(await respond(result))).toContain("התשלום אושר והחבילה נפתחה");
-    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "TashlumBodedNew"]);
+    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "GetKevaId", "TashlumBodedNew"]);
     const order = (await store.orderForCall("phone-hk"))!;
-    expect(Object.fromEntries(providerForms()[2])).toMatchObject({ Action: "TashlumBodedNew", MosadNumber: "7019554", MosadId: "7019554", ApiPassword: "test-key",
+    expect(Object.fromEntries(providerForms()[3])).toMatchObject({ Action: "TashlumBodedNew", MosadNumber: "7019554", MosadId: "7019554", ApiPassword: "test-key",
       KevaId: "54321", Amount: String(amount), Currency: "1", Tashloumim: "1", Tashlumim: "1", JoinToKevaId: "Join", Groupe: "dibura-" + order.id, AjaxId: "dibura-first-" + order.id });
     expect(Object.fromEntries(providerForms()[1])).toMatchObject({ Action: "UpdateKevaNew", KevaId: "54321", NextDate: "22/12/2026" });
     expect(order).toMatchObject({ state: "paid", transaction_id: "987654", confirmation: "0012345", amount_agorot: Number(amount) * 100 });
@@ -478,8 +482,8 @@ describe("in-call first monthly charge", () => {
     immediateProvider(String(module.category), "59", { charge: { Status: "Error", ErrorCode: "033" } });
     expect(await respond(result)).toMatchObject({ name: "isaacPayExit", enabledKeys: "0,9",
       files: [{ text: "הכרטיס לא אושר והמנוי לא נפתח. לחזרה הקישו 0. לשירות הקישו 9." }] });
-    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "TashlumBodedNew", "DeleteKeva"]);
-    expect(providerForms()[3].get("KevaId")).toBe("54321");
+    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "GetKevaId", "TashlumBodedNew", "DeleteKeva"]);
+    expect(providerForms()[4].get("KevaId")).toBe("54321");
     expect((await store.orderForCall("phone-hk"))!.state).toBe("failed");
     expect(counts()).toEqual([0, 0, 0]);
     expect(await respond({ isaacPayExit: "0" })).toMatchObject({ goTo: "/" });
@@ -514,13 +518,14 @@ describe("in-call first monthly charge", () => {
     expect(counts()).toEqual([1, 1, 1]);
   });
 
-  it.each(["refused", "network", "empty"])("does not charge and leaves an open issue for a %s NextDate update", async failure => {
+  it.each(["refused", "network", "empty", "ack-only"])("does not charge if a %s NextDate update cannot be verified", async failure => {
     const module = await issue();
-    immediateProvider(String(module.category), "59", failure === "network" ? { network: "UpdateKevaNew" } : { update: failure === "empty" ? {} : { Result: "Error" } });
-    expect(JSON.stringify(await respond(result))).toContain("בקרוב לאחר קבלת האישור");
+    immediateProvider(String(module.category), "59", failure === "network" ? { network: "UpdateKevaNew" }
+      : { update: failure === "empty" ? {} : { Result: failure === "ack-only" ? "OK" : "Error" } });
+    expect(JSON.stringify(await respond(result))).toContain("לא שלחנו את החיוב הראשון");
     expect((await store.orderForCall("phone-hk"))!.state).toBe("awaiting_settlement");
     expect(counts()).toEqual([0, 0, 0]);
-    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew"]);
+    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "GetKevaId"]);
     expect(db.sql.prepare("SELECT kind,status FROM payment_issues WHERE kind='phone_keva_next_date'").get()).toEqual({ kind: "phone_keva_next_date", status: "open" });
     await respond(result);
     expect(actions()).not.toContain("TashlumBodedNew");
@@ -530,6 +535,18 @@ describe("in-call first monthly charge", () => {
     await syncKevas(env, true);
     expect(counts()).toEqual([1, 1, 1]);
     expect(actions()).not.toContain("TashlumBodedNew");
+  });
+
+  it("verifies a month-end renewal even when the update reply is lost, and charges only once", async () => {
+    vi.setSystemTime(new Date("2026-11-29T16:52:00Z"));
+    const module = await issue("2");
+    immediateProvider(String(module.category), "119", { network: "UpdateKevaNew", applyDate: true });
+    Object.assign(detail, { CreatedDate: "29/11/2026", KevaNextDate: "28/11/26" });
+    expect(JSON.stringify(await respond(result))).toContain("התשלום אושר והחבילה נפתחה");
+    await respond(result);
+    expect(actions().filter(action => action === "TashlumBodedNew")).toHaveLength(1);
+    expect(providerForms().find(form => form.get("Action") === "UpdateKevaNew")!.get("NextDate")).toBe("01/01/2027");
+    expect(db.sql.prepare("SELECT monthly_agorot,next_date FROM standing_orders").get()).toMatchObject({ monthly_agorot: 11900, next_date: "01/01/2027" });
   });
 
   it.each(["network", "empty", "unknown", "missing transaction", "amount mismatch"])("holds a %s charge result without deleting or retrying", async failure => {
