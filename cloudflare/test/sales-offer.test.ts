@@ -846,6 +846,18 @@ describe("sales offers", () => {
     expect(await handleCallback(ordinary, env, settings(env), "main"))
       .not.toMatchObject({ name: "isaacOffer" });
   });
+
+  it("marks offer practice from the main menu as the primary school entry", async () => {
+    await answered();
+    Object.assign(env, { SALES_OFFER_SKIP_PRACTICE: "0", TLIVR_CALLBACK_SECRET: "cb", TLIVR_PROJECT_ENABLED: "true", TLIVR_PROJECT_PATH: "/", TLIVR_SYSTEM_PHONE: "0765673575" });
+    await new ProgressStore(b.db).createBot({
+      id: "teacher", label: "Teacher", role: "teacher", description: "", audience: "general",
+      channel_id: "teacher-channel", enabled: true, phone_enabled: true, web_enabled: true,
+    }, controlsFromSettings(false));
+    const request = new Request("https://example.test/v1/technoline/ivr/main?key=cb&PBXnum=0765673575&PBXextensionPath=/&PBXphone=0501111111&PBXcallId=call");
+    expect(await handleCallback(request, env, settings(env), "main")).toMatchObject({ type: "goTo", goTo: "/7" });
+    expect(await b.loadContext("call")).toMatchObject({ offer_call: offerId, quick_entry: "school", primary_teacher_entry: true });
+  });
 });
 
 

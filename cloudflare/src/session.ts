@@ -288,10 +288,10 @@ export class TutorSession {
       const callContext = await this.b.loadContext(this.callId);
       this.offerCall = !!callContext.offer_call && !this.portal;
       const adCall = callContext.entry === "ad";
-      let schoolVoiceSource = "cascade_not_applicable";
-      if (!cascadePilot && shared && !this.portal && bot.role === "teacher" && callContext.primary_teacher_entry &&
-          callContext.quick_entry === "school" && !adCall && !this.offerCall) {
-        schoolVoiceSource = "settings_binding_missing";
+      const schoolVoiceRequired = !cascadePilot && shared && !this.portal && bot.role === "teacher" &&
+        callContext.primary_teacher_entry && callContext.quick_entry === "school";
+      let schoolVoiceSource = "settings_binding_missing";
+      if (schoolVoiceRequired) {
         const selected = await this.env.SCHOOL_VOICE_SETTINGS?.fetch("https://internal.invalid/settings", {
           signal: AbortSignal.timeout(1500),
         }).then(async response => {
@@ -366,6 +366,12 @@ export class TutorSession {
         return;
       }
       if (this.abort.signal.aborted) return;
+      if (schoolVoiceRequired && !this.cascadeConfig && allowance.mode !== "basic") {
+        this.reason = "call_failed";
+        this.finalMessage = CALL_FAILURE_MESSAGE;
+        await this.latency("school_voice_unavailable", { source: schoolVoiceSource }).catch(() => {});
+        return;
+      }
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
       this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain });
       if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stop(reason), { paid });
@@ -399,9 +405,6 @@ export class TutorSession {
           const selected = await geminiKeyForCall(this.env, this.callId, adCall);
           this.s = { ...this.s, geminiKey: selected.key };
           await this.latency("gemini_connect_started", { tier: selected.tier });
-          if (callContext.primary_teacher_entry && !this.portal) {
-            await this.latency("school_voice_selected", { model: this.controls.model, voice: this.controls.voice, speech: "Gemini Live", source: schoolVoiceSource });
-          }
         } else await this.latency("cascade_connect_started", {
           tuning: resolveTurnTuning(this.cascadeConfig.tuning),
           interruption: this.cascadeConfig.interruption,

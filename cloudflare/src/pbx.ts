@@ -329,12 +329,11 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
     result = pirsumfonWelcome();
   }
   else if (route === "quota" && !p.isaacQuota && await b.schoolPaymentBlocked(customerId)) result = menu("isaacQuota", PAYMENT_FAILED_MESSAGE + ". לתמיכה הקישו 4. לתפריט הראשי הקישו 0.", "0,4");
-  else if (route === "ad" && p.isaacTeacher !== undefined) result = ivrResponse("school", p, copy, s.projectPath);
-  else if (route === "ad") result = await startAdEntry(b, progress, s, callId, customerId, p.campaign);
-  else if (offerEntry || (route === "main" && p.isaacMain === "1") || (route === "school" && [undefined, "1"].includes(p.isaacTeacher)) || (route === "mode" && ["1", "2"].includes(p.isaacMode))) {
+  else if (route === "ad" && p.isaacTeacher !== undefined && p.isaacTeacher !== "1") result = ivrResponse("school", p, copy, s.projectPath);
+  else if (route === "ad" || offerEntry || (route === "main" && p.isaacMain === "1") || (route === "school" && [undefined, "1"].includes(p.isaacTeacher)) || (route === "mode" && ["1", "2"].includes(p.isaacMode))) {
     await b.saveContext(callId, { primary_teacher_entry: system.phone === SPEAKCALL_PHONE &&
-      (path === extensionPath(system.base, "/1") || (route === "main" && p.isaacMain === "1")) });
-    result = await startSchool(b, progress, s, callId, customerId);
+      (route === "ad" || !!offerEntry || path === extensionPath(system.base, "/1") || (route === "main" && p.isaacMain === "1")) });
+    result = route === "ad" ? await startAdEntry(b, progress, s, callId, customerId, p.campaign) : await startSchool(b, progress, s, callId, customerId);
   } else if ((route === "translator" && [undefined, "1", "START"].includes(p.isaacTranslation)) || route === "start-translation" || (route === "languages" && Object.hasOwn(languages, p.isaacLanguage))) {
     result = await startTranslation(b, progress, s, callId, customerId);
   } else if (route === "teachers" || route === "bots") result = await chooseTeacher(b, progress, s, p, callId, customerId, route === "bots");
