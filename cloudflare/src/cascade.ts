@@ -541,12 +541,12 @@ export class CascadeLive {
         void speech.catch(() => {});
       };
       const attempt = model === this.config.model ? "primary" : "fallback";
-      let rateLimited = false;
+      let providerError = false;
       try {
         const response = await reply(model);
         if (!response.ok) {
+          providerError = true;
           if (response.status === 429) {
-            rateLimited = true;
             void this.reportRateLimit(response, attempt);
           } else void response.body?.cancel().catch(() => {});
           throw new Error("openrouter_" + response.status);
@@ -555,7 +555,8 @@ export class CascadeLive {
           if (!line.startsWith("data:") || line === "data: [DONE]") continue;
           const event = JSON.parse(line.slice(5).trim());
           if (event.error) {
-            rateLimited = event.error.code === 429 || event.error.metadata?.error_type === "rate_limit_exceeded";
+            providerError = true;
+            const rateLimited = event.error.code === 429 || event.error.metadata?.error_type === "rate_limit_exceeded";
             if (rateLimited) this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported: !!(event.provider || event.error.metadata?.provider_name) });
             throw new Error("openrouter_stream");
           }
@@ -587,7 +588,7 @@ export class CascadeLive {
         if (signal.aborted) return;
         const failedAt = Date.now();
         if (attempt === "primary") {
-          if (!rateLimited) throw error;
+          if (!providerError) throw error;
           if (!fullText && !calls.size) {
             limitedSince = failedAt;
             model = model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini";

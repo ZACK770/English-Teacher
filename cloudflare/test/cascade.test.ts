@@ -284,8 +284,9 @@ describe("isolated Technoline cascade", () => {
       vi.useRealTimers();
     }
   });
-  it.each(["HTTP", "SSE"])("tries a different model on %s 429 without restarting speech or losing tool calls", async format => {
-    const primary = format === "SSE" ? sse({ provider: "Google AI Studio", error: { code: 429 } }) : undefined;
+  it.each([["HTTP", 429], ["SSE", 429], ["HTTP", 503], ["SSE", 502]] as const)("tries a different model on %s %i without restarting speech or losing tool calls", async (format, code) => {
+    const primary = format === "SSE" ? sse({ provider: "Google AI Studio", error: { code } })
+      : code === 429 ? undefined : new Response(null, { status: code });
     const { engine, requests, socket } = fixture(false, false, undefined, primary ? 0 : 1, undefined, primary);
     await engine.connect();
     try {
@@ -301,7 +302,8 @@ describe("isolated Technoline cascade", () => {
         if (event.type === "turn_complete") break;
       }
       expect(events).toContain("audio");
-      expect(await output.rateLimits(1)).toEqual([{ type: "cascade_rate_limited", attempt: "primary", upstreamReported: true }]);
+      expect(await output.rateLimits(code === 429 ? 1 : 0)).toEqual(code === 429
+        ? [{ type: "cascade_rate_limited", attempt: "primary", upstreamReported: true }] : []);
       expect(socket.close).not.toHaveBeenCalled();
       const replies = requests.filter(({ url }) => url.startsWith("https://openrouter"));
       expect(replies.map(({ body }) => body.model)).toEqual(["mock", "openai/gpt-4.1-mini", "openai/gpt-4.1-mini"]);
