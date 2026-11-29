@@ -11,6 +11,7 @@ const earlyClose = "החיבור לשיחה נסגר לפני שהמורה הת�
 const micPermission = "כדי לדבר כאן צריך לאפשר גישה למיקרופון בדפדפן.";
 const callErrors: Record<string, string> = {
   call_failed: connectionError,
+  gemini_reconnect_exhausted: "החיבור לשיחה נקטע. אפשר לנסות שוב או להתקשר לקו.",
   content_blocked: CONTENT_BLOCKED_MESSAGE,
   content_suspended: CONTENT_SUSPENDED_MESSAGE,
   access_blocked: "הגישה לשיחה אינה זמינה כרגע. ההתקדמות נשמרה. לבחירת מסלול: אפשר לחייג 076-5673575 ולהקיש 3.",

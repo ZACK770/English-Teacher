@@ -889,7 +889,7 @@ export class TutorSession {
     if (this.abort.signal.aborted) return;
     this.reason = "gemini_reconnect_exhausted";
     this.geminiFailure = "Gemini reconnect exhausted: " + this.lastGeminiError;
-    this.finalNotice = "fault";
+    if (!this.portal && !this.pilotBrowser) this.finalNotice = "fault";
     await this.progress.logDiagnostic(this.profileId, this.callId, this.reason, { attempts: this.reconnectAttempts }).catch(() => {});
   }
 

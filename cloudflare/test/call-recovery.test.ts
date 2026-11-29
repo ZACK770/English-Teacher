@@ -296,13 +296,14 @@ it.each([{ history: [] }, { history: [{ role: "learner", text: "hello" }] }])("p
   } });
 });
 
-it("unexpected closure retries twice, records exhaustion, and selects a spoken apology", async () => {
+it.each([false, true])("unexpected closure retries twice and records exhaustion (browser=%s)", async browser => {
   const { tutor } = session();
+  if (browser) tutor.portal = { customerId: "learner", teacherId: "" };
   tutor.ai.next = vi.fn().mockResolvedValue({ type: "closed" });
   const connect = vi.spyOn(GeminiLive.prototype, "connect").mockRejectedValue(new Error("offline"));
   await tutor.aiToOutput();
   expect(connect).toHaveBeenCalledTimes(2);
-  expect(tutor.finalNotice).toBe("fault");
+  expect(tutor.finalNotice).toBe(browser ? null : "fault");
   expect(tutor.reason).toBe("gemini_reconnect_exhausted");
   expect(tutor.failureStarted).not.toBeNull();
   expect(tutor.progress.logDiagnostic).toHaveBeenCalledWith("", "", "gemini_reconnect_exhausted", { attempts: 2 });
