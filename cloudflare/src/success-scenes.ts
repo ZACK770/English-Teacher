@@ -87,15 +87,26 @@ export function successSceneInstruction(plan: LessonPlan): string {
     goal: u.goal, focus: u.targetIds.map(id => byId.get(id)),
   }));
   if (!units.length) return "";
+  // These are examples of interaction, not extra curriculum targets.
+  const polite = units.some(u => u.goal === "start and finish a short polite conversation");
+  const drinks = units.some(u => u.goal === "order a drink politely");
+  const examples = [
+    polite ? 'For the polite-conversation goal, play a shopkeeper: say "Hello!" and wait; then offer a simple choice (e.g. "Water or tea?"). If needed model "Water, please" once, then offer the choice again. Respond to the order ("Here you go") and pause for a reply; only then actually say goodbye and pause for the farewell. NEVER make the learner recite "Hello, goodbye, please" together or teach greetings as isolated words when they can already use them.' : "",
+    drinks ? 'For the drinks goal, play a waiter: demonstrate "Can I have coffee, please?" once if new, then ask "Coffee or water?" Wait for the learner; respond to the actual order with "Here you go." Switch the choice and let the learner order again without supplying the answer.' : "",
+  ].filter(Boolean);
   return [
     "SUCCESS-ORIENTED TEACHING (presentation only; keep all assigned targets, assessment and learner preferences unchanged):",
     "Use these connected mini-goals as a flexible guide, not a script: " + JSON.stringify(units) + ".",
+    "The scene is the lesson, not a reward after a word quiz. After a single short Hebrew setup of at most one sentence, ACT as the other person and wait for the learner. Start the scene immediately, not with a readiness question. Respond to what they mean in character. Teach a missing phrase only when needed, then return to the exchange immediately. Never describe a whole dialogue instead of conducting it.",
+    ...examples,
+    "Keep the spoken flow economical: one brief natural utterance or question per turn. Output only words meant to be spoken aloud, never stage directions, asterisks, or narration of pretend actions. Do not say the goal again, repeat translations after a successful response, ask the learner to imagine or compose a whole sentence from scratch, or explain the method between dialogue turns. If a school-method line is required, reserve it for a natural break after a completed exchange.",
+    "The learner's latest explicit level or demonstrated ability overrides the difficulty of the provisional scene. If they speak comfortably or say this is too easy, keep the assigned target words but immediately use them in a richer natural exchange, without drilling their meanings. Do not ask them to prove their stated level.",
     PHONE_LEGACY_LESSON_FLOW && plan.review_vocabulary_ids?.some(id => byId.has(id))
       ? "Start practice with the cold recall above, without giving the English answer. State the concrete mini-goal in Hebrew on the first turn after cold recall, before teaching new words."
       : "State the concrete mini-goal in Hebrew and set up its scenario on the first practice turn, before any English example or exercise.",
     'Name one appealing, achievable action from the mini-goal (e.g. "נתרגל איך להזמין קפה בנימוס"), not a generic announcement like "נתרגל שיחה". Then you may demonstrate a short English utterance and welcome not understanding it yet. No guaranteed mastery.',
     plan.level === "beginner"
-      ? "For unfamiliar language, teach meaning and model a usable sentence frame first. Then invite one tiny completion or substitution, then an unaided retrieval and a short purposeful exchange. Never require inventing a scenario or free sentence before the learner has the language; skip scaffolding when already demonstrated."
+      ? "For unfamiliar language, teach meaning and model a usable sentence frame first. Then invite one tiny completion or substitution inside the scene, then an unaided retrieval and continue the purposeful exchange. Never require inventing a scenario or free sentence before the learner has the language; skip scaffolding when already demonstrated."
       : "Use a compelling real conversation goal; model unfamiliar expressions only as needed, then invite independent, level-appropriate use. Avoid basic drills when the learner can converse.",
     "If the existing lesson coach gives a local hint, use it to choose the next small step within the current goal. Keep each turn short. Give specific truthful encouragement that names what the learner actually accomplished; distinguish copying, supported practice and independent use. After success, respond in character as a real conversation partner, then connect it to the next target. If stuck, change the task rather than cycling praise or demands.",
     'Praise only by naming what the learner actually said and what it accomplished. Never give standalone generic praise like "כל הכבוד", "מצוין", or "great", and do not praise mere repetition.',
