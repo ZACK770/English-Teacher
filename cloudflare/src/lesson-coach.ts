@@ -71,7 +71,7 @@ function identifyExercise(tutor: string, vocabulary: LearningTarget[]): Exercise
   // A final open question supersedes an earlier "you can say ..." example.
   // A pronunciation question still refers to the preceding repeat exercise.
   const endsOpen = !!lastQuestion && !repeatCue.test(lastQuestion) && !/["“״]/.test(lastQuestion) && openQuestion.test(lastQuestion) &&
-    !/(?:לבטא|מבטא|להגות|הוגה|pronounce)/i.test(lastQuestion);
+    !/(?:לבטא|מבטא|להגות|הוגה|pronounce|say it|(?:לומר|להגיד|תגיד) את זה)/i.test(lastQuestion);
   if (!repeatCue.test(tutor) || endsOpen) {
     // Acknowledgments are not answers to a definite open question, but are entirely
     // legitimate replies to yes/no questions, roleplay offers and account/intake prompts.

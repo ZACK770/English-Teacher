@@ -196,6 +196,8 @@ describe("independent final-transcript lesson coach", () => {
   });
   it("treats an open use-it question after an example as open, not a repeat", () => {
     const c = coach(); c.tutorCompleted('אפשר לומר "water". איך היית משתמש בזה במשפט על המשפחה שלך?');
-    expect(c.observeLearner("My family drinks a lot.").outcome).not.toBe("unmatched_repeat");
+    expect(c.observeLearner("Big family.").outcome).not.toBe("unmatched_repeat");
+    const d = coach(); d.tutorCompleted('ננסה לומר "water". How would you say it out loud?');
+    expect(d.observeLearner("water")).toMatchObject({ outcome: "repeated", target_id: "travel.water" });
   });
 });
