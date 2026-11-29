@@ -5,12 +5,10 @@ import { CallReviewsPanel } from './CallReviewsPanel';
 import { mergeTranscriptSegments } from './transcript';
 import { VoicemailInbox } from './VoicemailInbox';
 import { SubscriptionPanel } from '../portal/SubscriptionPanel';
-import { AnalyticsView } from './AnalyticsView';
 import { CrmBehaviorPanel } from './CrmBehaviorPanel';
-import { AdCampaignsPanel } from './AdCampaignsPanel';
 import { CrmCostsPanel } from './CrmCostsPanel';
 import { CrmAiCostDetails, CrmCallMix, type CallEngineDetails } from './CrmCallMix';
-import { PracticeCard, ReturningPractice, type Practice } from './CrmPractice';
+import { PracticeCard, type Practice } from './CrmPractice';
 import { TeacherSettingsPanel } from './TeacherSettingsPanel';
 import { ResetTrialButton } from './ResetTrialButton';
 import { ContentSafetyPanel } from './ContentSafetyPanel';
@@ -218,7 +216,8 @@ export function CrmPage() {
   }, []);
   const id = location.pathname.startsWith(base + '/') ? location.pathname.slice(base.length + 1).replace(/\/$/, '') : '';
   const requested = new URLSearchParams(location.search).get('view');
-  const view = id ? 'people' : requested && workspaceTitles[requested] ? requested : !requested && !location.search ? 'today' : 'people';
+  const analyticsSection = requested === 'site' || requested === 'ads' || requested === 'returning' ? requested : undefined;
+  const view = id ? 'people' : analyticsSection ? 'analytics' : requested && workspaceTitles[requested] ? requested : !requested && !location.search ? 'today' : 'people';
   const loadsCustomers = view === 'people';
   const params = new URLSearchParams(location.search);
   const [access, setAccess] = useState(params.get('access') || '');
@@ -270,14 +269,13 @@ export function CrmPage() {
   return <div className="crm-root"><Workspace base={base} view={view} owner={identity?.role === 'owner'} customerName={id ? card?.name : undefined}>
     {view === 'active-calls' && <><div className="crm-title-row"><div><div className="crm-eyebrow">בזמן אמת</div><h1>שיחות פעילות</h1><p className="crm-muted">תמלול ומדידות מהשיחה · רענון בכל 3 שניות</p></div></div><ActiveVoiceCalls /></>}
     {view === 'today' && <><div className="crm-title-row"><div><div className="crm-eyebrow">מרכז העבודה</div><h1>לטיפול היום</h1><p className="crm-muted">הלקוחות, המשימות וההמשך שדורשים תשומת לב.</p></div><a className="crm-button" href={base+'?view=people'}>כל הלקוחות ←</a></div><CarePanel request={api} base={base} /></>}
-    {view === 'returning' && <ReturningPractice request={api} owner={identity?.role === 'owner'} base={base} />}
     {view === 'costs' && <CrmCostsPanel request={api} base={base} />}
     {view === 'payments' && <PaymentsWorkspace key={location.search} base={base} />}
     {view === 'teachers' && <><TeacherSettingsPanel request={api} />{identity?.role === 'owner' && <ContentSafetyPanel request={api} />}</>}
     {view === 'voice-lab' && (identity?.role === 'owner' ? <><div className="crm-title-row"><div><div className="crm-eyebrow">ניסוי · מדידה · פרסום</div><h1>מעבדת הקול</h1><p className="crm-muted">כוונון שלוחה 888, מעקב שיחות ובחירת הגרסה לשלוחה 1.</p></div><a className="crm-button" href={base+'?view=teachers'}>הנחיות המורים ←</a></div><iframe className="sc-voice-lab" title="מעבדת הקול — הגדרות ושיחות אמת" src={prefix+'/dashboard/pilot-888?'+new URLSearchParams({embedded:'1',...(new URLSearchParams(location.search).get('channel') ? {channel:new URLSearchParams(location.search).get('channel')!} : {})})} /></> : <p className="crm-empty">מעבדת הקול זמינה לבעלי החשבון.</p>)}
-    {view === 'site' && <AnalyticsView />}{view === 'ads' && <AdCampaignsPanel />}{view === 'messages' && <VoicemailInbox />}
+    {view === 'messages' && <VoicemailInbox />}
     {view === 'call-reviews' && (identity?.role === 'owner' ? <CallReviewsPanel request={api} /> : <p className="crm-empty">סקירת השיחות זמינה לבעלי החשבון בלבד.</p>)}
-    {view === 'analytics' && <CrmBehaviorPanel request={api} base={base} />}
+    {view === 'analytics' && <CrmBehaviorPanel request={api} base={base} owner={identity?.role === 'owner'} legacySection={analyticsSection} />}
     {notice && <div className="crm-notice" role="status">{notice}</div>}
     {loadsCustomers && error && <div role="alert" className="crm-error">{error} <button className="crm-button" onClick={() => setRetry(retry + 1)}>ניסיון חוזר</button></div>}
     {view === 'people' && (id ? <>

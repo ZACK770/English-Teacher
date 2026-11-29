@@ -672,6 +672,21 @@ describe("sales offers", () => {
     await enterSalesOffer(b, env, "call", "learner");
     expect(await b.loadContext("call")).toEqual({});
   });
+  it("keeps a legacy test payment marked when the offer reconnects on another call", async () => {
+    await answered();
+    env.SALES_OFFER_TEST_PHONES = "0501111111";
+    const offer = await b.record("sales-offers", offerId);
+    await b.save("sales-offers", { ...offer, test: true }, offerId);
+    const order = sql.prepare(`INSERT INTO payment_orders
+      (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at)
+      VALUES (?,?,'learner','school-offer-week','{}',2000,0,'paid',?,?)`);
+    order.run("legacy-test", "call", now.toISOString(), now.toISOString());
+    order.run("other-call-order", "another-call", now.toISOString(), now.toISOString());
+    await enterSalesOffer(b, env, "new-call", "learner");
+    expect(await b.record("sales-offers", offerId)).toMatchObject({ call_id: "new-call" });
+    expect(sql.prepare("SELECT id,json_extract(snapshot,'$.test_payment') AS test FROM payment_orders ORDER BY id").all())
+      .toEqual([{ id: "legacy-test", test: 1 }, { id: "other-call-order", test: null }]);
+  });
   it.each([30, 45, 119])("attributes provider retries answered %s minutes after campaign submission", async minutes => {
     await selectSalesOffers(env);
     await dispatchCallbacks(env);

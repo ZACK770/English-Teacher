@@ -3,7 +3,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { URL as FileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import type { crmBehavior } from "../src/crm-behavior";
 import type { Env } from "../src/env";
+
+type UnifiedReport = Extract<Awaited<ReturnType<typeof crmBehavior>>, { heatmap: number[][] }>;
 
 let sql: DatabaseSync, env: Env;
 const at = "2026-06-15T10:00:00.000Z", later = "2026-06-15T11:00:00.000Z";
@@ -76,6 +79,47 @@ it("requires admin and rejects invalid and oversized filter values", async () =>
     { headers: { Authorization: "Bearer test-crm-behavior" } }), env)).status).toBe(422);
 });
 
+it("compares equal periods and summarizes measured phone activity without counting QA or hangups", async () => {
+  customer("learner"); customer("qa", "qa-test");
+  lesson("a", "learner", "phone"); lesson("prior", "learner", "phone", "2026-06-13T10:00:00.000Z");
+  const event = sql.prepare("INSERT INTO console_records VALUES (?,?,?,?,?)");
+  const ivr = (id: string, call: string, route: string, time: string, extra = {}) =>
+    event.run("ivr-events", id, JSON.stringify({ call_id: call, customer_id: "learner", route, ...extra }), time, time);
+  ivr("a-main", "a", "main", at, { input: { isaacMain: "3" }, extension: "/" });
+  ivr("a-sales", "a", "sales", later, { extension: "/3", input: { isaacPayConfirm: "1", isaacPayStatus: "OK" } });
+  ivr("a-end", "a", "sales", later, { finished: true });
+  ivr("b-main", "b", "main", later, { input: { isaacBotChoice: "2", isaacOtherMenu: "#", FILEID_isaacMessage: "1" } });
+  ivr("b-offer", "b", "main", later, { output: { name: "isaacOffer" } });
+  ivr("qa", "q", "sales", later, { customer_id: "qa" });
+  event.run("ad-entries", "ad", JSON.stringify({ call_id: "a", customer_id: "learner", campaign: "radio", new_caller: false }), at, at);
+  const report = await (await get("&detail=unified")).json() as UnifiedReport;
+  expect(report.previous).toMatchObject({ start: "2026-06-12", end: "2026-06-13", totals: { calls: 1 }, phone: { calls: 1 } });
+  expect(report.heatmap[1][13]).toBe(1);
+  expect(report.ivr).toMatchObject({ calls: 2, packages: 1, repeatCallers: 1, repeatAdCallers: 1,
+    choices: [
+      { label: "main:isaacBotChoice:2", count: 1 }, { label: "main:isaacMain:3", count: 1 },
+      { label: "main:isaacOtherMenu:#", count: 1 }, { label: "sales:isaacPayConfirm:1", count: 1 },
+    ] });
+  expect(report.ivr.paths).toContainEqual({ label: "main → sales", count: 1 });
+  expect(report.ivr.paths).toContainEqual({ label: "main → sales-offer", count: 1 });
+  expect(report.ivr.menus).toContainEqual({ label: "sales-offer", count: 1 });
+  expect(report.ivr.extensions).toContainEqual({ label: "", count: 1 });
+  const web = await (await get("&detail=unified&channel=web")).json() as UnifiedReport;
+  expect(web.ivr).toMatchObject({ calls: 0, repeatCallbacks: null });
+});
+
+it("counts repeated inbound callback requests without treating system callbacks as requests", async () => {
+  const callback = sql.prepare(`INSERT INTO callback_requests
+    (id,phone,name,for_whom,goal,timing,source,consent_at,created_at,updated_at)
+    VALUES (?,?,'','self','','now',?,?,?,?)`);
+  for (const [id, phone, source] of [
+    ["a","0500000001","landing"], ["b","0500000001","campaign"],
+    ["c","0500000002","landing"], ["d","0500000002","sales_offer"],
+    ["e","0500000002","lesson_summary"], ["f","0500000002","lesson_followup"],
+  ]) callback.run(id, phone, source, at, at, at);
+  expect(await (await get("&detail=unified")).json()).toMatchObject({ ivr: { repeatCallbacks: 1 } });
+});
+
 it("retains routed phone traffic and later payments under the recorded campaign", async () => {
   customer("learner"); lesson("root~01234567", "learner", "phone");
   const prior = "2026-06-13T10:00:00.000Z";
@@ -85,6 +129,21 @@ it("retains routed phone traffic and later payments under the recorded campaign"
   expect(await (await get("&campaign=radio")).json()).toMatchObject({
     totals: { calls: 1, checkouts: 1, revenue: 50 }, funnel: { lesson: 1, checkout: 1, payment: 1 },
   });
+});
+
+it("does not count marked test offer checkouts or payments, but includes a real ILS 20 sale", async () => {
+  for (const id of ["legacy", "marked", "real"]) {
+    customer(id); lesson(id, id, "phone"); payment(id, id, id, "phone", "txn-" + id);
+  }
+  sql.exec("UPDATE sales_receipts SET amount_ils=20; UPDATE payment_orders SET package_id='school-offer-week'");
+  sql.exec("UPDATE payment_orders SET snapshot=json_set(snapshot,'$.test_payment',json('true')) WHERE id='marked'");
+  const offer = sql.prepare("INSERT INTO console_records VALUES ('sales-offers',?,?,?,?)");
+  offer.run("legacy-test", JSON.stringify({ customer_id: "legacy", call_id: "legacy", test: true }), at, at);
+  offer.run("unrelated-test", JSON.stringify({ customer_id: "real", call_id: "another-call", test: true }), at, at);
+  const body = await (await get("&detail=unified")).json();
+  expect(body).toMatchObject({ totals: { checkouts: 1, buyers: 1, revenue: 20 },
+    funnel: { lesson: 3, checkout: 1, payment: 1 },
+    channels: [{ channel: "phone", checkouts: 1, buyers: 1, revenue: 20 }, { channel: "web" }, { channel: "unknown" }] });
 });
 
 it("excludes unissued selections, handoffs and imported standing orders from checkout counts", async () => {

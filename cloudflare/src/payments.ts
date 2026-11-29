@@ -262,7 +262,9 @@ export class PaymentStore {
   }
 
   async create(callId: string, customerId: string, packageId: string, allowHidden = false, env?: Env) {
-    if (isSalesOfferPackage(packageId) && (allowHidden || !await boundSalesOffer(this.business, callId, customerId, env))) throw new Error("Offer requires its bound call");
+    const salesOffer = isSalesOfferPackage(packageId);
+    const boundOffer = salesOffer && !allowHidden && await boundSalesOffer(this.business, callId, customerId, env);
+    if (salesOffer && !boundOffer) throw new Error("Offer requires its bound call");
     if (customerId.startsWith("anonymous-")) throw new Error("A recognized caller is required");
     const existing = await this.orderForCall(callId);
     if (existing) {
@@ -291,7 +293,7 @@ export class PaymentStore {
     try {
       await this.db.batch([this.db
         .prepare("INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'selected',?,?)")
-        .bind(orderId, callId, customerId, packageId, JSON.stringify(pkg), amount, (await this.business.economics()).vat_rate, now, now),
+        .bind(orderId, callId, customerId, packageId, JSON.stringify(boundOffer && boundOffer.test ? { ...pkg, test_payment: true } : pkg), amount, (await this.business.economics()).vat_rate, now, now),
         ...(monthly ? [this.db.prepare("INSERT INTO phone_keva_enrollments(order_id,phone) VALUES (?,?)").bind(orderId, phone)] : []),
       ]);
     } catch (error) {
