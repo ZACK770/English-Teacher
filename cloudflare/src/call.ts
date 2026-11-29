@@ -3,6 +3,7 @@ import { type Env, settings, randomHex, secureEqual } from "./env";
 import { pilotLog } from "./pbx-pilot-log";
 import { controlsFromSettings } from "./controls";
 import { ProgressStore } from "./progress";
+import { pilotLab } from "./pbx-pilot-lab";
 
 import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
 import { cascadeForMix, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix } from "./voice-mix";
@@ -16,6 +17,7 @@ const settingsHeaders = { "Cache-Control": "no-store" };
 export class CallSession {
   private session: TutorSession | null = null;
   private pilotPending = false;
+  private browserTrial = false;
 
   constructor(private ctx: DurableObjectState, private env: Env) {}
 
@@ -141,9 +143,72 @@ export class CallSession {
     return { mix, cascade: cascadeForMix(this.env, mix, mix.speech === "google" ? await this.googleKey() : undefined) };
   }
 
+  private voiceTrial(request: Request) {
+    const token = this.env.PBX_PILOT_ADMIN_TOKEN;
+    if (!token || !secureEqual(request.headers.get("Authorization") ?? "", "Bearer " + token)) return new Response("Unauthorized", { status: 401 });
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });
+    if (this.browserTrial) return new Response("Browser trial already active", { status: 409 });
+    const channel = this.env.TEST_TEACHER_CHANNEL_ID;
+    if (!channel) return new Response("Pilot trial unavailable", { status: 503 });
+    const [client, server] = Object.values(new WebSocketPair());
+    server.accept();
+    this.browserTrial = true;
+    let session: TutorSession | undefined;
+    let incoming = Promise.resolve();
+    let starting = false;
+    let closed = false;
+    const finish = () => { if (!closed) { closed = true; this.browserTrial = false; } };
+    const reject = (reason: string) => { finish(); server.close(1008, reason); };
+    const timer = setTimeout(() => reject("start_timeout"), 10000);
+    server.addEventListener("message", event => {
+      if (closed) return;
+      if (session) {
+        const active = session;
+        incoming = incoming.then(async () => {
+          const data: unknown = event.data;
+          if (typeof data === "string" || data instanceof ArrayBuffer) active.receive(data);
+          else if (data instanceof Blob) active.receive(await data.arrayBuffer());
+        }).catch(() => active.stop("invalid_audio_frame"));
+        return;
+      }
+      if (starting) return;
+      starting = true;
+      this.ctx.waitUntil((async () => {
+        const draft = typeof event.data === "string" && event.data.length <= 4096 ? JSON.parse(event.data) : null;
+        const parsed = voiceMixInput.safeParse(draft);
+        if (!parsed.success) return reject("invalid_voice_mix");
+        const mix = parsed.data;
+        const trialKey = typeof draft.googleKey === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(draft.googleKey) ? draft.googleKey : undefined;
+        const cascade = cascadeForMix(this.env, mix, mix.speech === "google" ? trialKey ?? await this.googleKey() : undefined);
+        if (closed) return;
+        if (!cascade) return reject("provider_unavailable");
+        clearTimeout(timer);
+        const env = { ...this.env, PBX_PILOT_CAPTURE: draft.capture === false ? "0" : "1" };
+        const id = "lab-web-" + randomHex(12);
+        session = new TutorSession(server, env, settings(env), this.ctx.id.toString(), null, undefined, cascade, true);
+        await session.run(JSON.stringify({ type: "start", token: channel, callId: id, format: "pcm16;rate=8000;ch=1" }), "isaac-basic", false);
+      })().catch(() => { if (!closed) reject("trial_failed"); }).finally(() => { clearTimeout(timer); finish(); }));
+    });
+    server.addEventListener("close", event => {
+      clearTimeout(timer);
+      if (session) session.pbxClosed(event); else finish();
+    });
+    server.addEventListener("error", () => {
+      clearTimeout(timer);
+      if (session) session.stop("web_transport_error", true); else finish();
+    });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     const isPilot = this.env.PBX_CASCADE_PILOT === "1";
+    if (isPilot && path === "/dashboard/pilot-888/preview") {
+      const token = this.env.PBX_PILOT_ADMIN_TOKEN;
+      if (!token || !secureEqual(request.headers.get("Authorization") ?? "", "Bearer " + token)) return new Response("Unauthorized", { status: 401 });
+      return pilotLab(request, this.env, "preview", () => this.googleKey());
+    }
+    if (isPilot && path === "/v1/internal/voice-trial") return this.voiceTrial(request);
     if (isPilot && path === "/v1/internal/pilot-ready") {
       return Response.json({ ok: true, configured: Boolean((await this.pilotCallConfig()).cascade) });
     }

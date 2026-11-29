@@ -43,6 +43,29 @@ describe("pilot voice lab", () => {
     expect(all).toHaveBeenCalledOnce();
   });
 
+  it("ignores the retained Google key only when Google is not selected", async () => {
+    const page = await pilot.fetch(new Request(base + "?embedded=1"), environment());
+    const html = await page.text();
+    const script = html.slice(html.indexOf("const $ ="), html.indexOf("function measurementText"));
+    const active = { model: "qwen/test", voice: "Amos", speech: "inworld", capture: true,
+      interruption: "adaptive", speed: 1, tuning: { energyThreshold: 1200, minSoundMs: 500, resumeSilenceMs: 420 } };
+    const fields: Record<string, string> = { ...Object.fromEntries(Object.entries(active).map(([key, value]) => [key, String(value)])),
+      ...Object.fromEntries(Object.entries(active.tuning).map(([key, value]) => [key, String(value)])),
+      endpoint: "", temperature: "", languages: "", "phone-google-key": "retained-trial-key" };
+    const document = { getElementById: (id: string) => ({ value: fields[id], checked: active.capture }) };
+    const changed = new Function("document", "version", script + "return draftChanged();");
+    expect(changed(document, { active })).toBe(false);
+    fields.speed = "1.2";
+    expect(changed(document, { active })).toBe(true);
+    fields.speed = "1";
+    fields.speech = "google";
+    fields.voice = "he-IL-Standard-B";
+    const google = { ...active, speech: fields.speech, voice: fields.voice };
+    expect(changed(document, { active: google })).toBe(true);
+    fields["phone-google-key"] = "";
+    expect(changed(document, { active: google })).toBe(false);
+  });
+
   it("routes extension 888 without an Inworld key and checks the selected speech provider in the call object", async () => {
     const env = { ...environment(), TEST_TEACHER_CHANNEL_ID: "pilot",
       PBX_PILOT_SONIOX_KEY: "stt", PBX_PILOT_OPENROUTER_KEY: "llm" };
@@ -63,6 +86,23 @@ describe("pilot voice lab", () => {
     expect(await ready()).toEqual({ ok: true, configured: true });
     mixes.active.speech = "inworld";
     expect(await ready()).toEqual({ ok: true, configured: false });
+  });
+
+  it("requires a same-origin owner to open a browser trial and routes it to the pilot object", async () => {
+    const fetch = vi.fn(async (_request: Request) => new Response("pilot object"));
+    const env = {
+      ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin", TEST_TEACHER_CHANNEL_ID: "test-channel",
+      PBX_PILOT_SONIOX_KEY: "stt", PBX_PILOT_OPENROUTER_KEY: "llm", PBX_PILOT_INWORLD_KEY: "tts",
+      CALLS: { idFromName: vi.fn(), get: () => ({ fetch }) } as unknown as DurableObjectNamespace,
+    };
+    const trial = (originHeader: string, cookieHeader = "") => pilot.fetch(new Request(base + "/trial", {
+      headers: { Origin: originHeader, Cookie: cookieHeader, Upgrade: "websocket" },
+    }), env);
+    expect((await trial("https://example.net", cookie)).status).toBe(403);
+    expect((await trial(origin)).status).toBe(401);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await (await trial(origin, cookie)).text()).toBe("pilot object");
+    expect(fetch.mock.calls[0][0].url).toBe(origin + "/v1/internal/voice-trial");
   });
 
   it("defaults legacy settings to capture and exports the saved mix without provider keys", async () => {
@@ -173,15 +213,24 @@ describe("pilot voice lab", () => {
   it("checks the origin and uses a Google key only in the provider request", async () => {
     const synthesize = vi.fn(async () => Response.json({ audioContent: "dGVzdA==" }));
     vi.stubGlobal("fetch", synthesize);
-    const send = (requestOrigin: string) => pilot.fetch(new Request(base + "/preview", {
+    const env = { ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin" };
+    const call = new CallSession({ storage: { get: async () => "saved-test-key" } } as unknown as DurableObjectState, env);
+    const gateway = { ...env, CALLS: { idFromName: () => "extension-888", get: () => call } as unknown as Env["CALLS"] };
+    const send = (requestOrigin: string, key?: string, tuning: object = {}) => pilot.fetch(new Request(base + "/preview", {
       method: "POST", headers: { Cookie: cookie, Origin: requestOrigin },
-      body: JSON.stringify({ mode: "google", voice: "he-IL-Standard-B", key: "example-test-key", text: "שלום" }),
-    }), environment());
+      body: JSON.stringify({ mode: "google", voice: "he-IL-Standard-B", key, text: "שלום", ...tuning }),
+    }), gateway);
     expect((await send("https://example.net")).status).toBe(403);
+    for (const invalid of [{ speed: 1.6 }, { temperature: -1 }, { tuning: { minSoundMs: 1 } }]) {
+      expect((await send(origin, undefined, invalid)).status).toBe(400);
+    }
     expect(synthesize).not.toHaveBeenCalled();
     const response = await send(origin);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ audio: "dGVzdA==", characters: 4 });
+    expect(synthesize).toHaveBeenCalledWith("https://texttospeech.googleapis.com/v1/text:synthesize",
+      expect.objectContaining({ headers: expect.objectContaining({ "X-Goog-Api-Key": "saved-test-key" }) }));
+    expect((await send(origin, "example-test-key")).status).toBe(200);
     expect(synthesize).toHaveBeenCalledWith("https://texttospeech.googleapis.com/v1/text:synthesize",
       expect.objectContaining({ headers: expect.objectContaining({ "X-Goog-Api-Key": "example-test-key" }) }));
   });

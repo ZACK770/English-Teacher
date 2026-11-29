@@ -1,5 +1,9 @@
 import type { Env } from "./env";
 import { googleStandardVoices } from "./pbx-pilot-google";
+import { voiceMixInput } from "./voice-mix";
+
+const previewTuning = voiceMixInput.pick({ speed: true, temperature: true, languages: true,
+  tuning: true, interruption: true, endpointMs: true });
 
 const models = [
   { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B · הקו הנוכחי" },
@@ -59,7 +63,7 @@ async function calls(db: D1Database, id: string | null, after: number, afterTurn
     measurements: measurements.results[0] ?? null, configuration: configuration.results[0] ?? null });
 }
 
-async function preview(request: Request, env: Env) {
+async function preview(request: Request, env: Env, googleKey: () => Promise<string | undefined>) {
   const raw = await request.text();
   if (raw.length > 12_000) return json({ error: "הבקשה ארוכה מדי." }, 413);
   const body = JSON.parse(raw) as Record<string, unknown> | null;
@@ -67,6 +71,9 @@ async function preview(request: Request, env: Env) {
     return json({ error: "הזן משפט לבדיקה, עד 1000 תווים." }, 400);
   }
   const key = typeof body.key === "string" ? body.key.trim() : "";
+  const parsed = previewTuning.safeParse(body);
+  if (!parsed.success) return json({ error: "תמהיל הקול מכיל ערכים מחוץ לטווח הנתמך." }, 400);
+  const { speed, temperature } = parsed.data;
   const signal = AbortSignal.timeout(12_000);
   if (body.mode === "model" && models.some(model => model.id === body.model)) {
     const credential = key || env.PBX_PILOT_OPENROUTER_KEY;
@@ -74,7 +81,7 @@ async function preview(request: Request, env: Env) {
     const start = Date.now();
     const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST", signal, headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: body.model, max_tokens: 240, messages: [
+      body: JSON.stringify({ model: body.model, max_tokens: 240, temperature: temperature ?? undefined, messages: [
         { role: "system", content: typeof body.prompt === "string" ? body.prompt.slice(0, 4000) : "You are an English tutor. Give a short correction and ask the learner to try again." },
         { role: "user", content: body.text },
       ] }),
@@ -84,12 +91,13 @@ async function preview(request: Request, env: Env) {
     return json({ text: result.choices?.[0]?.message?.content, usage: result.usage, ms: Date.now() - start });
   }
   if (body.mode === "google" && voices.google.some(voice => voice.id === body.voice)) {
-    if (!key) return json({ error: "בשדה מפתח ספק הדבק מפתח Google Cloud קיים שמורשה ל־Text-to-Speech." }, 400);
+    const credential = key || await googleKey();
+    if (!credential) return json({ error: "בשדה מפתח ספק הדבק מפתח Google Cloud קיים שמורשה ל־Text-to-Speech." }, 400);
     const voice = String(body.voice);
     const start = Date.now();
     const response = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", {
-      method: "POST", signal, headers: { "X-Goog-Api-Key": key, "Content-Type": "application/json" },
-      body: JSON.stringify({ input: { text: body.text }, voice: { name: voice, languageCode: voice.slice(0, 5) }, audioConfig: { audioEncoding: "MP3" } }),
+      method: "POST", signal, headers: { "X-Goog-Api-Key": credential, "Content-Type": "application/json" },
+      body: JSON.stringify({ input: { text: body.text }, voice: { name: voice, languageCode: voice.slice(0, 5) }, audioConfig: { audioEncoding: "MP3", speakingRate: speed } }),
     });
     if (!response.ok) return json({ error: "Google Text-to-Speech החזיר שגיאה " + response.status }, 502);
     const { audioContent } = await response.json<{ audioContent: string }>();
@@ -101,7 +109,7 @@ async function preview(request: Request, env: Env) {
     const start = Date.now();
     const response = await fetch("https://api.inworld.ai/tts/v1/voice", {
       method: "POST", signal, headers: { Authorization: "Basic " + credential, "Content-Type": "application/json" },
-      body: JSON.stringify({ text: body.text, voiceId: body.voice, modelId: "inworld-tts-2-flash", audioConfig: { audioEncoding: "MP3" } }),
+      body: JSON.stringify({ text: body.text, voiceId: body.voice, modelId: "inworld-tts-2-flash", audioConfig: { audioEncoding: "MP3", speakingRate: speed } }),
     });
     if (!response.ok) return json({ error: "Inworld החזיר שגיאה " + response.status }, 502);
     const { audioContent } = await response.json<{ audioContent: string }>();
@@ -110,14 +118,15 @@ async function preview(request: Request, env: Env) {
   return json({ error: "בחר ספק, מודל וקול נתמכים." }, 400);
 }
 
-export async function pilotLab(request: Request, env: Env, section: string): Promise<Response> {
+export async function pilotLab(request: Request, env: Env, section: string,
+  googleKey = async () => env.PBX_PILOT_GOOGLE_TTS_KEY): Promise<Response> {
   const query = new URL(request.url).searchParams;
   try {
     if (section === "catalog" && request.method === "GET") return catalog();
     if (section === "calls" && request.method === "GET") {
       return await calls(env.DB, query.get("id"), Number(query.get("after")) || 0, Number(query.get("afterTurn")) || 0);
     }
-    if (section === "preview" && request.method === "POST") return await preview(request, env);
+    if (section === "preview" && request.method === "POST") return await preview(request, env, googleKey);
     return json({ error: "פעולה לא מוכרת." }, 404);
   } catch (error) {
     if (error instanceof SyntaxError) return json({ error: "פורמט הבקשה אינו תקין." }, 400);
