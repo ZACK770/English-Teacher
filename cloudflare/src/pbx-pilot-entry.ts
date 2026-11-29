@@ -1,4 +1,4 @@
-import { channelId } from "./yiddish-channel";
+import { channelId, YIDDISH_WSS } from "./yiddish-channel";
 import { adminSessionIdentity } from "./admin-auth";
 import { type Env } from "./env";
 import { pilotSettingsPage } from "./pbx-pilot-settings-page";
@@ -54,7 +54,21 @@ export default {
       }
       if (path === dashboardPath + "/channels" && ["GET","POST"].includes(request.method)) {
         if (!env.YIDDISH_CHANNELS) return new Response("Unavailable", { status: 503 });
-        return env.YIDDISH_CHANNELS.get(env.YIDDISH_CHANNELS.idFromName("registry"), { locationHint: "weur" }).fetch(new Request("https://internal.invalid/registry", { method:request.method,body:request.method==="POST"?await request.arrayBuffer():undefined }));
+        const ns=env.YIDDISH_CHANNELS;const registry=ns.get(ns.idFromName("registry"), { locationHint: "weur" });
+        if (request.method==="GET") return registry.fetch("https://internal.invalid/registry");
+        const body=await request.json<{id?:unknown;name?:unknown;from?:unknown}>().catch(()=>null);
+        const before=await (await registry.fetch("https://internal.invalid/registry")).json<{channels:{id:string}[]}>();
+        const from=typeof body?.from==="string"&&channelId(body.from)&&before.channels.some(c=>c.id===body.from)?body.from:undefined;
+        const created=await registry.fetch(new Request("https://internal.invalid/registry",{method:"POST",body:JSON.stringify({id:body?.id,name:body?.name})}));
+        if (!created.ok||typeof body?.id!=="string") return created;
+        const id=body.id;let cloned=false;
+        if (from) {
+          // The phone token stays per channel; everything else starts as a copy of the source.
+          const config=await ns.get(ns.idFromName(from), { locationHint: "weur" }).fetch("https://internal.invalid/export-config");
+          cloned=config.ok&&(await ns.get(ns.idFromName(id), { locationHint: "weur" }).fetch(new Request("https://internal.invalid/import-config",{method:"PUT",body:await config.arrayBuffer()}))).ok;
+        }
+        const {channels}=await created.json<{channels:unknown[]}>();
+        return Response.json({channels,created:{id,from:from??null,cloned,wss:YIDDISH_WSS.replace(/yiddish$/,id),link:url.origin+"/dashboard/crm?view=voice-lab&channel="+id}},{headers:{"Cache-Control":"no-store"}});
       }
       const channelRoute=path.match(/\/channels\/([a-z][a-z0-9-]{1,39})\/(settings|preview|calls|stt-test|model-status|live|turn-audio|model-test)$/);
       if ((path === dashboardPath + "/yiddish-settings" && ["GET","PUT"].includes(request.method)) || (channelRoute&&channelId(channelRoute[1])&&((channelRoute[2]==="settings"&&["GET","PUT"].includes(request.method))||(["preview","stt-test","model-test"].includes(channelRoute[2])&&request.method==="POST")||(["calls","model-status","live","turn-audio"].includes(channelRoute[2])&&request.method==="GET")))) {

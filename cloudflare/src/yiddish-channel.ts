@@ -116,6 +116,9 @@ export class YiddishChannel {
       }
       return json({channels});
     }
+    // Internal only: the entry Worker never forwards these paths from the dashboard.
+    if(path==='/export-config'&&request.method==='GET'){const {token:_token,...rest}=await this.state.storage.get<Config>('config')??{};return json(rest);}
+    if(path==='/import-config'&&request.method==='PUT'){if(await this.state.storage.get('config'))return json({error:'לערוץ כבר יש הגדרות'},409);const body=await request.json<Config>().catch(()=>null);if(!body||typeof body!=='object')return json({error:'הגדרות לא תקינות'},400);const {token:_token,...rest}=body;await this.state.storage.put('config',rest);return json({ok:true});}
     const id=(path.startsWith('/v1/technoline/')?path.split('/').at(-1):new URL(request.url).searchParams.get('channel'))||'yiddish';
     const saved=await this.state.storage.get<Config>('config');const config:Config={voice:'avrumi',stt:id==='yiddish'?'gemini':'yiddish-tools',...saved};
     const token=config.token||(id==='yiddish'?this.env.YIDDISH_CHANNEL_TOKEN:undefined);
