@@ -407,10 +407,11 @@ describe("CRM subscription access", () => {
   });
   it("returns recorded voice mixes and per-provider costs in both CRM call lists", async () => {
     customer();
-    for (const id of ["google", "inworld", "legacy", "live", "unknown"]) session(id);
+    for (const id of ["google", "inworld", "short-cascade", "legacy", "live", "unknown"]) session(id);
     sql.exec(`UPDATE sessions SET model='google/gemini-2.5-flash',
       cost_basis='cascade_llm_reported_audio_estimated', estimated_cost_usd=0.009
-      WHERE call_id IN ('google','inworld','legacy');
+      WHERE call_id IN ('google','inworld','short-cascade','legacy');
+      UPDATE sessions SET input_text_tokens=10 WHERE call_id='inworld';
       UPDATE sessions SET model='models/gemini-3.8-live', cost_basis='audio_duration_estimate' WHERE call_id='live';
       UPDATE sessions SET cost_basis='none', estimated_cost_usd=0 WHERE call_id='unknown'`);
     const progress = new ProgressStore(env.DB);
@@ -420,6 +421,7 @@ describe("CRM subscription access", () => {
     await progress.logLatency("teacher1", "google", "cascade_usage", 3, 1, { stt_estimated_usd: 0.003, llm_reported_usd: 0.002, tts_estimated_usd: 0.004 });
     await progress.logLatency("teacher1", "inworld", "session_started", 0, 0, { speech: "Inworld" });
     await progress.logLatency("teacher1", "inworld", "cascade_usage", 2, 2, { llm_reported_usd: 0, tts_estimated_usd: "missing" });
+    await progress.logLatency("teacher1", "short-cascade", "cascade_usage", 2, 2, { stt_estimated_usd: 0.009, llm_reported_usd: 0, tts_estimated_usd: 0 });
     const day = now.slice(0, 10);
     const report = await (await request(`calls?from=${day}&to=${day}`)).json() as any;
     const person = await (await request("people/person1")).json() as any;
@@ -429,6 +431,8 @@ describe("CRM subscription access", () => {
           ai_cost_breakdown_usd: { stt_estimated_usd: 0.003, llm_reported_usd: 0.002, tts_estimated_usd: 0.004 } },
         inworld: { engine: "cascade", tts_provider: "inworld",
           ai_cost_breakdown_usd: { stt_estimated_usd: null, llm_reported_usd: 0, tts_estimated_usd: null } },
+        "short-cascade": { engine: "cascade", ai_cost_usd: 0.009,
+          ai_cost_breakdown_usd: { stt_estimated_usd: 0.009, llm_reported_usd: null, tts_estimated_usd: 0 } },
         legacy: { engine: "cascade", tts_provider: null, ai_cost_breakdown_usd: null },
         live: { engine: "gemini_live", tts_provider: null, ai_cost_breakdown_usd: null },
         unknown: { engine: "unknown", tts_provider: null, ai_cost_breakdown_usd: null },

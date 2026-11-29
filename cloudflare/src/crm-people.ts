@@ -182,12 +182,14 @@ async function withCallMix<T extends Row & { call_id: string }>(db: Env["DB"], c
       /^models\/gemini-.*(?:-live\b|-native-audio\b)/.test(call.model ?? "") ? "gemini_live" : "unknown";
     const speech = parse(event?.voice_json)?.speech;
     const usage = parse(event?.usage_json, null);
+    const llmCost = amount(usage?.llm_reported_usd);
+    const hasLlmUsage = call.input_text_tokens > 0 || call.output_text_tokens > 0;
     return {
       ...call, engine,
       tts_provider: speech === "Google Standard" ? "google_standard" : speech === "Inworld" ? "inworld" : null,
       ai_cost_breakdown_usd: usage ? {
         stt_estimated_usd: amount(usage.stt_estimated_usd),
-        llm_reported_usd: amount(usage.llm_reported_usd),
+        llm_reported_usd: llmCost === 0 && !hasLlmUsage ? null : llmCost,
         tts_estimated_usd: amount(usage.tts_estimated_usd),
       } : null,
     };

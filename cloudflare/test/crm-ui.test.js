@@ -30,7 +30,7 @@ describe("CRM voice mix and costs", () => {
     expect(cost).toContain("$0.00900");
     expect(cost).toContain("$0.00300");
     expect(cost).toContain("$0.00600");
-    expect(cost).toContain("לא זמין");
+    expect(cost).toContain("לא דווח");
     expect(renderToStaticMarkup(createElement(CrmCallMix, { call: { engine: "gemini_live" } }))).toContain("Gemini Live");
     expect(renderToStaticMarkup(createElement(CrmAiCostDetails, { call: { cost_basis: "none" } }))).not.toContain("<details>");
   });

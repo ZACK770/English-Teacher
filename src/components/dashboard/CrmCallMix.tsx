@@ -19,14 +19,14 @@ export function CrmAiCostDetails({ call }: { call: CallEngineDetails }) {
   const breakdown = call.ai_cost_breakdown_usd;
   const components = [
     ['Soniox · תמלול (אומדן)', breakdown?.stt_estimated_usd],
-    ['OpenRouter · מודל (דיווח ספק)', breakdown?.llm_reported_usd],
+    ['OpenRouter · מודל (דיווח ספק)', breakdown?.llm_reported_usd, 'לא דווח'],
     [`${tts(call) ?? 'הקראה'} · אומדן`, breakdown?.tts_estimated_usd],
   ] as const;
   return <div className="crm-muted">
     <small>{call.cost_basis === 'none' ? 'לא נמדדה עלות AI' : <><bdi>{usd(call.ai_cost_usd)}</bdi> · {call.cost_basis === 'gemini_usage_metadata' ? 'אומדן לפי אסימונים' : 'אומדן שימוש'}</>}</small>
-    {components.some(([, value]) => value != null) && <details>
+    {breakdown && <details>
       <summary>פירוט עלות AI</summary>
-      {components.map(([label, value]) => <div key={label}><small>{label}: {value == null ? 'לא זמין' : <bdi>{usd(value)}</bdi>}</small></div>)}
+      {components.map(([label, value, missing = 'לא זמין']) => <div key={label}><small>{label}: {value == null ? missing : <bdi>{usd(value)}</bdi>}</small></div>)}
     </details>}
   </div>;
 }
