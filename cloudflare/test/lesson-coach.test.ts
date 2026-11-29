@@ -46,6 +46,38 @@ describe("independent final-transcript lesson coach", () => {
     expect(assisted.directive).not.toContain("seek an independent use later");
     expect(c.knownAssistedOnlyTargets()).toEqual(["travel.reservation"]);
   });
+  it("escapes repeated non-target sentence demands without grading the learner", () => {
+    const c = new TranscriptCoach(plan, "active", true);
+    c.tutorCompleted('ננסה לומר את המשפט: "How long ago did you do that?" אפשר לחזור אחריי?');
+    expect(c.observeLearner("I went shopping").directive).toBeUndefined();
+    c.tutorCompleted('ננסה שוב לומר את המשפט "How long ago did you do that?" אפשר לחזור אחריי?');
+    const d = c.observeLearner("I went shopping");
+    expect(d).toMatchObject({ outcome: "unknown", action: "change_exercise" });
+    expect(d.directive).toContain("Respond to any intelligible part");
+    expect(d.directive).toContain("Revisit the assigned target later");
+    expect(c.knownAssistedOnlyTargets()).toEqual([]);
+  });
+  it("does not confuse distinct demands, interrupted turns or successful output with a loop", () => {
+    const c = new TranscriptCoach(plan, "active", true);
+    const first = 'אפשר לחזור אחריי: "How long ago did you do that?"';
+    const second = 'אפשר לחזור אחריי: "I went to the shop"';
+    c.tutorCompleted(first); c.observeLearner("I went shopping");
+    c.tutorCompleted(second); expect(c.observeLearner("I went shopping").action).not.toBe("change_exercise");
+    c.tutorCompleted(second); c.tutorInterrupted(); c.observeLearner("I went shopping");
+    c.tutorCompleted(second); expect(c.observeLearner("I went shopping").action).not.toBe("change_exercise");
+    c.tutorCompleted(second); expect(c.observeLearner("I went to the shop").action).not.toBe("change_exercise");
+  });
+  it("does not override a clear service request or apply scene recovery to imitation-only mode", () => {
+    const phrase = 'אפשר לחזור אחריי: "How long ago did you do that?"';
+    const c = new TranscriptCoach(plan, "active", true);
+    c.tutorCompleted(phrase); c.observeLearner("I went shopping");
+    c.tutorCompleted(phrase);
+    expect(c.observeLearner("אני רוצה להפסיק")).toMatchObject({outcome:"service_request", action:"none"});
+    const imitation = new TranscriptCoach(plan, "imitation");
+    imitation.tutorCompleted(phrase); imitation.observeLearner("I went shopping");
+    imitation.tutorCompleted(phrase);
+    expect(imitation.observeLearner("I went shopping").directive).toBeUndefined();
+  });
   it("changes teaching approach after two consecutive non-completions of the same target", () => {
     const c = coach();
     c.tutorCompleted(phrase);

@@ -37,6 +37,8 @@ describe("curriculum-preserving success scenes", () => {
     expect(text).toContain("State the concrete mini-goal in Hebrew and set up its scenario on the first practice turn, before any English example or exercise.");
     expect(text).toContain("Praise only by naming what the learner actually said and what it accomplished.");
     expect(text).toContain("do not praise mere repetition");
+    expect(text).toContain("The scene itself is the strongest praise");
+    expect(text).toContain("Keep praise to a few words");
     expect(text).toContain("Never score immediate repetition of a model utterance, even if correct.");
     expect(text).toContain("Keep assessment tool calls, tool syntax and scores out of spoken text.");
     expect(text).toContain("Never require inventing a scenario");

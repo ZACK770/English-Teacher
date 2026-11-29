@@ -7,7 +7,7 @@ import type { SemanticInput } from "./lesson-semantic-observer";
  * It never changes the curriculum, persisted settings, scores, or service entitlements.
  */
 export type CoachMode = "shadow" | "active";
-export const COACH_VERSION = "transcript-v4";
+export const COACH_VERSION = "transcript-v5";
 export function coachMode(value: string | undefined): CoachMode | undefined {
   return value === "shadow" || value === "active" ? value : undefined;
 }
@@ -69,6 +69,17 @@ function dialogueDirective(outcome: Outcome, action: Action, instruction?: strin
   return instruction;
 }
 
+/** Detect a repeated, explicitly requested English phrase even outside the scored vocabulary.
+ * This is a delivery signal, never evidence that an answer is wrong. */
+function explicitPhraseDemand(tutor: string): string | undefined {
+  if (!repeatCue.test(tutor) && !recallCue.test(tutor)) return;
+  const lastQuestion = tutor.match(/(?:^|[.!?\n])\s*([^.!?\n]+)\?\s*$/)?.[1] ?? "";
+  if (lastQuestion && openQuestion.test(lastQuestion) && !repeatCue.test(lastQuestion) && !recallCue.test(lastQuestion)) return;
+  const phrases = [...tutor.matchAll(/["“״]([^"”״\n]{2,150})["”״]/g)]
+    .map(m => normalize(m[1])).filter(value => /^[a-z' ]+$/.test(value) && value.split(" ").length >= 2);
+  return phrases.at(-1);
+}
+
 function identifyExercise(tutor: string, vocabulary: LearningTarget[]): Exercise | undefined {
   // A goodbye ends the lesson; the learner's farewell is not an exercise answer.
   const ending = tutor.trim();
@@ -123,6 +134,7 @@ export class TranscriptCoach {
   private readonly lastSupplied = new Map<string, number>();
   private lastTarget?: string;
   private unsuccessful = 0;
+  private priorUncompletedPhrase?: string;
   private readonly uncertainOccurrences = new Set<string>();
   private readonly evidence = new Map<string, Set<"repeated" | "independent_word">>();
   private readonly immediateImitations = new Set<string>();
@@ -138,13 +150,14 @@ export class TranscriptCoach {
       if (contains(normalized, target.text)) this.lastSupplied.set(target.id, this.tutorTurn);
     }
   }
-  tutorInterrupted() { this.tutor = ""; this.semanticCandidate = undefined; }
+  tutorInterrupted() { this.tutor = ""; this.semanticCandidate = undefined; this.priorUncompletedPhrase = undefined; }
   takeSemanticCandidate() { const candidate = this.semanticCandidate; this.semanticCandidate = undefined; return candidate; }
   /** Preserve original assessment targets; only the accepted live delivery preferences change. */
   updateDelivery(plan: Pick<LessonPlan, "level" | "conversation_mode" | "correction_policy">) {
     this.plan = { ...this.plan, ...plan };
     this.lastTarget = undefined;
     this.unsuccessful = 0;
+    this.priorUncompletedPhrase = undefined;
     this.tutor = "";
   }
 
@@ -187,6 +200,7 @@ export class TranscriptCoach {
     const reset = () => { this.lastTarget = undefined; this.unsuccessful = 0; };
     const explicit = requestPatterns.find(([, pattern]) => pattern.test(text))?.[0];
     if (explicit) {
+      this.priorUncompletedPhrase = undefined;
       if (explicit !== "help") reset();
       switch (explicit) {
         case "service_request": return finish(explicit); // Existing runtime/tool policy decides whether the words are a real request or exercise content.
@@ -195,6 +209,22 @@ export class TranscriptCoach {
         case "too_easy": return finish(explicit, "raise_challenge", "Acknowledge the explicit request for a harder exercise. Stop isolated-word repetition now. Use the assigned vocabulary in a meaningful situation and ask one open-ended question requiring a short self-composed English sentence. Increase complexity further when the learner answers well; do not change saved level without a clear request.");
         case "pace_request": return finish(explicit, "slow_down", "Acknowledge the pace request and rephrase the last task simply in Hebrew; use the existing settings tool if the learner requests a persistent change.");
         case "feedback_request": return finish(explicit, "give_feedback", "Address the request first with a specific observed strength and one useful, honest improvement if supported. No generic or invented praise.");
+      }
+    }
+    // Two consecutive demands for the same full phrase, even when the phrase is
+    // not an assigned vocabulary target, should not trap the learner in a quiz.
+    // No new assessment evidence is recorded; uncertain ASR remains uncertain.
+    const previousDemand = this.priorUncompletedPhrase;
+    this.priorUncompletedPhrase = undefined;
+    if (this.guardImitation && this.mode !== "imitation" && !explicit && hasTutor && text) {
+      const demand = explicitPhraseDemand(previousTutor);
+      if (demand && !contains(text, demand)) {
+        this.priorUncompletedPhrase = demand;
+        if (demand === previousDemand) {
+          reset();
+          return finish("unknown", "change_exercise",
+            "BREAK THE LOOP NOW: the same full-sentence demand has already been repeated without a matching transcript. Do not quote, translate, explain or ask for that sentence again. Respond to any intelligible part of the learner's latest message with ONE new short question about that message. If it is unclear, ask one brief clarification in Hebrew, not an unrelated exercise. No grade. Revisit the assigned target later without abandoning it.");
+        }
       }
     }
     if (this.guardImitation && !explicit && !acknowledgment.test(text) && !noAttempt.test(text) && /^[a-z' ]+$/.test(text) &&
