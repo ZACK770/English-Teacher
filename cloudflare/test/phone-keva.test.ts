@@ -124,6 +124,14 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); db.sql.close(); });
 
 describe("voice callback for a confirmed phone card refusal", () => {
+  it("dials the linked phone that entered the card for a one-time purchase", async () => {
+    await respond({ isaacPackage: "4" });
+    db.sql.exec("UPDATE customers SET primary_phone=NULL WHERE id='c1'");
+    const { category } = await respond({ isaacPayConfirm: "1", PBXphone: "0500000002" });
+    const dial = mockRefusalVoice();
+    await hook({ MosadNumber: "7019554", Groupe: category, Status: "Error" });
+    expect(dial).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ phones: ["0500000002"] }));
+  });
   it("ignores ambiguous PBX errors and dials once when a verified refusal is delivered twice", async () => {
     const { category } = await issue();
     const dial = mockRefusalVoice();

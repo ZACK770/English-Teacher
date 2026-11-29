@@ -8,16 +8,19 @@ const serviceText = "כדי להזין את הכרטיס מחדש, חייגו ל
 export async function notifyPhonePaymentRefusal(env: Env, orderId: string, wrongNumber = false) {
   if (!env.TLIVR_SYSTEM_API_KEY) return;
   const at = nowIso();
+  const caller = "coalesce(json_extract(ctx.body,'$.card_entry_caller'),e.phone,p.phone,c.primary_phone)";
   const recipient = await env.DB.prepare(`INSERT OR IGNORE INTO console_records(kind,id,body,created_at,updated_at)
-    SELECT ?1,o.id,json_object('status','dispatching','phone',coalesce(e.phone,c.primary_phone)),?3,?3
+    SELECT ?1,o.id,json_object('status','dispatching','phone',${caller}),?3,?3
     FROM payment_orders o
     JOIN customers c ON c.id=o.customer_id
     LEFT JOIN phone_keva_enrollments e ON e.order_id=o.id
+    LEFT JOIN customer_phones p ON p.customer_id=o.customer_id
+    LEFT JOIN console_settings ctx ON ctx.id='ivr:payments:'||o.call_id
     WHERE o.id=?2 AND o.channel='phone' AND o.state='failed'
       AND o.transaction_id IS NULL AND o.receipt_id IS NULL AND o.created_at>=?4
       AND c.status NOT IN ('closed','suspended') AND NOT ${qaCustomerSql("o.customer_id")}
-      AND coalesce(e.phone,c.primary_phone) GLOB '0[2345789][0-9]*'
-      AND coalesce(e.phone,c.primary_phone)<>?5
+      AND ${caller} GLOB '0[2345789][0-9]*'
+      AND ${caller}<>?5
       AND NOT EXISTS (SELECT 1 FROM standing_orders s WHERE s.first_order_id=o.id)
       AND NOT EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=o.id
         AND (f.state<>'declined' OR f.transaction_id IS NOT NULL))

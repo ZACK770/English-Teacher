@@ -454,6 +454,8 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
         await store.cancelSelection(callId);
         return selectionMenu("isaacPayExit", "החבילה השתנתה או אינה זמינה לרכישה. לחזרה הקישו 0. לשירות הקישו 9.");
       }
+      const caller = visiblePhone(params.PBXphone ?? "");
+      if (caller) await store.business.saveContext("payments:" + callId, { card_entry_caller: caller });
       if (!(await store.issue(callId))) return selectionMenu("isaacPayExit", "הבקשה כבר בטיפול או פג תוקפה. לחזרה הקישו 0. לשירות הקישו 9.");
       return {
         type: "creditCard", name: "isaacPayStatus", post: true, sum: order.amount_agorot / 100, sumChangeable: "no", payments: pkg.duration_months ? pkg.max_payments : 1,
