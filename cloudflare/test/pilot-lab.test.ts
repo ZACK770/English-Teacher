@@ -146,11 +146,11 @@ describe("pilot voice lab", () => {
       PBX_PILOT_SONIOX_KEY: "test-soniox", PBX_PILOT_OPENROUTER_KEY: "test-openrouter", PBX_PILOT_INWORLD_KEY: "test-inworld" };
     const session = new CallSession({ storage } as unknown as DurableObjectState, env);
     const headers = { Authorization: "Bearer test-admin" };
-    const choose = (production: string) => session.fetch(new Request(origin + "/v1/admin/pilot/settings", {
-      method: "PUT", headers, body: JSON.stringify({ production }),
+    const choose = (production: string, expectedMix?: object) => session.fetch(new Request(origin + "/v1/admin/pilot/settings", {
+      method: "PUT", headers, body: JSON.stringify({ production, expectedMix }),
     }));
     const readPrivate = () => session.fetch(new Request("https://internal.invalid/v1/internal/school-voice", { headers }));
-    const promotion = await choose("cascade");
+    const promotion = await choose("cascade", { model: "qwen/test", voice: "Amos" });
     expect(await promotion.text()).not.toContain("test-openrouter");
     values.set("pilot-settings", { active: { model: "google/new-test", voice: "Eitan" } });
     expect(await (await readPrivate()).json()).toMatchObject({ model: "qwen/test", openrouterKey: "test-openrouter" });
@@ -179,7 +179,7 @@ describe("pilot voice lab", () => {
     expect((await update({model:"qwen/test",voice:"Amos",tuning:{...tuning,minSoundMs:1}})).status).toBe(400);
     expect(values.size).toBe(0);
     expect(await (await update({model:"qwen/test",voice:"Amos",tuning})).json()).toMatchObject({active:{tuning}});
-    await update({production:"cascade"});
+    await update({production:"cascade",expectedMix:{model:"qwen/test",voice:"Amos",tuning}});
     await update({model:"qwen/test",voice:"Amos",tuning:{...tuning,minSoundMs:900}});
     expect(values.get("school-teacher-settings").tuning).toEqual(tuning);
     expect(await (await update({rollback:true})).json()).toMatchObject({active:{tuning}});
@@ -204,6 +204,7 @@ describe("pilot voice lab", () => {
     const second = { model: "qwen/second", voice: "Amos", speed: 0.9 };
     expect((await settings({ production: "rollback" })).status).toBe(409);
     await settings(first);
+    expect((await settings({ production: "cascade" })).status).toBe(409);
     expect((await settings({ production: "cascade", expectedMix: second })).status).toBe(409);
     const published = await (await settings({ production: "cascade", expectedMix: first })).json();
     expect(published).toMatchObject({ productionEffective: { model: first.model, speed: first.speed }, productionCanRollback: true });

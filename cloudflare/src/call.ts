@@ -79,11 +79,9 @@ export class CallSession {
         if (mode === "cascade") {
           const saved = await transaction.get<PilotVersions>(PILOT_SETTINGS_KEY);
           target = resolveVoiceMix(saved?.active ?? defaults);
-          if (body.expectedMix !== undefined) {
-            const expected = voiceMixInput.safeParse(body.expectedMix);
-            if (!expected.success || JSON.stringify(resolveVoiceMix(expected.data)) !== JSON.stringify(target)) {
-              return Response.json({ error: "התמהיל השמור השתנה. טענו אותו מחדש ובדקו לפני החלה." }, { status: 409, headers: settingsHeaders });
-            }
+          const expected = voiceMixInput.safeParse(body.expectedMix);
+          if (!expected.success || JSON.stringify(resolveVoiceMix(expected.data)) !== JSON.stringify(target)) {
+            return Response.json({ error: "טענו את התמהיל השמור ובדקו אותו לפני החלה." }, { status: 409, headers: settingsHeaders });
           }
         } else if (mode === "rollback") {
           const previous = await transaction.get<{ mix: VoiceMix | null }>(SCHOOL_PREVIOUS);
