@@ -11,7 +11,7 @@ const behaviorEvents = `WITH
   ad_entries AS (
     SELECT json_extract(body,'$.call_id') AS call_id, json_extract(body,'$.customer_id') AS customer_id,
       MIN(NULLIF(json_extract(body,'$.campaign'),'')) AS campaign
-    FROM console_records, bounds WHERE kind='ad-entries' AND created_at>=start AND created_at<end GROUP BY 1,2
+    FROM console_records WHERE kind='ad-entries' GROUP BY 1,2
   ),
   orders AS (
     SELECT o.*, json_extract(a.attribution,'$.first_touch') AS touch
