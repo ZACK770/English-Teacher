@@ -58,7 +58,8 @@ const closingCue = /(?:להתראות|שיהיה לך יום|goodbye|bye)[^.!?\n
 
 function identifyExercise(tutor: string, vocabulary: LearningTarget[]): Exercise | undefined {
   // A goodbye ends the lesson; the learner's farewell is not an exercise answer.
-  if (closingCue.test(tutor.trim())) return;
+  const ending = tutor.trim();
+  if (!ending.endsWith("?") && closingCue.test(ending) && !/["“״]\s*(?:להתראות|goodbye|bye)/i.test(ending.slice(-60))) return;
   const normalized = normalize(tutor);
   // Closed recall only when the requested meaning is explicitly cued without the answer.
   if (recallCue.test(tutor)) {
@@ -68,7 +69,9 @@ function identifyExercise(tutor: string, vocabulary: LearningTarget[]): Exercise
   }
   const lastQuestion = tutor.match(/(?:^|[.!?\n])\s*([^.!?\n]+)\?\s*$/)?.[1] ?? "";
   // A final open question supersedes an earlier "you can say ..." example.
-  const endsOpen = !!lastQuestion && !repeatCue.test(lastQuestion) && !/["“״]/.test(lastQuestion) && openQuestion.test(lastQuestion);
+  // A pronunciation question still refers to the preceding repeat exercise.
+  const endsOpen = !!lastQuestion && !repeatCue.test(lastQuestion) && !/["“״]/.test(lastQuestion) && openQuestion.test(lastQuestion) &&
+    !/(?:לבטא|מבטא|להגות|הוגה|pronounce|say it|(?:לומר|להגיד|תגיד) את זה)/i.test(lastQuestion);
   if (!repeatCue.test(tutor) || endsOpen) {
     // Acknowledgments are not answers to a definite open question, but are entirely
     // legitimate replies to yes/no questions, roleplay offers and account/intake prompts.

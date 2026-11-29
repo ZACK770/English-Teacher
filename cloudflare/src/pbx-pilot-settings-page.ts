@@ -37,7 +37,7 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <main>
 <header><h1>מעבדת הקול של ספיקול</h1><a href="/dashboard">ממשק הניהול</a></header>
 <div id="access" class="status" role="status"></div>
-<section class="channel-shell"><div class="channel-top"><div><h2>מנהל ערוצי הקול</h2><p class="muted">בחר ערוץ כדי לנהל את החיבור, המורה והבדיקות שלו.</p></div><button class="secondary" id="toggle-create">+ ערוץ חדש</button></div><div id="channel-cards" class="channel-cards" aria-label="ערוצים"></div><div id="create-panel" hidden><div class="form-grid"><div><label for="new-channel-name">שם הערוץ</label><input id="new-channel-name" maxlength="60"></div><div><label for="new-channel-id">מזהה באנגלית</label><input id="new-channel-id" dir="ltr" maxlength="40" placeholder="yiddish-test"></div></div><button id="create-channel">צור ערוץ</button></div><p id="channel-status" class="status"></p></section>
+<section class="channel-shell"><div class="channel-top"><div><h2>מנהל ערוצי הקול</h2><p class="muted">בחר ערוץ כדי לנהל את החיבור, המורה והבדיקות שלו.</p></div><button class="secondary" id="toggle-create">+ ערוץ חדש</button></div><div id="channel-cards" class="channel-cards" aria-label="ערוצים"></div><div id="create-panel" hidden><div class="form-grid"><div><label for="new-channel-name">שם הערוץ</label><input id="new-channel-name" maxlength="60"></div><div><label for="new-channel-id">מזהה באנגלית</label><input id="new-channel-id" dir="ltr" maxlength="40" placeholder="yiddish-test"></div><div><label for="new-channel-from">התחל מהעתק של</label><select id="new-channel-from"></select><p class="muted">מועתקים התמהיל, ה-VAD, המודל, הקול וההנחיות. טוקן הטלפון לא מועתק.</p></div></div><button id="create-channel">צור ערוץ</button></div><div id="created-links" hidden><strong>הערוץ מוכן. הקישורים שלו:</strong><label for="created-page">קישור לניהול הערוץ</label><div class="input-action"><input id="created-page" dir="ltr" readonly><button class="secondary" id="copy-created-page">העתק</button></div><label for="created-wss">כתובת WSS לטכנוליין</label><div class="input-action"><input id="created-wss" dir="ltr" readonly><button class="secondary" id="copy-created-wss">העתק</button></div></div><p id="channel-status" class="status"></p></section>
 <section class="workspace-head"><div class="eyebrow">הערוץ הנבחר</div><h2 id="active-channel-title">יידיש</h2><p id="active-channel-description" class="muted"></p><nav id="channel-tabs" class="tab-bar" aria-label="מסכי הערוץ"></nav></section>
 <div id="yiddish-panel" hidden>
 <section id="channel-live-panel" hidden><div class="live-heading"><div><h2>אבחון שיחה בזמן אמת</h2><p class="muted">המסלול בפועל: שמע התלמיד ← תמלול ← תשובת המורה ← טקסט להקראה.</p></div><span id="live-badge" class="live-badge">ממתין לשיחה</span></div><div id="live-config" class="live-header-info"></div><p id="live-current-phase" class="status" aria-live="polite"></p><div class="live-options"><strong>הגדרות האבחון לחיוג הבא</strong><label class="line"><input id="live-capture" type="checkbox"> הצג ושמור טקסט של תמלול, תשובה והקראה</label><label class="line"><input id="live-compare" type="checkbox"> השווה שני מנועי תמלול במקביל, בלי לעכב את תשובת המורה</label><label class="line"><input id="live-audio-opt" type="checkbox"> אפשר להאזין לשמע המקורי של 3 תורי בדיקה אחרונים (זמני, לא נשמר בהיסטוריה)</label><p class="muted">השוואה במקביל צורכת קרדיטים נוספים; התמלול החלופי מוצג לאבחון בלבד ואינו משנה את התשובה. שמע זמני זמין עד 10 דקות. ההגדרות נכנסות לתוקף בחיוג הבא.</p><button id="live-options-save" disabled>שמור אפשרויות אבחון</button><span id="live-options-status" class="status"></span></div><div id="live-player" class="live-player" hidden><div class="line"><strong id="live-player-label"></strong><button class="secondary" id="live-player-close">סגור נגן</button></div><audio id="live-turn-audio" controls preload="metadata"></audio></div><div class="line"><button id="recommend-yiddish-config" class="secondary">הצג שיפור מוצע לתמלול ולמורה</button></div><div id="live-turns" class="live-stack" aria-live="polite"><div class="live-empty">חייג לערוץ. התמלול ותשובת המורה יופיעו כאן ברגע שמתקבלים.</div></div></section>
@@ -88,6 +88,11 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <select id="endpoint" disabled><option value="">לפי הגדרת המורה</option><option value="500">500 ms</option><option value="700">700 ms</option><option value="1000">1,000 ms</option><option value="1500">1,500 ms</option></select>
 <p class="status">שתיקה ארוכה יותר מאפשרת לחשוב באמצע משפט, אך מאריכה את ההמתנה לתשובת המורה.</p>
 <label class="line"><input id="capture" type="checkbox" disabled> תמלול שיחות הבדיקה והצגתן בהיסטוריה</label>
+<label for="coach">מאמן השיעור (חוקים, בלי השהיה)</label>
+<select id="coach" disabled><option value="off">כבוי</option><option value="shadow">צל: רק רושם מה היה עושה</option><option value="active">פעיל: שולח הנחיות למורה</option></select>
+<label for="semantic">המנהל הסמנטי (מודל נוסף, עד 700ms השהיה במצב פעיל)</label>
+<select id="semantic" disabled><option value="off">כבוי</option><option value="shadow">צל: רק רושם מה היה עושה</option><option value="active">פעיל: שולח הנחיות למורה</option></select>
+<p class="status">המנהל הסמנטי פועל רק כשהמאמן לא כבוי, ורק כששמירת התמלולים מותרת לתלמיד.</p>
 <div class="line"><button id="save" disabled>שמור לחיוג הבא</button><button class="secondary" id="rollback" disabled>חזור לגרסה הקודמת</button></div>
 <div id="settings-status" class="status" role="status"></div>
 <button class="secondary" id="export" disabled>יצא תמהיל שמור לשלוחה 1</button>
@@ -167,6 +172,7 @@ const tuningKeys = Object.keys(tuningDefaults);
 function readDraft() {
   return {
     model:$('model').value, voice:$('voice').value, capture:$('capture').checked, speech:$('speech').value,
+    coach:$('coach').value, semantic:$('semantic').value,
     tuning:readTuning(), interruption:$('interruption').value, endpointMs:$('endpoint').value ? Number($('endpoint').value) : null,
     speed:Number($('speed').value || 1), temperature:$('temperature').value === '' ? null : Number($('temperature').value),
     languages:$('languages').value.split(',').map(value => value.trim().toLowerCase()).filter(Boolean)
@@ -175,7 +181,7 @@ function readDraft() {
 function draftChanged() {
   const draft = readDraft(), active = version.active;
   return (draft.speech === 'google' && $('phone-google-key').value.trim() !== '') ||
-    ['model','voice','speech','interruption','capture','speed'].some(key => draft[key] !== active[key]) ||
+    ['model','voice','speech','interruption','capture','coach','semantic','speed'].some(key => draft[key] !== active[key]) ||
     draft.endpointMs !== (active.endpointMs ?? null) || draft.temperature !== (active.temperature ?? null) ||
     JSON.stringify(draft.languages) !== JSON.stringify(active.languages ?? []) || tuningChanged();
 }
@@ -268,13 +274,15 @@ function applySettings(result) {
   $('speech').value = result.active.speech || 'inworld';
   phoneVoices(result.active.voice);
   $('capture').checked = Boolean(result.active.capture);
+  $('coach').value = result.active.coach || 'active';
+  $('semantic').value = result.active.semantic || 'off';
   $('interruption').value = result.active.interruption || 'adaptive';
   $('endpoint').value = result.active.endpointMs ?? '';
   $('speed').value = result.active.speed;
   $('temperature').value = result.active.temperature ?? '';
   $('languages').value = (result.active.languages ?? []).join(', ');
   setTuning(result.active.tuning); enableTuning();
-  for (const id of ['model','speech','voice','interruption','endpoint','speed','temperature','languages','capture','save','export','trial-toggle']) $(id).disabled = false;
+  for (const id of ['model','speech','voice','interruption','endpoint','speed','temperature','languages','capture','coach','semantic','save','export','trial-toggle']) $(id).disabled = false;
   $('rollback').disabled = !result.previous;
   showSchool();
 }
@@ -376,9 +384,9 @@ function coachText(name, d) {
     (d.target_id ? ' · מילה: ' + d.target_id.split('.').slice(1).join('.').replace(/-/g, ' ') : '') +
     (d.unsuccessful_attempts ? ' · ניסיונות שלא הצליחו: ' + d.unsuccessful_attempts : '') +
     (d.applied ? ' · ההנחיה נשלחה למורה' : d.action !== 'none' ? ' · לא נשלח (מצב צל)' : '') +
-    (d.directive ? ' · הנחיה שנשלחה: ' + d.directive : '');
-  if (name === 'lesson_coach_semantic') return ' · תור ' + d.turn + ' · ' + (coachOutcomes[d.outcome] || d.outcome) +
-    ' · ביטחון ' + (d.confidence === 'high' ? 'גבוה' : d.confidence === 'medium' ? 'בינוני' : 'נמוך') + (d.applied ? ' · ההנחיה נשלחה למורה' : ' · לא שינה את התשובה');
+    (d.directive ? (d.applied ? ' · הנחיה שנשלחה: ' : ' · הנחיה שהייתה נשלחת: ') + d.directive : '');
+  if (name === 'lesson_coach_semantic') return ' · תור ' + d.turn + ' · ' + (d.mode === 'shadow' ? 'צל' : 'פעיל') + ' · ' + (coachOutcomes[d.outcome] || d.outcome) +
+    ' · ביטחון ' + (d.confidence === 'high' ? 'גבוה' : d.confidence === 'medium' ? 'בינוני' : 'נמוך') + (d.applied ? ' · ההנחיה נשלחה למורה' : ' · לא שינה את התשובה') + (d.directive ? ' · הנחיה: ' + d.directive : '');
   if (name === 'lesson_coach_score_check') return ' · ' + (d.repetition_only_100 ? d.repetition_only_100 + ' מילים שקיבלו 100 על חזרה בלבד ולכן לא נספרו' : 'הציון נבדק');
   return '';
 }
@@ -557,8 +565,10 @@ function updateChannelVoices(test=false,selected){const mode=$(test?'channel-tes
 $('channel-speech').onchange=()=>updateChannelVoices();$('channel-test-speech').onchange=()=>updateChannelVoices(true);
 function showChannelSettings(settings){channelSettings=settings;$('channel-speech').value=$('channel-test-speech').value=settings.speech||'yiddish';updateChannelVoices(false,settings.voice);updateChannelVoices(true,settings.voice);$('channel-inworld-language').value=settings.speechLanguage||'auto';$('channel-inworld-model').value=settings.inworldModel||'inworld-tts-2-flash';$('yiddish-model').value=settings.model;$('channel-stt').value=settings.stt||'yiddish-tools';$('channel-interruption').value=settings.interruption||'adaptive';$('channel-endpoint').value=String(settings.endpointMs||700);$('channel-capture').checked=settings.capture!==false;$('live-capture').checked=settings.capture!==false;$('live-compare').checked=settings.compareStt===true;$('live-audio-opt').checked=settings.diagnosticAudio===true;$('live-options-save').disabled=false;for(const key of tuningKeys){$('channel-'+key).value=settings.tuning?.[key]??tuningDefaults[key];showChannelTuning(key);}$('channel-rollback').disabled=!settings.previousAvailable;$('yiddish-prompt').value=settings.prompt;$('yiddish-greeting').value=settings.greeting;$('yiddish-wss').value=settings.wss;for(const id of ['yiddish-channel-token','yiddish-speech-key','yiddish-model-key','channel-inworld-key','channel-google-key'])$(id).value='';$('yiddish-channel-token').placeholder=settings.tokenConfigured?'✓ טוקן שמור · ריק לשמירתו':'הזן מזהה ערוץ';$('yiddish-speech-key').placeholder=settings.speechKeySaved?'✓ מפתח שמור · ריק לשמירתו':'הדבק כאן מפתח Yiddish Tools';$('yiddish-model-key').placeholder=settings.modelKeySaved?'✓ מפתח שמור · ריק לשמירתו':'אופציונלי · מפתח השרת';$('channel-inworld-key').placeholder=settings.inworldKeySaved?'✓ מפתח שמור':'אופציונלי · מפתח השרת';$('channel-google-key').placeholder=settings.googleKeySaved?'✓ מפתח שמור':'הזן מפתח אם נדרש';$('yiddish-save').disabled=$('channel-connect-save').disabled=false;write('channel-connect-status',(settings.speechKeySaved?'מפתח Yiddish Tools שנשמר בערוץ':'מפתח ערוץ טרם נשמר · הזן את המפתח כאן')+(settings.tokenConfigured?' · טוקן מוגדר':' · טוקן חסר')+(settings.lastError?' · תקלה אחרונה: '+settings.lastError:''));}
 async function loadYiddish(){const id=currentChannel;$('yiddish-save').disabled=$('channel-connect-save').disabled=true;try{const settings=await api(channelApi('settings'));if(activeChannel===id)showChannelSettings(settings);}catch(error){write('channel-connect-status',error.message);}}
-$('toggle-create').onclick=()=>{$('create-panel').hidden=!$('create-panel').hidden;};
-$('create-channel').onclick=async()=>{try{const id=$('new-channel-id').value.trim();await api('channels','POST',{id,name:$('new-channel-name').value.trim()});await loadChannels();$('create-panel').hidden=true;selectChannel(id);write('channel-status','הערוץ נוצר');}catch(error){write('channel-status',error.message);}};
+$('toggle-create').onclick=()=>{$('create-panel').hidden=!$('create-panel').hidden;const from=$('new-channel-from');from.replaceChildren(new Option('ערוץ ריק (ברירת מחדל)',''),...registry.map(c=>new Option(c.name+' ('+c.id+')',c.id,false,c.id===currentChannel)));};
+const copyField=id=>()=>{navigator.clipboard.writeText($(id).value).catch(()=>{$(id).select();});};
+$('copy-created-page').onclick=copyField('created-page');$('copy-created-wss').onclick=copyField('created-wss');
+$('create-channel').onclick=async()=>{try{const id=$('new-channel-id').value.trim();const from=$('new-channel-from').value;const result=await api('channels','POST',{id,name:$('new-channel-name').value.trim(),...(from?{from}:{})});registry=result.channels;renderCards();$('create-panel').hidden=true;selectChannel(id);$('created-page').value=result.created.link;$('created-wss').value=result.created.wss;$('created-links').hidden=false;write('channel-status',result.created.cloned?'הערוץ נוצר כהעתק של '+result.created.from+'. נשאר רק להזין טוקן טלפון בלשונית "חיבור".':from?'הערוץ נוצר, אבל העתקת ההגדרות נכשלה. אפשר להגדיר אותו ידנית.':'הערוץ נוצר');}catch(error){write('channel-status',error.message);}};
 $('copy-yiddish-wss').onclick=()=>{navigator.clipboard.writeText($('yiddish-wss').value).catch(()=>{$('yiddish-wss').select();});};
 $('go-channel-preview').onclick=()=>openTab('preview');
 $('channel-connect-save').onclick=async()=>{const id=currentChannel;$('channel-connect-save').disabled=true;try{const body={};for(const [field,input] of [['token','yiddish-channel-token'],['speechKey','yiddish-speech-key'],['modelKey','yiddish-model-key'],['inworldKey','channel-inworld-key'],['googleKey','channel-google-key']]){const value=$(input).value.trim();if(value)body[field]=value;}const result=await api(channelApi('settings'),'PUT',body);if(activeChannel===id){showChannelSettings(result);write('channel-connect-status','החיבורים נשמרו. כעת אפשר לבדוק הקראה בלשונית בדיקת דפדפן.');}}catch(error){write('channel-connect-status',error.message);}finally{$('channel-connect-save').disabled=false;}};
@@ -605,7 +615,8 @@ $('stt-compare').onclick=async()=>{const button=$('stt-compare');const result=$(
     applySettings(settings);
     await loadChannels();
     updatePreview();
-    selectChannel('yiddish');
+    const requested = new URLSearchParams(location.search).get('channel');
+    selectChannel(requested && (['1','888'].includes(requested) || registry.some(c => c.id === requested)) ? requested : 'yiddish');
     $('preview').disabled = false;
     write('settings-status', 'ההגדרה הפעילה נטענה.');
   } catch (error) { write('access', error.message); }

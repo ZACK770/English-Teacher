@@ -95,7 +95,7 @@ export function CallReviewsReport({ report, request }: { report: Report; request
   const transcript = report.coverage.filter(r => r.status === 'reviewed');
   const reviewed = transcript.reduce((sum, r) => sum + r.logs, 0);
   const mean = reviewed ? transcript.reduce((sum, r) => sum + r.review_cost_usd, 0) / reviewed : null;
-  if (!report.coverage.length && !report.lesson_coach?.length) return <p className="crm-empty">עדיין אין נתוני סקירה לתקופה הזו.</p>;
+  if (!report.coverage.length && !report.lesson_coach?.length) return <p className="crm-empty">עדיין אין נתוני סקירה לתקופה הזו. החלטות מאמן השיעור (שלוחה 888) מופיעות במעבדת הקול, בלשונית "שיחות".</p>;
   return <>
     <div className="crm-kpis">
       <div><span>לוגים בדוח</span><strong>{number.format(report.coverage.reduce((sum, r) => sum + r.logs, 0))}</strong></div>

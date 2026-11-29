@@ -187,4 +187,17 @@ describe("independent final-transcript lesson coach", () => {
     expect(d.target_id).not.toBe("travel.food");
     expect(d.outcome).not.toBe("mismatched_repeat");
   });
+  it("still coaches a quoted farewell vocabulary question and a pronunciation follow-up", () => {
+    const c = coach({ vocabulary: [...plan.vocabulary, { id: "everyday.goodbye", text: "goodbye", meaning_he: "להתראות", domain: "everyday", level: "beginner" }] });
+    c.tutorCompleted('איך אומרים "להתראות" באנגלית?');
+    expect(c.observeLearner("לא יודע").action).not.toBe("none");
+    const d = coach(); d.tutorCompleted('ננסה לומר "water". איך היית מבטא את זה?');
+    expect(d.observeLearner("water")).toMatchObject({ outcome: "repeated", target_id: "travel.water" });
+  });
+  it("treats an open use-it question after an example as open, not a repeat", () => {
+    const c = coach(); c.tutorCompleted('אפשר לומר "water". איך היית משתמש בזה במשפט על המשפחה שלך?');
+    expect(c.observeLearner("Big family.").outcome).not.toBe("unmatched_repeat");
+    const d = coach(); d.tutorCompleted('ננסה לומר "water". How would you say it out loud?');
+    expect(d.observeLearner("water")).toMatchObject({ outcome: "repeated", target_id: "travel.water" });
+  });
 });

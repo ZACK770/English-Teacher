@@ -116,8 +116,12 @@ export class YiddishChannel {
       }
       return json({channels});
     }
+    // Internal only: the entry Worker never forwards these paths from the dashboard.
+    if(path==='/import-config'&&request.method==='PUT'){if(await this.state.storage.get('config'))return json({error:'לערוץ כבר יש הגדרות'},409);const body=await request.json<Config>().catch(()=>null);if(!body||typeof body!=='object')return json({error:'הגדרות לא תקינות'},400);const {token:_token,...rest}=body;await this.state.storage.put('config',rest);return json({ok:true});}
     const id=(path.startsWith('/v1/technoline/')?path.split('/').at(-1):new URL(request.url).searchParams.get('channel'))||'yiddish';
     const saved=await this.state.storage.get<Config>('config');const config:Config={voice:'avrumi',stt:id==='yiddish'?'gemini':'yiddish-tools',...saved};
+    // Internal only, with the effective defaults so a never-saved source still copies its engines.
+    if(path==='/export-config'&&request.method==='GET'){const {token:_token,...rest}=config;return json(rest);}
     const token=config.token||(id==='yiddish'?this.env.YIDDISH_CHANNEL_TOKEN:undefined);
     const effective=(c:Config)=>({...this.env,YIDDISH_TOOLS_API_KEY:c.speechKey||this.env.YIDDISH_TOOLS_API_KEY,PBX_PILOT_OPENROUTER_KEY:c.modelKey||this.env.PBX_PILOT_OPENROUTER_KEY,PBX_PILOT_INWORLD_KEY:c.inworldKey||this.env.PBX_PILOT_INWORLD_KEY,PBX_PILOT_GOOGLE_TTS_KEY:c.googleKey||this.env.PBX_PILOT_GOOGLE_TTS_KEY});
     const ready=(c:Config)=>{const e=effective(c),speech=c.speech||'yiddish';return !!e.PBX_PILOT_OPENROUTER_KEY&&((c.stt||'yiddish-tools')!=='yiddish-tools'||!!e.YIDDISH_TOOLS_API_KEY)&&(speech==='google'?!!e.PBX_PILOT_GOOGLE_TTS_KEY:speech==='inworld'?!!e.PBX_PILOT_INWORLD_KEY:!!e.YIDDISH_TOOLS_API_KEY);};

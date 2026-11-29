@@ -6,7 +6,7 @@ import { ProgressStore } from "./progress";
 import { pilotLab } from "./pbx-pilot-lab";
 
 import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
-import { cascadeForMix, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix, type VoiceMix } from "./voice-mix";
+import { cascadeForMix, managerMode, pilotActive, pilotCallEnv, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix, type VoiceMix } from "./voice-mix";
 
 type PilotVersions = { active: PilotMix; previous?: PilotMix };
 const PILOT_SETTINGS_KEY = "pilot-settings";
@@ -37,7 +37,7 @@ export class CallSession {
         const googleKey = production?.speech === "google" ? await this.googleKey() : undefined;
         return Response.json(production ? cascadeForMix(this.env, production, googleKey) : null, { headers: settingsHeaders });
       }
-      const active = { ...resolveVoiceMix(versions.active), capture: versions.active.capture !== false };
+      const active = pilotActive(versions.active);
       const headers = settingsHeaders;
       if (new URL(request.url).searchParams.get("export") === "1") {
         const endpointMs = active.endpointMs ?? (await new ProgressStore(this.env.DB)
@@ -135,16 +135,18 @@ export class CallSession {
         ...previous,
         ...parsed.data,
         capture: typeof body.capture === "boolean" ? body.capture : previous.capture,
+        coach: managerMode(body.coach) ?? previous.coach,
+        semantic: managerMode(body.semantic) ?? previous.semantic,
       } : saved?.previous;
       if (!selected) return Response.json({ error: "No previous settings" }, { status: 409 });
-      const active = { ...resolveVoiceMix(selected), capture: selected.capture !== false };
+      const active = pilotActive(selected);
       const googleKey = key || ((await transaction.get<string>(GOOGLE_KEY)) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY);
       const googleConfigured = Boolean(googleKey);
       const problem = voiceMixProblem(active, this.env.PBX_PILOT_INWORLD_KEY, googleKey);
       if (problem) return Response.json({ error: problem }, { status: 400, headers: settingsHeaders });
       if (key) await transaction.put(GOOGLE_KEY, key);
       const activeEffective = this.effectiveMix(active, googleKey);
-      if (JSON.stringify(active) === JSON.stringify({ ...resolveVoiceMix(previous), capture: previous.capture !== false })) {
+      if (JSON.stringify(active) === JSON.stringify(pilotActive(previous))) {
         return Response.json({ ...saved, active, activeEffective, googleConfigured }, { headers: settingsHeaders });
       }
       const versions = { active, previous };
@@ -218,7 +220,7 @@ export class CallSession {
         if (closed) return;
         if (!cascade) return reject("provider_unavailable");
         clearTimeout(timer);
-        const env = { ...this.env, PBX_PILOT_CAPTURE: draft.capture === false ? "0" : "1" };
+        const env = pilotCallEnv(this.env, draft);
         const id = "lab-web-" + randomHex(12);
         session = new TutorSession(server, env, settings(env), this.ctx.id.toString(), null, undefined, cascade, true);
         await session.run(JSON.stringify({ type: "start", token: channel, callId: id, format: "pcm16;rate=8000;ch=1" }), "isaac-basic", false);
@@ -284,7 +286,7 @@ export class CallSession {
         server.close(1008, "Start frame timeout");
       }
     }, 10000);
-    const callEnv: Env = mix ? { ...this.env, PBX_PILOT_CAPTURE: mix.capture === false ? "0" : "1" } : this.env;
+    const callEnv: Env = mix ? pilotCallEnv(this.env, mix) : this.env;
     const s = settings(callEnv);
     const profile = request.headers.get("X-Profile");
     let incoming: Promise<void> = Promise.resolve();
