@@ -332,6 +332,7 @@ describe("isolated Technoline cascade", () => {
         expect(call.type).toBe("tool_call");
         if (call.type === "tool_call") engine.submitToolResult(call.calls[0], true);
         expect(await engine.next()).toMatchObject({ type: "transcript", text: "Nice work." });
+        expect(await engine.next()).toMatchObject({ type: "usage" });
         expect(await engine.next()).toMatchObject({ type: "audio" });
         expect(run.mock.calls[1][1].messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "t1" });
         expect(socket.close).not.toHaveBeenCalled();
@@ -411,6 +412,7 @@ describe("isolated Technoline cascade", () => {
     try {
       engine.startGreeting("Hello");
       expect(await engine.next()).toMatchObject({ type: "transcript", text: "Good work. Unfinished" });
+      expect(await engine.next()).toMatchObject({ type: "usage" });
       expect(await engine.next()).toMatchObject({ type: "audio" });
       expect(await engine.next()).toMatchObject({ type: "cascade_unavailable" });
       expect(await engine.next()).toMatchObject({ type: "audio", notice: true });
