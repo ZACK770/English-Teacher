@@ -72,7 +72,15 @@ async function hook(data: Record<string, unknown>, signed = true) {
 }
 const counts = () => ["subscriptions", "sales_receipts", "standing_orders"].map(table => db.sql.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n);
 const providerForms = () => vi.mocked(fetch).mock.calls.map(([, init]) => new URLSearchParams(String(init!.body)));
-function immediateProvider(category: string, amount = "59", options: { charge?: unknown; update?: unknown; deletion?: string; network?: string } = {}) {
+function mockRefusalVoice() {
+  env.TLIVR_SYSTEM_API_KEY = "test-pbx-key";
+  const provider = fetch;
+  const dial = vi.fn(async (_body: unknown) => Response.json({ status: "OK", errorCode: 0, campaignId: "1234" }));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => String(url) === "https://api.tlivr.com/campaignApi.php"
+    ? dial(JSON.parse(String(init.body))) : provider(url, init));
+  return dial;
+}
+function immediateProvider(category: string, amount = "59", options: { charge?: unknown; update?: unknown; deletion?: string; network?: string; applyDate?: boolean } = {}) {
   provider(category, amount);
   rows[0].Success = "0";
   Object.assign(detail, { CreatedDate: "22/11/2026", KevaSuccess: "0", KevaNextDate: "22/11/2026", HistoryData: [] });
@@ -80,6 +88,10 @@ function immediateProvider(category: string, amount = "59", options: { charge?: 
     const form = new URLSearchParams(String(init.body)), action = form.get("Action");
     expect(form.get("MosadId")).toBe("7019554");
     expect(form.get("ApiPassword")).toBe("test-key");
+    if (action === "UpdateKevaNew") {
+      expect(form.get("MosadNumber")).toBe("7019554");
+      if (options.applyDate ?? (options.update === undefined && options.network !== action)) detail.KevaNextDate = form.get("NextDate");
+    }
     if (options.network === action) throw new Error("Provider unavailable");
     if (action === "GetKevaJson") return Response.json(rows);
     if (action === "GetKevaId") return Response.json(detail);
@@ -110,6 +122,78 @@ beforeEach(async () => {
   }));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); db.sql.close(); });
+
+describe("voice callback for a confirmed phone card refusal", () => {
+  it("dials the linked phone that entered the card for a one-time purchase", async () => {
+    await respond({ isaacPackage: "4" });
+    db.sql.exec("UPDATE customers SET primary_phone=NULL WHERE id='c1'");
+    const { category } = await respond({ isaacPayConfirm: "1", PBXphone: "0500000002" });
+    const dial = mockRefusalVoice();
+    await hook({ MosadNumber: "7019554", Groupe: category, Status: "Error" });
+    expect(dial).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ phones: ["0500000002"] }));
+  });
+  it("ignores ambiguous PBX errors and dials once when a verified refusal is delivered twice", async () => {
+    const { category } = await issue();
+    const dial = mockRefusalVoice();
+    await respond({ isaacPayStatus: "ERROR" });
+    expect(dial).not.toHaveBeenCalled();
+    const event = { MosadNumber: "7019554", Groupe: category, Status: "Error", KevaId: "54321", Message: "מספר כרטיס אשראי שגוי (125)" };
+    await expect(hook(event, false)).rejects.toThrow();
+    await Promise.all([hook(event), hook(event)]);
+    expect(dial).toHaveBeenCalledTimes(1);
+    expect(dial).toHaveBeenCalledWith(expect.objectContaining({
+      action: "campaignRun", phones: ["0500000001"], dialRetries: 1, externalID: expect.stringMatching(/^payment-refusal-/),
+      audioText: expect.stringContaining("מספר כרטיס האשראי שהוקש לא היה תקין"),
+    }));
+    expect(dial.mock.calls[0][0]).toMatchObject({ audioText: expect.stringContaining("בתפריט הראשי הקישו שלוש") });
+    expect(db.sql.prepare("SELECT json_extract(body,'$.campaign_id') AS campaign FROM console_records WHERE kind='phone-payment-refusal-voice'").get())
+      .toMatchObject({ campaign: "1234" });
+  });
+
+  it.each(["paid", "charged", "unknown", "old", "qa"] as const)("does not call when the order is %s", async (mode) => {
+    const { category } = await issue();
+    const { id } = (await store.orderForCall("phone-hk"))!;
+    if (mode === "charged" || mode === "unknown") {
+      const transaction = mode === "charged" ? "987654" : null;
+      db.sql.prepare("INSERT INTO phone_keva_first_charges(order_id,keva_id,state,created_at,transaction_id) VALUES (?,?,'unknown',?,?)")
+        .run(id, "54321", new Date().toISOString(), transaction);
+      await store.issueForData({ Groupe: category }, "phone_keva_charge_unknown", "Unknown outcome");
+    }
+    if (mode === "old") vi.setSystemTime(new Date(Date.now() + 2 * 60 * 60 * 1000));
+    if (mode === "qa") db.sql.exec("UPDATE customers SET source='qa-test'");
+    if (mode === "paid") db.sql.prepare("UPDATE payment_orders SET state='paid',transaction_id='987654' WHERE id=?").run(id);
+    const dial = mockRefusalVoice();
+    await hook({ MosadNumber: "7019554", Groupe: category, Status: "Error", Message: "מספר כרטיס אשראי שגוי (125)" });
+    expect(dial).not.toHaveBeenCalled();
+    if (mode === "unknown") {
+      expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+      await expect(store.create("duplicate", "c1", "school-step")).rejects.toThrow();
+    }
+  });
+
+  it("recovers a missed refusal from the authenticated error report without redialing on a later webhook", async () => {
+    const { category } = await issue();
+    const event = { ID: "42", Groupe: category, KevaId: "54321", Error: "הכרטיס לא אושר" };
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      const form = init.body as URLSearchParams;
+      expect(form.get("ApiPassword")).toBe("test-key");
+      return Response.json(form.get("Action") === "GetErrorLogsJson" ? [event] : []);
+    }));
+    const dial = mockRefusalVoice();
+    expect(await store.reconcile(env)).toMatchObject({ GetErrorLogsJson: { received: 1, matched: 1 } });
+    await hook({ MosadNumber: "7019554", Groupe: category, KevaId: "54321", Status: "Error", Message: event.Error });
+    expect(dial).toHaveBeenCalledTimes(1);
+    expect(dial.mock.calls[0][0]).toMatchObject({ audioText: expect.stringContaining("התשלום בכרטיס לא אושר") });
+  });
+
+  it.each([true, false])("calls after a direct decline only when failed enrollment cleanup succeeds (%s)", async (deleted) => {
+    const { category } = await issue();
+    immediateProvider(String(category), "59", { charge: { Status: "Error", ErrorCode: "125" }, deletion: deleted ? "OK" : "ERROR" });
+    const dial = mockRefusalVoice();
+    await respond({ isaacPayStatus: "OK", CONFIRM_isaacPayStatus: "54321" });
+    expect(dial).toHaveBeenCalledTimes(deleted ? 1 : 0);
+  });
+});
 
 async function selectOffer() {
   env.SALES_OFFER_MODE = "allowlist";
@@ -391,9 +475,9 @@ describe("in-call first monthly charge", () => {
     const module = await issue(String(choice));
     immediateProvider(String(module.category), String(amount));
     expect(JSON.stringify(await respond(result))).toContain("התשלום אושר והחבילה נפתחה");
-    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "TashlumBodedNew"]);
+    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "GetKevaId", "TashlumBodedNew"]);
     const order = (await store.orderForCall("phone-hk"))!;
-    expect(Object.fromEntries(providerForms()[2])).toMatchObject({ Action: "TashlumBodedNew", MosadNumber: "7019554", MosadId: "7019554", ApiPassword: "test-key",
+    expect(Object.fromEntries(providerForms()[3])).toMatchObject({ Action: "TashlumBodedNew", MosadNumber: "7019554", MosadId: "7019554", ApiPassword: "test-key",
       KevaId: "54321", Amount: String(amount), Currency: "1", Tashloumim: "1", Tashlumim: "1", JoinToKevaId: "Join", Groupe: "dibura-" + order.id, AjaxId: "dibura-first-" + order.id });
     expect(Object.fromEntries(providerForms()[1])).toMatchObject({ Action: "UpdateKevaNew", KevaId: "54321", NextDate: "22/12/2026" });
     expect(order).toMatchObject({ state: "paid", transaction_id: "987654", confirmation: "0012345", amount_agorot: Number(amount) * 100 });
@@ -410,8 +494,8 @@ describe("in-call first monthly charge", () => {
     immediateProvider(String(module.category), "59", { charge: { Status: "Error", ErrorCode: "033" } });
     expect(await respond(result)).toMatchObject({ name: "isaacPayExit", enabledKeys: "0,9",
       files: [{ text: "הכרטיס לא אושר והמנוי לא נפתח. לחזרה הקישו 0. לשירות הקישו 9." }] });
-    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "TashlumBodedNew", "DeleteKeva"]);
-    expect(providerForms()[3].get("KevaId")).toBe("54321");
+    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "GetKevaId", "TashlumBodedNew", "DeleteKeva"]);
+    expect(providerForms()[4].get("KevaId")).toBe("54321");
     expect((await store.orderForCall("phone-hk"))!.state).toBe("failed");
     expect(counts()).toEqual([0, 0, 0]);
     expect(await respond({ isaacPayExit: "0" })).toMatchObject({ goTo: "/" });
@@ -423,9 +507,12 @@ describe("in-call first monthly charge", () => {
     immediateProvider(String(module.category), "59", { charge: { Status: "Error" }, deletion: "Unable to delete" });
     expect(JSON.stringify(await respond(result))).toContain("הכרטיס לא אושר");
     expect((await store.orderForCall("phone-hk"))!.state).toBe("failed");
-    expect(db.sql.prepare("SELECT kind FROM payment_issues WHERE kind='phone_keva_delete_failed' AND status='open'").get()).toBeTruthy();
+    const cleanup = db.sql.prepare("SELECT id FROM payment_issues WHERE kind='phone_keva_delete_failed' AND status='open'").get()!;
+    await expect(store.create("after-decline", "c1", "school-step")).rejects.toThrow();
     await syncKevas(env, true);
     expect(counts()).toEqual([0, 0, 0]);
+    await store.resolveIssue(String(cleanup.id), "מחיקת הוראת הקבע אומתה בנדרים פלוס.");
+    await expect(store.create("after-cleanup", "c1", "school-step")).resolves.toMatchObject({ state: "selected" });
   });
 
   it("charges exactly once across concurrent and repeated PBX callbacks", async () => {
@@ -446,13 +533,14 @@ describe("in-call first monthly charge", () => {
     expect(counts()).toEqual([1, 1, 1]);
   });
 
-  it.each(["refused", "network", "empty"])("does not charge and leaves an open issue for a %s NextDate update", async failure => {
+  it.each(["refused", "network", "empty", "ack-only"])("does not charge if a %s NextDate update cannot be verified", async failure => {
     const module = await issue();
-    immediateProvider(String(module.category), "59", failure === "network" ? { network: "UpdateKevaNew" } : { update: failure === "empty" ? {} : { Result: "Error" } });
-    expect(JSON.stringify(await respond(result))).toContain("בקרוב לאחר קבלת האישור");
+    immediateProvider(String(module.category), "59", failure === "network" ? { network: "UpdateKevaNew" }
+      : { update: failure === "empty" ? {} : { Result: failure === "ack-only" ? "OK" : "Error" } });
+    expect(JSON.stringify(await respond(result))).toContain("לא שלחנו את החיוב הראשון");
     expect((await store.orderForCall("phone-hk"))!.state).toBe("awaiting_settlement");
     expect(counts()).toEqual([0, 0, 0]);
-    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew"]);
+    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "GetKevaId"]);
     expect(db.sql.prepare("SELECT kind,status FROM payment_issues WHERE kind='phone_keva_next_date'").get()).toEqual({ kind: "phone_keva_next_date", status: "open" });
     await respond(result);
     expect(actions()).not.toContain("TashlumBodedNew");
@@ -462,6 +550,27 @@ describe("in-call first monthly charge", () => {
     await syncKevas(env, true);
     expect(counts()).toEqual([1, 1, 1]);
     expect(actions()).not.toContain("TashlumBodedNew");
+  });
+
+  it("verifies a month-end renewal even when the update reply is lost, and charges only once", async () => {
+    vi.setSystemTime(new Date("2026-11-29T16:52:00Z"));
+    const module = await issue("2");
+    immediateProvider(String(module.category), "119", { network: "UpdateKevaNew", applyDate: true });
+    Object.assign(detail, { CreatedDate: "29/11/2026", KevaNextDate: "28/11/26" });
+    expect(JSON.stringify(await respond(result))).toContain("התשלום אושר והחבילה נפתחה");
+    await respond(result);
+    expect(actions().filter(action => action === "TashlumBodedNew")).toHaveLength(1);
+    expect(providerForms().find(form => form.get("Action") === "UpdateKevaNew")!.get("NextDate")).toBe("01/01/2027");
+    expect(db.sql.prepare("SELECT monthly_agorot,next_date FROM standing_orders").get()).toMatchObject({ monthly_agorot: 11900, next_date: "01/01/2027" });
+  });
+
+  it("keeps the renewal on the first of the month across Israel's clock rollback", async () => {
+    vi.setSystemTime(new Date("2027-09-29T21:30:00Z"));
+    const module = await issue();
+    immediateProvider(String(module.category));
+    Object.assign(detail, { CreatedDate: "30/09/2027", KevaNextDate: "28/09/2027" });
+    expect(JSON.stringify(await respond(result))).toContain("התשלום אושר והחבילה נפתחה");
+    expect(providerForms().find(form => form.get("Action") === "UpdateKevaNew")!.get("NextDate")).toBe("01/11/2027");
   });
 
   it.each(["network", "empty", "unknown", "missing transaction", "amount mismatch"])("holds a %s charge result without deleting or retrying", async failure => {
