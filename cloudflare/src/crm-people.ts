@@ -186,7 +186,7 @@ function journey(data: Data, id: string) {
   }
   for (const s of data.subscriptions.get(id) || []) { add("subscription", s, "יצירת מנוי", s.created_at, { plan: s.plan_id, status: s.status }); if (s.updated_at !== s.created_at) add("subscription-update", s, "עדכון מנוי — מצב נוכחי", s.updated_at, { status: s.status }); }
   for (const c of data.callbacks.get(id) || []) {
-    const details = { channel: c.web_attribution ? "web" : c.source === "sales_offer" ? "phone" : "unknown", status: c.status };
+    const details = { channel: c.web_attribution ? "web" : ["sales_offer", "lesson_followup", "lesson_summary"].includes(c.source) ? "phone" : "unknown", status: c.status };
     add("callback", c, "בקשה לשיחה חוזרת", c.created_at, { ...details, scheduled_at: c.next_attempt_at });
     if (c.updated_at !== c.created_at) add("callback-update", c, "עדכון בקשת שיחה", c.updated_at, details);
   }
