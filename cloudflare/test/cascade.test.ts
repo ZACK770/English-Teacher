@@ -371,6 +371,21 @@ describe("isolated Technoline cascade", () => {
       engine.close();
     }
   });
+  it("retries tool fragments that were never dispatched after a stream error", async () => {
+    const primary = sse(
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: "unfinished", function: { name: "record_lesson_summary", arguments: "{" } }] } }] },
+      { error: { code: 502 } },
+    );
+    const { engine, requests } = fixture(false, false, undefined, 0, undefined, primary);
+    await engine.connect();
+    try {
+      engine.startGreeting("Hello");
+      expect(await engine.next()).toMatchObject({ type: "tool_call", calls: [{ id: "t1" }] });
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter"))).toHaveLength(2);
+    } finally {
+      engine.close();
+    }
+  });
   it.each(["fetch", "stream"])("plays a notice after a fallback %s fails", async failure => {
     const { engine, socket } = fixture(false, false, undefined, 1, () => {
       if (failure === "fetch") throw new TypeError("fetch failed");

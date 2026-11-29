@@ -592,7 +592,7 @@ export class CascadeLive {
         const failedAt = Date.now();
         if (attempt === "primary") {
           if (!providerError && !this.fallback?.reply) throw error;
-          if (!fullText && !calls.size) {
+          if (!fullText) {
             limitedSince = failedAt;
             attempt = "fallback";
             continue;
