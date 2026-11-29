@@ -150,7 +150,8 @@ function readDraft() {
 }
 function draftChanged() {
   const draft = readDraft(), active = version.active;
-  return ['model','voice','speech','interruption','capture','speed'].some(key => draft[key] !== active[key]) ||
+  return $('phone-google-key').value.trim() !== '' ||
+    ['model','voice','speech','interruption','capture','speed'].some(key => draft[key] !== active[key]) ||
     draft.endpointMs !== (active.endpointMs ?? null) || draft.temperature !== (active.temperature ?? null) ||
     JSON.stringify(draft.languages) !== JSON.stringify(active.languages ?? []) || tuningChanged();
 }
@@ -202,12 +203,16 @@ function phoneVoices(selected) {
   $('phone-google').hidden = speech !== 'google';
   $('phone-google-key').placeholder = version.googleConfigured ? 'מפתח כבר שמור · השאר ריק כדי להשתמש בו' : 'הדבק פעם אחת את מפתח Google Cloud';
 }
-function applySettings(result) {
-  const production = 'production' in result ? result.production : version?.production;
-  version = {...result, production};
+function showProduction() {
+  const { production } = version;
   write('school-status', production ? 'תמהיל פעיל בשלוחה 1 · ' + production.model + ' / ' + production.voice : 'Gemini Live פעיל בשלוחה 1');
   $('school-promote').disabled = false;
   $('school-gemini').disabled = !production;
+}
+function applySettings(result) {
+  const production = 'production' in result ? result.production : version?.production;
+  version = {...result, production};
+  showProduction();
   options('model', catalog.models, result.active.model);
   $('speech').value = result.active.speech || 'inworld';
   phoneVoices(result.active.voice);
@@ -423,11 +428,12 @@ $('speech').onchange = () => {
 ${browserTrialScript}
 $('trial-toggle').onclick = toggleTrial;
 async function school(mode) {
-  if (mode === 'cascade' && tuningChanged()) { write('school-status','שמור תחילה את המחוונים, ואז החל את התמהיל על שלוחה 1.'); return; }
+  if (mode === 'cascade' && draftChanged()) { write('school-status','שמרו את הטיוטה ל־888 לפני החלה על שלוחה 1.'); return; }
   $('school-promote').disabled = $('school-gemini').disabled = true;
   try {
     const {production} = await api('settings', 'PUT', {production:mode});
-    applySettings({...version, production});
+    version.production = production;
+    showProduction();
     write('school-status', $('school-status').textContent + ' · מהחיוג הבא');
   } catch (error) {
     write('school-status', error.message);
