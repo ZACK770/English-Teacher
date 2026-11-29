@@ -3,6 +3,7 @@ import { type Env, settings, randomHex, secureEqual } from "./env";
 import { pilotLog } from "./pbx-pilot-log";
 import { controlsFromSettings } from "./controls";
 import { ProgressStore } from "./progress";
+import { pilotLab } from "./pbx-pilot-lab";
 
 import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
 import { cascadeForMix, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix } from "./voice-mix";
@@ -202,6 +203,11 @@ export class CallSession {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     const isPilot = this.env.PBX_CASCADE_PILOT === "1";
+    if (isPilot && path === "/v1/internal/voice-preview") {
+      const token = this.env.PBX_PILOT_ADMIN_TOKEN;
+      if (!token || !secureEqual(request.headers.get("Authorization") ?? "", "Bearer " + token)) return new Response("Unauthorized", { status: 401 });
+      return pilotLab(request, this.env, "preview", () => this.googleKey());
+    }
     if (isPilot && path === "/v1/internal/voice-trial") return this.voiceTrial(request);
     if (isPilot && path === "/v1/internal/pilot-ready") {
       return Response.json({ ok: true, configured: Boolean((await this.pilotCallConfig()).cascade) });

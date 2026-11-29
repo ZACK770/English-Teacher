@@ -190,15 +190,21 @@ describe("pilot voice lab", () => {
   it("checks the origin and uses a Google key only in the provider request", async () => {
     const synthesize = vi.fn(async () => Response.json({ audioContent: "dGVzdA==" }));
     vi.stubGlobal("fetch", synthesize);
-    const send = (requestOrigin: string) => pilot.fetch(new Request(base + "/preview", {
+    const env = { ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin" };
+    const call = new CallSession({ storage: { get: async () => "saved-test-key" } } as unknown as DurableObjectState, env);
+    const gateway = { ...env, CALLS: { idFromName: () => "extension-888", get: () => call } as unknown as Env["CALLS"] };
+    const send = (requestOrigin: string, key?: string) => pilot.fetch(new Request(base + "/preview", {
       method: "POST", headers: { Cookie: cookie, Origin: requestOrigin },
-      body: JSON.stringify({ mode: "google", voice: "he-IL-Standard-B", key: "example-test-key", text: "שלום" }),
-    }), environment());
+      body: JSON.stringify({ mode: "google", voice: "he-IL-Standard-B", key, text: "שלום" }),
+    }), gateway);
     expect((await send("https://example.net")).status).toBe(403);
     expect(synthesize).not.toHaveBeenCalled();
     const response = await send(origin);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ audio: "dGVzdA==", characters: 4 });
+    expect(synthesize).toHaveBeenCalledWith("https://texttospeech.googleapis.com/v1/text:synthesize",
+      expect.objectContaining({ headers: expect.objectContaining({ "X-Goog-Api-Key": "saved-test-key" }) }));
+    expect((await send(origin, "example-test-key")).status).toBe(200);
     expect(synthesize).toHaveBeenCalledWith("https://texttospeech.googleapis.com/v1/text:synthesize",
       expect.objectContaining({ headers: expect.objectContaining({ "X-Goog-Api-Key": "example-test-key" }) }));
   });

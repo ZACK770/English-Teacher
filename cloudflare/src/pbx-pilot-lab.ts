@@ -59,7 +59,7 @@ async function calls(db: D1Database, id: string | null, after: number, afterTurn
     measurements: measurements.results[0] ?? null, configuration: configuration.results[0] ?? null });
 }
 
-async function preview(request: Request, env: Env) {
+async function preview(request: Request, env: Env, googleKey: () => Promise<string | undefined>) {
   const raw = await request.text();
   if (raw.length > 12_000) return json({ error: "הבקשה ארוכה מדי." }, 413);
   const body = JSON.parse(raw) as Record<string, unknown> | null;
@@ -86,7 +86,7 @@ async function preview(request: Request, env: Env) {
     return json({ text: result.choices?.[0]?.message?.content, usage: result.usage, ms: Date.now() - start });
   }
   if (body.mode === "google" && voices.google.some(voice => voice.id === body.voice)) {
-    const credential = key || env.PBX_PILOT_GOOGLE_TTS_KEY;
+    const credential = key || await googleKey();
     if (!credential) return json({ error: "בשדה מפתח ספק הדבק מפתח Google Cloud קיים שמורשה ל־Text-to-Speech." }, 400);
     const voice = String(body.voice);
     const start = Date.now();
@@ -113,14 +113,15 @@ async function preview(request: Request, env: Env) {
   return json({ error: "בחר ספק, מודל וקול נתמכים." }, 400);
 }
 
-export async function pilotLab(request: Request, env: Env, section: string): Promise<Response> {
+export async function pilotLab(request: Request, env: Env, section: string,
+  googleKey = async () => env.PBX_PILOT_GOOGLE_TTS_KEY): Promise<Response> {
   const query = new URL(request.url).searchParams;
   try {
     if (section === "catalog" && request.method === "GET") return catalog();
     if (section === "calls" && request.method === "GET") {
       return await calls(env.DB, query.get("id"), Number(query.get("after")) || 0, Number(query.get("afterTurn")) || 0);
     }
-    if (section === "preview" && request.method === "POST") return await preview(request, env);
+    if (section === "preview" && request.method === "POST") return await preview(request, env, googleKey);
     return json({ error: "פעולה לא מוכרת." }, 404);
   } catch (error) {
     if (error instanceof SyntaxError) return json({ error: "פורמט הבקשה אינו תקין." }, 400);
