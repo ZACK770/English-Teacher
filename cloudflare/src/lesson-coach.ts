@@ -17,13 +17,14 @@ type Action = "none" | "respect_request" | "explain" | "change_exercise" | "rais
   "slow_down" | "apologize" | "give_feedback" | "elicit_attempt" | "scaffold" | "independent_use" | "next_target";
 export interface CoachDecision {
   version: typeof COACH_VERSION;
-  mode: CoachMode;
+  mode: CoachMode | "imitation";
   turn: number;
   outcome: Outcome;
   action: Action;
   target_id?: string;
   unsuccessful_attempts: number;
   prompt_available: boolean;
+  immediate_imitation?: true;
   directive?: string;
 }
 export type CoachEvent = Omit<CoachDecision, "directive"> & { applied: boolean; elapsed_ms: number; directive?: string };
@@ -55,6 +56,7 @@ const requestPatterns: [Outcome, RegExp][] = [
 
 const openQuestion = /(?:^|\s)(?:מה (?:המטרה|המשמעות|עשית|אכלת|תעשה|תאמר)|איך (?:היית|אפשר לתאר|תתאר)|למה|מדוע|ספר(?:ו|י)? (?:על|לי)|what (?:did|would|do|is the goal)|why|how (?:would|do)|tell me about|describe)(?:\s|$)/i;
 const closingCue = /(?:להתראות|שיהיה לך יום|goodbye|bye)[^.!?\n]{0,30}[.!?]*\s*$/i;
+const imitationInstruction = "This is immediate imitation of the English model, not an independent answer. Do not praise, pronounce it correct, or score it. Continue the scene with one achievable cue for independent use, without supplying the answer.";
 
 function identifyExercise(tutor: string, vocabulary: LearningTarget[]): Exercise | undefined {
   // A goodbye ends the lesson; the learner's farewell is not an exercise answer.
@@ -112,7 +114,8 @@ export class TranscriptCoach {
   private unsuccessful = 0;
   private readonly uncertainOccurrences = new Set<string>();
   private readonly evidence = new Map<string, Set<"repeated" | "independent_word">>();
-  constructor(private plan: LessonPlan, readonly mode: CoachMode) {}
+  private readonly immediateImitations = new Set<string>();
+  constructor(private plan: LessonPlan, readonly mode: CoachDecision["mode"], private guardImitation = mode === "imitation") {}
 
   /** Only completed tutor text is eligible; a partial/aborted reply cannot be assessed. */
   tutorCompleted(text: string) {
@@ -145,7 +148,7 @@ export class TranscriptCoach {
     const finish = (outcome: Outcome, action: Action = "none", instruction?: string): CoachDecision => {
       // A target in an unclassified learner turn may be valid independent speech.
       // Never let a conservative observer's abstention disqualify it.
-      if (outcome === "unknown") for (const word of this.plan.vocabulary) {
+      if (outcome === "unknown" || (this.guardImitation && outcome === "assisted_word")) for (const word of this.plan.vocabulary) {
         if (contains(text,word.text)) this.uncertainOccurrences.add(word.id);
       }
       if (genderedPrompt && outcome !== "service_request") {
@@ -157,7 +160,8 @@ export class TranscriptCoach {
       return {
         version: COACH_VERSION, mode: this.mode, turn: ++this.turn, outcome, action,
         ...(target ? { target_id: target.id } : {}), unsuccessful_attempts: this.unsuccessful, prompt_available: hasTutor,
-        ...(instruction ? { directive: [
+        ...(instruction === imitationInstruction ? { immediate_imitation: true as const } : {}),
+        ...(instruction && (this.mode !== "imitation" || outcome === "repeated") ? { directive: [
           "APPLICATION LESSON COACH (this reply only; subordinate to school content, template, access, explicit service requests and runtime limits):",
           instruction,
           "Keep the learner's configured lesson mode, topic/material, original curriculum targets, language policy and pace unless the learner explicitly requests a permitted change.",
@@ -179,6 +183,21 @@ export class TranscriptCoach {
         case "feedback_request": return finish(explicit, "give_feedback", "Address the request first with a specific observed strength and one useful, honest improvement if supported. No generic or invented praise.");
       }
     }
+    if (this.guardImitation && !explicit && !acknowledgment.test(text) && !noAttempt.test(text) && /^[a-z' ]+$/.test(text) &&
+        !(!previousTutor.trim().endsWith("?") && closingCue.test(previousTutor))) {
+      const exactRepeat = exercise?.kind === "repeat" && exercise.target && text === (exercise.example ?? normalize(exercise.target.text));
+      const exactQuote = [...previousTutor.matchAll(/["“״]([^"”״\n]{1,150})["”״]/g)].some(m => normalize(m[1]) === text);
+      const targets = exactRepeat || exactQuote ? this.plan.vocabulary.filter(word => contains(text, word.text)) : [];
+      if (targets.length) {
+        for (const word of targets) {
+          this.record(word.id, "repeated");
+          this.immediateImitations.add(word.id);
+        }
+        this.unsuccessful = 0;
+        return finish("repeated", "independent_use", imitationInstruction);
+      }
+    }
+    if (this.mode === "imitation") return finish("unknown");
     if (!hasTutor || !exercise || !text) {
       // An unambiguous open practice question is eligible for an optional independent
       // semantic assessment; never grade a service/intake answer or an obvious yes/no.
@@ -226,8 +245,9 @@ export class TranscriptCoach {
     if (target && exercise.kind === "repeat" && matched && (repeatExample ? spoken === repeatExample : spoken === targetText)) {
       this.unsuccessful = 0;
       this.record(target.id, "repeated");
+      if (this.guardImitation) this.immediateImitations.add(target.id);
       return finish("repeated", "independent_use",
-        "The learner repeated supplied English successfully; this is practice, not independent recall. Elicit a short independent use in the current situation without giving its answer first.");
+        this.guardImitation ? imitationInstruction : "The learner repeated supplied English successfully; this is practice, not independent recall. Elicit a short independent use in the current situation without giving its answer first.");
     }
     if (target && exercise.kind === "recall" && text === targetText) {
       this.unsuccessful = 0;
@@ -267,5 +287,8 @@ export class TranscriptCoach {
   // Only positive evidence of repeated supplied material, with no other plausible use.
   knownAssistedOnlyTargets(): string[] {
     return this.repetitionOnlyTargets().filter(id => !this.uncertainOccurrences.has(id));
+  }
+  knownImitationOnlyTargets(): string[] {
+    return this.knownAssistedOnlyTargets().filter(id => this.immediateImitations.has(id));
   }
 }

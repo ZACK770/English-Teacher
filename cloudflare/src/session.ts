@@ -32,6 +32,9 @@ import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { noticePcm, type PhoneNotice } from "./phone-notice";
 
+// Extension /1 overrides the published speech speed, not the rest of the mix.
+const SCHOOL_TEACHER_SPEED = 1.3;
+
 export const SILENCE_NUDGE_MS = 7000;
 export const MAX_SILENCE_NUDGES = 2;
 export const SILENCE_NUDGE_NOTE = "APPLICATION NOTE: the caller has been silent for several seconds after your last turn. They may not have heard you or may not know what to answer. In one short Hebrew sentence check that they can hear you (for example \"יש קליטה? גם עברית זה מצוין.\"), then ask your last question again more simply; if it had options, name them briefly.";
@@ -314,7 +317,7 @@ export class TutorSession {
           return config;
         }).catch(() => { schoolVoiceSource = "settings_unavailable"; return null; });
         if (selected) {
-          this.cascadeConfig = selected;
+          this.cascadeConfig = { ...selected, speed: SCHOOL_TEACHER_SPEED };
           this.schoolCascade = true;
           await this.latency("school_voice_selected", { model: selected.model, voice: selected.voice,
             speech: selected.googleKey ? "Google Standard" : "Inworld" });
@@ -838,13 +841,15 @@ export class TutorSession {
     if (!this.cascadeConfig) return new GeminiLive(this.s.geminiLiveUrl, this.s.geminiKey, setup);
     const mode = coachMode(this.env.LESSON_COACH_MODE);
     const plan = this.controls?.lesson;
+    const guardImitation = !!(this.schoolCascade && this.controls?.phone_lesson && plan && activePhoneSceneOpening(plan));
     // Only school lessons on the cascade; no translation, sales or payment flow changes.
-    const coach = mode && plan && !this.controls?.sales && !this.offerCall ? new TranscriptCoach(plan, mode) : undefined;
+    const coach = (mode || guardImitation) && plan && !this.controls?.sales && !this.offerCall
+      ? new TranscriptCoach(plan, mode ?? "imitation", guardImitation) : undefined;
     // Sending another transcript excerpt to a separate assessor is explicitly opt-in,
     // and never done when the learner has disabled transcript storage.
     const semanticMode = coachMode(this.env.LESSON_COACH_SEMANTIC_MODE);
     const model = this.env.LESSON_COACH_SEMANTIC_MODEL?.trim();
-    const semantic = coach && this.controls?.store_transcripts && semanticMode && model
+    const semantic = mode && coach && this.controls?.store_transcripts && semanticMode && model
       ? { model, mode: mode === "active" ? semanticMode : "shadow" as const } : undefined;
     const ai = this.env.AI;
     const fallback = this.env.PBX_CASCADE_PILOT === "1" ? undefined : {
@@ -984,15 +989,16 @@ export class TutorSession {
         if (!batch) return false;
         const guarded = this.ai instanceof CascadeLive && coachMode(this.env.LESSON_COACH_MODE) === "active";
         const assisted = new Set(guarded && this.ai instanceof CascadeLive ? this.ai.knownAssistedOnlyTargets() : []);
-        const omitted = batch.vocabulary.filter(v=>v.score === 100 && assisted.has(v.word_id)).map(v=>v.word_id);
+        const imitation = new Set(this.ai instanceof CascadeLive ? this.ai.knownImitationOnlyTargets() : []);
+        const omitted = batch.vocabulary.filter(v=>imitation.has(v.word_id) || (v.score === 100 && assisted.has(v.word_id))).map(v=>v.word_id);
         const remaining = {...batch,vocabulary:batch.vocabulary.filter(v=>!omitted.includes(v.word_id))};
         // Never assign a zero for missing independent evidence, or suppress an ambiguous
         // contextual response. Explicitly supported repetition alone cannot prove 100.
         const saved = omitted.length && !remaining.vocabulary.length && !remaining.grammar.length ? false
           : await new LearningStore(this.env.DB).record(this.customerId, this.callId, remaining);
         if (omitted.length) {
-          await this.latency("lesson_coach_score_check", { repetition_only_100: omitted.length, omitted: omitted.length }).catch(() => {});
-          this.ai?.addContext("APPLICATION NOTE: the application omitted claimed independent scores where the observed evidence was supplied repetition only. Do not tell the learner that this proves failure. Continue naturally; seek independent recall later rather than re-submitting the same grade.");
+          await this.latency("lesson_coach_score_check", { repetition_only_100: batch.vocabulary.filter(v=>v.score === 100 && omitted.includes(v.word_id)).length, omitted: omitted.length }).catch(() => {});
+          this.ai?.addContext("APPLICATION NOTE: the application omitted scores where the observed evidence was supplied repetition only. Do not praise or score mere imitation, or tell the learner that this proves failure. Continue naturally; seek independent recall later rather than re-submitting the same grade.");
           return {saved,omitted_vocabulary_ids:omitted,reason:"assisted_only"};
         }
         await this.progress.logDiagnostic(this.profileId, this.callId, "learning_batch_result", { saved, vocabulary_count: Array.isArray(args.vocabulary) ? args.vocabulary.length : null, grammar_count: Array.isArray(args.grammar) ? args.grammar.length : null }).catch(() => {});

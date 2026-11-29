@@ -1700,6 +1700,22 @@ describe("real learner portal", () => {
     expect(await new LearningStore(env.DB).history("learner-a","vocabulary",word.id)).toEqual([]);
     expect((await new LearningStore(env.DB).history("learner-a","vocabulary",other.id))[0]).toMatchObject({score:50});
   });
+  it("rejects even partial vocabulary credit for a modeled echo in the /1 scene coach without enabling legacy coaching", async () => {
+    const controls = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false), undefined, "phone");
+    const store = new LearningStore(env.DB);
+    await store.begin("learner-a", "scene-echo", controls.lesson!);
+    const session = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
+    session.controls = controls; session.customerId = "learner-a"; session.callId = "scene-echo";
+    session.schoolCascade = true;
+    session.cascadeConfig = { sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", voice: "Amos", model: "test" };
+    session.ai = session.makeVoiceEngine({});
+    expect(session.ai.coach.mode).toBe("imitation");
+    const word = controls.lesson!.vocabulary.find(w => w.text.toLowerCase() !== "goodbye")!;
+    session.ai.coach.tutorCompleted(`במצב הזה אומרים "${word.text}". מה תאמרו עכשיו?`);
+    expect(session.ai.coach.observeLearner(word.text).immediate_imitation).toBe(true);
+    expect(await session.recordTool({ name: "report_learning_batch", args: { activity_id: "practice-1", vocabulary: [{ word_id: word.id, score: 50 }] } })).toMatchObject({ saved: false, omitted_vocabulary_ids: [word.id] });
+    expect(await store.history("learner-a", "vocabulary", word.id)).toEqual([]);
+  });
   it.each(["direct", "legacy", "shared", "test", "web"] as const)("enforces phone activation for the %s stream", async (stream) => {
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
     env.TEST_TEACHER_CHANNEL_ID = "test-teacher-channel";
@@ -1940,11 +1956,13 @@ describe("real learner portal", () => {
     vi.useFakeTimers();
     const callId = "school-voice";
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
+    const publishedMix = {
+      sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
+      speed: 1.15, endpointMs: 700, temperature: 0.4,
+    };
     const voiceSettings = vi.fn(async () => {
       if (config === "unavailable") throw new Error("settings service unavailable");
-      return Response.json(config === "saved" ? {
-        sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
-      } : null);
+      return Response.json(config === "saved" ? publishedMix : null);
     });
     if (config !== "missing") env.SCHOOL_VOICE_SETTINGS = { fetch: voiceSettings } as unknown as Fetcher;
     await b.identifyCall("0500000001", callId, "ivr");
@@ -1965,6 +1983,7 @@ describe("real learner portal", () => {
     await running;
     expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
     expect(cascade).toHaveBeenCalledTimes(primary && config === "saved" ? 1 : 0);
+    if (primary && config === "saved") expect(cascade.mock.contexts[0]).toMatchObject({ config: { ...publishedMix, speed: 1.3 } });
     expect(gemini).toHaveBeenCalledTimes(primary ? 0 : 1);
     expect(basicListen).toHaveBeenCalledTimes(basic ? 1 : 0);
     expect(speak).not.toHaveBeenCalled();
