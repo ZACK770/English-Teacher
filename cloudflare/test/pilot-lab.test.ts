@@ -43,6 +43,28 @@ describe("pilot voice lab", () => {
     expect(all).toHaveBeenCalledOnce();
   });
 
+  it("routes extension 888 without an Inworld key and checks the selected speech provider in the call object", async () => {
+    const env = { ...environment(), TEST_TEACHER_CHANNEL_ID: "pilot",
+      PBX_PILOT_SONIOX_KEY: "stt", PBX_PILOT_OPENROUTER_KEY: "llm" };
+    const fetch = vi.fn(async () => new Response("pilot object"));
+    const request = new Request(origin + "/v1/technoline/pilot", { headers: { Upgrade: "websocket" } });
+    const calls = { idFromName: vi.fn(), get: () => ({ fetch }) } as unknown as DurableObjectNamespace;
+    expect(await (await pilot.fetch(request, { ...env, CALLS: calls })).text()).toBe("pilot object");
+    const mixes = { active: { model: "qwen/test", speech: "google", voice: "he-IL-Standard-B" } };
+    const storage = { get: async (key: string) => key === "pilot-settings" ? mixes : undefined };
+    const waitUntil = vi.fn();
+    const db = { prepare: () => ({ bind: () => ({ run: async () => ({}) }) }) } as unknown as D1Database;
+    const callEnv: Env = { ...env, DB: db };
+    const session = new CallSession({ storage, waitUntil } as unknown as DurableObjectState, callEnv);
+    const ready = () => session.fetch(new Request(origin + "/v1/internal/pilot-ready")).then(response => response.json());
+    expect(await ready()).toEqual({ ok: true, configured: false });
+    expect((await session.fetch(request)).status).toBe(503);
+    callEnv.PBX_PILOT_GOOGLE_TTS_KEY = "google";
+    expect(await ready()).toEqual({ ok: true, configured: true });
+    mixes.active.speech = "inworld";
+    expect(await ready()).toEqual({ ok: true, configured: false });
+  });
+
   it("defaults legacy settings to capture and exports the saved mix without provider keys", async () => {
     const env = {
       ...environment(),

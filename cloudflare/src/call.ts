@@ -135,8 +135,19 @@ export class CallSession {
     return await this.ctx.storage.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY;
   }
 
+  private async pilotCallConfig() {
+    const versions = await this.ctx.storage.get<PilotVersions>(PILOT_SETTINGS_KEY);
+    const mix = versions?.active ?? pilotDefaults(this.env);
+    return { mix, cascade: cascadeForMix(this.env, mix, mix.speech === "google" ? await this.googleKey() : undefined) };
+  }
+
   async fetch(request: Request): Promise<Response> {
-    if (this.env.PBX_CASCADE_PILOT === "1" && ["/v1/admin/pilot/settings", "/v1/internal/school-voice"].includes(new URL(request.url).pathname)) {
+    const path = new URL(request.url).pathname;
+    const isPilot = this.env.PBX_CASCADE_PILOT === "1";
+    if (isPilot && path === "/v1/internal/pilot-ready") {
+      return Response.json({ ok: true, configured: Boolean((await this.pilotCallConfig()).cascade) });
+    }
+    if (isPilot && ["/v1/admin/pilot/settings", "/v1/internal/school-voice"].includes(path)) {
       return this.pilotSettings(request);
     }
     if (new URL(request.url).pathname === "/stop") {
@@ -145,10 +156,15 @@ export class CallSession {
       return Response.json({ stopping: true }, { status: 202 });
     }
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });
-    const isPilot = this.env.PBX_CASCADE_PILOT === "1";
     const trace = (stage: Parameters<typeof pilotLog>[1], details?: Parameters<typeof pilotLog>[2]) => {
       if (isPilot) this.ctx.waitUntil(pilotLog(this.env, stage, details));
     };
+    const config = isPilot ? await this.pilotCallConfig() : undefined;
+    const { mix, cascade } = config ?? {};
+    if (isPilot && !cascade) {
+      trace("not_configured");
+      return new Response("Selected pilot providers are not configured", { status: 503 });
+    }
     if (this.session || this.pilotPending) {
       trace("socket_busy");
       return new Response("Call already active", { status: 409 });
@@ -168,9 +184,6 @@ export class CallSession {
         server.close(1008, "Start frame timeout");
       }
     }, 10000);
-    const pilotVersions = isPilot ? await this.ctx.storage.get<PilotVersions>(PILOT_SETTINGS_KEY) : undefined;
-    const mix = isPilot ? pilotVersions?.active ?? pilotDefaults(this.env) : undefined;
-    const cascade = mix ? cascadeForMix(this.env, mix, mix.speech === "google" ? await this.googleKey() : undefined) : undefined;
     const callEnv: Env = mix ? { ...this.env, PBX_PILOT_CAPTURE: mix.capture === false ? "0" : "1" } : this.env;
     const s = settings(callEnv);
     const profile = request.headers.get("X-Profile");
