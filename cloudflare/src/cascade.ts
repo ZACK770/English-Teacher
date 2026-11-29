@@ -113,6 +113,7 @@ export class CascadeLive {
   private closed = false;
   private closureReason?: string;
   private learnerText = "";
+  private learnerEndMs = 0;
   private speechFrames = 0;
   private audioUntil = 0;
   private learnerActive = false;
@@ -124,6 +125,7 @@ export class CascadeLive {
   private sonioxRetried = false;
   private audioBackup: Uint8Array[] = [];
   private backupBytes = 0;
+  private sonioxAudioBytes = 0;
   private whisper = false;
   private whisperFrames: Uint8Array[] = [];
   private whisperBytes = 0;
@@ -183,6 +185,7 @@ export class CascadeLive {
     }
     if (this.closed) { socket.accept(); socket.close(1000, "done"); return; }
     this.socket = socket;
+    this.sonioxAudioBytes = 0;
     socket.accept();
     socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string" || this.closed || this.socket !== socket) return;
@@ -216,12 +219,13 @@ export class CascadeLive {
     this.fallback.report("soniox", safeReason);
     this.detachSoniox();
     this.learnerText = "";
+    this.learnerEndMs = 0;
     if (!this.sonioxRetried) {
       this.sonioxRetried = true;
       try {
         await sleep(350, this.lifetime.signal);
         await this.connectSoniox(2000);
-        for (const frame of this.audioBackup) this.socket?.send(frame);
+        for (const frame of this.audioBackup) this.sendSonioxAudio(frame);
         return;
       } catch (error) {
         this.detachSoniox();
@@ -242,6 +246,28 @@ export class CascadeLive {
     this.audioBackup = [];
     this.backupBytes = 0;
     return frames;
+  }
+
+  private pruneAudioBackup(endMs: number) {
+    const consumed = Math.min(this.sonioxAudioBytes, Math.floor(endMs * 16) * 2);
+    let remove = consumed - (this.sonioxAudioBytes - this.backupBytes);
+    while (remove > 0 && this.audioBackup.length) {
+      const head = this.audioBackup[0];
+      if (remove < head.byteLength) {
+        this.audioBackup[0] = head.subarray(remove);
+        this.backupBytes -= remove;
+        break;
+      }
+      this.audioBackup.shift();
+      this.backupBytes -= head.byteLength;
+      remove -= head.byteLength;
+    }
+  }
+
+  private sendSonioxAudio(pcm: Uint8Array) {
+    if (!this.socket) return;
+    this.socket.send(pcm);
+    this.sonioxAudioBytes += pcm.byteLength;
   }
 
   private captureWhisper(pcm: Uint8Array) {
@@ -322,7 +348,7 @@ export class CascadeLive {
         while (this.backupBytes > 32000 * 12 && this.audioBackup.length) this.backupBytes -= this.audioBackup.shift()!.byteLength;
       }
       if (!this.socket) return;
-      try { this.socket.send(pcm); } catch { void this.recoverSoniox("soniox_socket_error"); }
+      try { this.sendSonioxAudio(pcm); } catch { void this.recoverSoniox("soniox_socket_error"); }
     }
     const sampleSeconds = pcm.byteLength / 32000;
     if (this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
@@ -381,7 +407,7 @@ export class CascadeLive {
     this.events.push({ type: "interrupted", pause_ms: pauseMs });
   }
 
-  private transcription(event: { error_code?: number; error_type?: string; tokens?: { text?: string; is_final?: boolean }[] }) {
+  private transcription(event: { error_code?: number; error_type?: string; tokens?: { text?: string; is_final?: boolean; end_ms?: number }[] }) {
     if (event.error_code || event.error_type) {
       const code = event.error_type || String(event.error_code);
       console.warn("Teacher pilot Soniox", /^[a-z0-9_]{1,64}$/.test(code) ? code : "provider_error");
@@ -406,11 +432,15 @@ export class CascadeLive {
         const utterance = this.learnerText.trim();
         this.learnerText = "";
         this.learnerActive = false;
-        this.clearAudioBackup();
+        if (this.learnerEndMs > 0) this.pruneAudioBackup(this.learnerEndMs);
+        this.learnerEndMs = 0;
         if (!utterance) continue;
         this.events.push({ type: "voice_activity", activity: "end", offset_ms: null });
         this.hear(utterance);
-      } else if (token.is_final) this.learnerText += text;
+      } else if (token.is_final) {
+        this.learnerText += text;
+        if (text && Number.isFinite(token.end_ms)) this.learnerEndMs = Math.max(this.learnerEndMs, token.end_ms!);
+      }
       else partial += text;
     }
     if (partial) this.events.push({ type: "interim_transcript", text: this.learnerText + partial });

@@ -144,6 +144,43 @@ describe("isolated Technoline cascade", () => {
     }
   });
 
+  it("keeps the start of the next utterance when a delayed Soniox endpoint precedes failover", async () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, (event: { data: string }) => void>();
+    const socket = {
+      accept: vi.fn(), send: vi.fn(), close: vi.fn(),
+      addEventListener: (name: string, fn: (event: { data: string }) => void) => listeners.set(name, fn),
+    };
+    let upgrades = 0;
+    const request = vi.fn(async (url: string) => {
+      if (url.startsWith("https://stt-rt")) {
+        return ++upgrades === 1 ? { webSocket: socket } as unknown as Response : new Response(null, { status: 429 });
+      }
+      if (url.startsWith("https://api.inworld")) return new Response(JSON.stringify({ result: { audioContent: "AQACAA==" } }));
+      return sse({ choices: [{ delta: { content: "Nice work." } }] });
+    });
+    const transcribe = vi.fn(async (_pcm: Uint8Array) => "second answer");
+    const engine = new CascadeLive(config, {}, request as typeof fetch, undefined, undefined, undefined, { transcribe, report: vi.fn() });
+    const receive = (message: object) => listeners.get("message")!({ data: JSON.stringify(message) });
+    try {
+      await engine.connect();
+      const frame = new Int16Array(6400);
+      frame.fill(3000, 0, 3200);
+      frame.fill(4000, 3200);
+      engine.sendAudio(new Uint8Array(frame.buffer));
+      receive({ tokens: [{ text: "first answer", is_final: true, end_ms: 200 }, { text: "<end>", is_final: true }] });
+      receive({ error_type: "limit_exceeded", error_code: 429 });
+      await vi.advanceTimersByTimeAsync(350);
+      engine.sendAudio(new Uint8Array(19200));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transcribe).toHaveBeenCalledOnce();
+      expect(transcribe.mock.calls[0][0]).toEqual(new Uint8Array(new Int16Array(12800).fill(4000, 0, 3200).buffer));
+    } finally {
+      engine.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["recovers", "fails again"])("retries a failed Whisper turn and handles when it %s", async outcome => {
     vi.useFakeTimers();
     const transcribe = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error("timeout"));
