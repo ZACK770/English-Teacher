@@ -60,6 +60,11 @@ class_name = "CallSession"
 name = "GEMINI_BUDGET"
 class_name = "GeminiBudget"
 
+[durable_objects.code_update_strategy]
+# Match cloudflare/wrangler.toml; do not interrupt in-flight phone calls.
+mode = "deferred"
+max_delay = 7500
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["CallSession"]
