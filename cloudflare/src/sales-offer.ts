@@ -4,7 +4,7 @@ import { type Env, HttpError, nowIso } from "./env";
 import { ExistingMonthlyEnrollmentError, PaymentStore, paymentResponse } from "./payments";
 import { SCHOOL_FREE_POLICY } from "../../src/pricing";
 import { isQaCustomer, qaCustomerSql } from "./qa-customers";
-import { offerMenu, recordedOfferMenu, SALES_OFFER_CAP_SQL } from "./sales-offer-product";
+import { offerMenu, recordedOfferMenu, SALES_OFFER_CAP_SQL, SALES_OFFER_PACKAGE } from "./sales-offer-product";
 import { withFailureRecording } from "./phone-audio";
 export { SALES_OFFER_RECORDING, SALES_OFFER_TEXT } from "./sales-offer-product";
 
@@ -281,6 +281,11 @@ export async function enterSalesOffer(b: BusinessStore, env: Env, callId: string
   const offer = await b.record("sales-offers", row.id);
   if (offer?.customer_id !== customerId) return;
   if (offer.call_id && offer.call_id !== callId) {
+    if (offer.test === true) {
+      await b.db.prepare(`UPDATE payment_orders SET snapshot=json_set(snapshot,'$.test_payment',json('true'))
+        WHERE call_id=? AND customer_id=? AND package_id=? AND COALESCE(json_extract(snapshot,'$.test_payment'),0)<>1`)
+        .bind(offer.call_id, customerId, SALES_OFFER_PACKAGE).run();
+    }
     await new PaymentStore(b).cancelSelection(offer.call_id);
     await b.saveContext(offer.call_id, { offer_call: null });
   }
