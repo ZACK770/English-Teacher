@@ -228,13 +228,16 @@ function mixText(mix) {
 function showSchool() {
   const { production, productionEffective, productionCanRollback } = version;
   const gemini = 'Gemini Live · מודל מהתבנית, קול אישי או ברירת מחדל; מהירות שמע אינה נתמכת';
-  write('school-draft', mixText(readDraft()));
+  showSchoolDraft();
   write('school-requested', production ? mixText(production) : gemini);
   write('school-effective', productionEffective ? mixText(productionEffective) : gemini + (production ? ' · חסר חיבור לספק בתמהיל שפורסם' : ''));
   write('school-status', production ? (productionEffective ? 'תמהיל Cascade מוגדר לשלוחה 1.' : 'התמהיל שפורסם אינו זמין; המסלול יחזור ל־Gemini Live.') : 'Gemini Live מוגדר לשלוחה 1.');
   $('school-promote').disabled = false;
   $('school-gemini').disabled = !production;
   $('school-rollback').disabled = !productionCanRollback;
+}
+function showSchoolDraft() {
+  if (version) write('school-draft', mixText(readDraft()));
 }
 function applySettings(result) {
   version = {...version, ...result};
@@ -449,6 +452,7 @@ $('download-handoff').onclick = () => {
 };
 $('speech').onchange = () => {
   phoneVoices($('speech').value === (version.active.speech || 'inworld') ? version.active.voice : undefined);
+  showSchoolDraft();
   updatePreview();
 };
 ${browserTrialScript}
@@ -471,12 +475,12 @@ async function school(mode) {
 }
 for (const key of tuningKeys) $(key).oninput = () => showTuningValue(key);
 $('interruption').onchange = enableTuning;
-$('reset-tuning').onclick = () => { setTuning(tuningDefaults); write('settings-status','הערכים המומלצים הוצגו. לחץ שמור לחיוג הבא כדי להחיל.'); };
+$('reset-tuning').onclick = () => { setTuning(tuningDefaults); showSchoolDraft(); write('settings-status','הערכים המומלצים הוצגו. לחץ שמור לחיוג הבא כדי להחיל.'); };
 $('school-promote').onclick = () => school('cascade');
 $('school-gemini').onclick = () => school('gemini');
 $('school-rollback').onclick = () => school('rollback');
 for (const id of ['model','speech','voice','speed','temperature','languages','interruption','endpoint', ...tuningKeys]) {
-  $(id).addEventListener('input', () => { if (version) write('school-draft', mixText(readDraft())); });
+  $(id).addEventListener('input', showSchoolDraft);
 }
 $('save').onclick = () => save(false);
 $('rollback').onclick = () => save(true);
