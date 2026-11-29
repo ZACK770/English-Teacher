@@ -47,6 +47,14 @@ describe("curriculum-preserving success scenes", () => {
     expect(successSceneInstruction({...p,language:"yi"})).toBe("");
     expect(successSceneInstruction(plan([]))).toBe("");
   });
+  it("turns greetings and please into a concrete exchange rather than a word list", () => {
+    const text = successSceneInstruction(plan(["hello", "goodbye", "please"].map(w => target(w))));
+    expect(text).toContain("play a shopkeeper");
+    expect(text).toContain('NEVER make the learner recite "Hello, goodbye, please"');
+    expect(text).toContain("The scene is the lesson");
+    expect(text).toContain("without drilling their meanings");
+    expect(text).toContain("reserve it for a natural break after a completed exchange");
+  });
   it("keeps review inside the phone scene without changing web recall", () => {
     const p = { ...plan([target("coffee"), target("water")]), review_vocabulary_ids: ["coffee"] };
     const text = lessonInstruction(p, true);
