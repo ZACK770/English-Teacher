@@ -64,3 +64,14 @@ test("builds from the repository root and does not invoke Wrangler if the build 
     stdio: "inherit",
   });
 });
+
+
+test("checks the separate pilot Worker and never bootstraps an untagged pilot", async () => {
+  const fetchApi = vi.fn(async url => {
+    expect(url).toContain("/workers/scripts/english-teacher-pilot-888/");
+    const result = url.endsWith("/deployments") ? { deployments: [{ versions: [{ version_id: first, percentage: 100 }] }] }
+      : { id: first, annotations: {} };
+    return Response.json({ success: true, result });
+  });
+  await expect(check({}, { worker: "english-teacher-pilot-888", bootstrapVersion: first, fetchApi })).rejects.toThrow("has no Git SHA");
+});

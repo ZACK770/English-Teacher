@@ -5,14 +5,15 @@ import { pathToFileURL } from "node:url";
 
 const productionBranch = "cloudflare-engine";
 const accountId = "da53b4cd888030bba791621ea1a39f8c";
-const workerUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/english-engine`;
+const workerUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/`;
+const pilotWorker = "english-teacher-pilot-888";
 const shaPattern = /^[0-9a-f]{40}$/;
 const versionPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const bootstrapVariable = "ENGLISH_ENGINE_BOOTSTRAP_VERSION";
 const wrapperVariable = "ENGLISH_ENGINE_WRANGLER_WRAPPER";
 
-async function readCloudflare(path, token, fetchApi) {
-  const response = await fetchApi(workerUrl + path, {
+async function readCloudflare(path, token, fetchApi, worker) {
+  const response = await fetchApi(workerUrl + worker + path, {
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(10000),
   });
@@ -22,15 +23,15 @@ async function readCloudflare(path, token, fetchApi) {
   return data.result;
 }
 
-export async function checkLiveDeployment({ token, bootstrapVersion, isAncestor, fetchApi = fetch }) {
-  if (!token?.trim()) throw new Error("Set CLOUDFLARE_API_TOKEN with access to english-engine before deploying.");
-  const { deployments } = await readCloudflare("/deployments", token, fetchApi);
+export async function checkLiveDeployment({ token, bootstrapVersion, isAncestor, fetchApi = fetch, worker = "english-engine" }) {
+  if (!token?.trim()) throw new Error(`Set CLOUDFLARE_API_TOKEN with access to ${worker} before deploying.`);
+  const { deployments } = await readCloudflare("/deployments", token, fetchApi, worker);
   const live = deployments?.[0]?.versions?.filter(version => version.percentage > 0);
   if (!live?.length || live.some(version => !versionPattern.test(version.version_id))) {
-    throw new Error("Could not identify the live english-engine version(s).");
+    throw new Error(`Could not identify the live ${worker} version(s).`);
   }
   for (const { version_id: id } of live) {
-    const version = await readCloudflare(`/versions/${id}`, token, fetchApi);
+    const version = await readCloudflare(`/versions/${id}`, token, fetchApi, worker);
     if (version.id !== id) throw new Error(`Cloudflare returned the wrong version for ${id}.`);
     const tag = version.annotations?.["workers/tag"];
     const message = version.annotations?.["workers/message"];
@@ -41,7 +42,7 @@ export async function checkLiveDeployment({ token, bootstrapVersion, isAncestor,
     }
     const sha = tagSha ?? messageSha;
     if (!sha) {
-      if (live.length === 1 && bootstrapVersion === id) {
+      if (worker === "english-engine" && live.length === 1 && bootstrapVersion === id) {
         console.warn(`Bootstrapping untagged english-engine version ${id}; remove ${bootstrapVariable} after deployment.`);
         continue;
       }
@@ -88,8 +89,9 @@ export async function main(args) {
     return;
   }
   const buildCheck = mode === "--build-check";
-  const dryRun = mode === "--dry-run" || buildCheck;
-  if (args.length && (args.length !== 1 || !dryRun)) throw new Error("Usage: npm run deploy [-- --dry-run]");
+  const pilot = mode === "--pilot" || mode === "--pilot-dry-run";
+  const dryRun = mode === "--dry-run" || mode === "--pilot-dry-run" || buildCheck;
+  if (args.length && (args.length !== 1 || (!dryRun && !pilot))) throw new Error("Usage: npm run deploy [-- --dry-run|--pilot|--pilot-dry-run]");
   if (!dryRun && !process.env.CLOUDFLARE_API_TOKEN?.trim()) {
     throw new Error("Set CLOUDFLARE_API_TOKEN with access to english-engine before deploying.");
   }
@@ -98,7 +100,7 @@ export async function main(args) {
   const command = existsSync(localWrangler) ? [localWrangler] : ["npx", "--yes", "wrangler@4.157.0"];
   const flags = dryRun ? ["--dry-run"] : ["--tag", head, "--message", `git:${head}`];
   if (buildCheck) flags.push("--assets", "../app/static", "--outdir", ".wrangler/build");
-  if (!buildCheck) {
+  if (!buildCheck && !pilot) {
     const build = spawnSync("npm", ["run", "build"], {
       cwd: resolve(import.meta.dirname, ".."),
       stdio: "inherit",
@@ -106,10 +108,12 @@ export async function main(args) {
     if (build.error) throw build.error;
     if (build.status !== 0) throw new Error("Frontend build failed.");
   }
+  if (pilot) flags.push("--config", "cloudflare/wrangler.pbx-pilot.toml");
   if (!dryRun) await checkLiveDeployment({
     token: process.env.CLOUDFLARE_API_TOKEN,
     bootstrapVersion: process.env[bootstrapVariable],
     isAncestor,
+    worker: pilot ? pilotWorker : "english-engine",
   });
   const result = spawnSync(command[0], [...command.slice(1), "deploy", ...flags], {
     stdio: "inherit",

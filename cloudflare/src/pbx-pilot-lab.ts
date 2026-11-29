@@ -10,6 +10,7 @@ const models = [
   { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B · הקו הנוכחי" },
   { id: "openai/gpt-4.1-mini", name: "GPT-4.1 mini" },
   { id: "google/gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+  { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash (Preview)" },
 ];
 const voices = {
   yiddish: yiddishVoices,
@@ -26,7 +27,9 @@ async function catalog() {
     const available = new Set(data.filter(model => model.supported_parameters?.includes("tools")).map(model => model.id));
     return json({ models: models.filter((model, index) => index === 0 || available.has(model.id)), voices });
   } catch {
-    return json({ models: models.slice(0, 1), voices });
+    // The supported curated models remain selectable if discovery is temporarily unavailable.
+    // Preview and production calls still validate the actual provider response.
+    return json({ models, voices });
   }
 }
 

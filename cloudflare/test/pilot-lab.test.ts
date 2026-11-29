@@ -41,6 +41,33 @@ describe("pilot voice lab", () => {
     expect((await pilot.fetch(new Request(base + "/calls"), env)).status).toBe(401);
   });
 
+  it("offers Gemini 3 Flash in the English wizard and accepts its model preview", async () => {
+    const model = "google/gemini-3-flash-preview";
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/models")) return Response.json({ data: [{ id: model, supported_parameters: ["tools"] }] });
+      expect(JSON.parse(String(init?.body)).model).toBe(model);
+      return Response.json({ choices: [{ message: { content: "Coffee or water?" } }], usage: { cost: 0.0001 } });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const env = { ...environment(), PBX_PILOT_OPENROUTER_KEY: "test-provider" };
+    const catalog = await pilot.fetch(new Request(base + "/catalog", { headers: { Cookie: cookie } }), env);
+    expect((await catalog.json() as any).models).toContainEqual({ id: model, name: "Gemini 3 Flash (Preview)" });
+    const session = new CallSession({} as DurableObjectState, { ...env, PBX_PILOT_ADMIN_TOKEN: "test-admin" });
+    const preview = await session.fetch(new Request(base + "/preview", {
+      method: "POST", headers: { Authorization: "Bearer test-admin" }, body: JSON.stringify({ mode: "model", model, text: "Hello" }),
+    }));
+    expect(preview.status).toBe(200);
+    expect((await preview.json() as any).text).toBe("Coffee or water?");
+  });
+
+  it("retains the selectable curated models during a catalog outage", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    const response = await pilot.fetch(new Request(base + "/catalog", { headers: { Cookie: cookie } }), environment());
+    expect((await response.json() as any).models.map((m: any) => m.id)).toEqual(expect.arrayContaining([
+      "google/gemini-2.5-flash", "google/gemini-3-flash-preview", "openai/gpt-4.1-mini",
+    ]));
+  });
+
   it("uses an owner session to read actual pilot history", async () => {
     const stored = [{ call_id: "pilot-test-1", ended: 1 }];
     const all = vi.fn(async () => ({ results: stored }));
@@ -212,7 +239,7 @@ describe("pilot voice lab", () => {
       ...(body ? { method: "PUT", body: JSON.stringify(body) } : {}),
     }));
     const first = { model: "qwen/first", voice: "Amos", speed: 1.25, capture: false, base_prompt: "do not copy" };
-    const second = { model: "qwen/second", voice: "Amos", speed: 0.9 };
+    const second = { model: "google/gemini-3-flash-preview", voice: "Amos", speed: 0.9 };
     expect((await settings({ production: "rollback" })).status).toBe(409);
     expect(await (await settings(first)).json()).toMatchObject({ activeEffective: { model: first.model, speed: first.speed } });
     expect(await (await settings()).json()).toMatchObject({ productionEffective: null, activeEffective: { model: first.model } });
@@ -222,7 +249,7 @@ describe("pilot voice lab", () => {
     expect(published).toMatchObject({ productionEffective: { model: first.model, speed: first.speed }, productionCanRollback: false });
     expect(JSON.stringify(published)).not.toMatch(/do not copy|capture|sonioxKey|openrouterKey|inworldKey/);
     await settings(second);
-    await settings({ production: "cascade", expectedMix: second });
+    expect(await (await settings({ production: "cascade", expectedMix: second })).json()).toMatchObject({ productionEffective: { model: second.model, speed: second.speed } });
     await settings({ production: "cascade", expectedMix: second });
     expect(await (await settings({ production: "rollback" })).json()).toMatchObject({ production: { model: first.model, speed: first.speed } });
     expect(await (await settings()).json()).toMatchObject({ active: { model: second.model, speed: second.speed, capture: false } });

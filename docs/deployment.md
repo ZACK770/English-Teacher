@@ -18,6 +18,11 @@ environment, then remove it after the tagged deploy. Do not use this for normal
 deploys. If another deployment changes the live version first, the old ID does
 not authorize the new version.
 
+The independent voice lab Worker (`english-teacher-pilot-888`) has its own release.
+From the merged `cloudflare-engine` tip only, use `npm run deploy -- --pilot`
+(`--pilot-dry-run` for validation). The same live ancestry guard checks the pilot
+Worker rather than the English production Worker. Never bootstrap an untagged pilot.
+
 ## מגבלות Gemini ב־SpeakCall (Cloudflare)
 
 Worker secrets: `GEMINI_API_KEY` is the default Gemini key. Optionally set
