@@ -32,6 +32,9 @@ import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { noticePcm, type PhoneNotice } from "./phone-notice";
 
+// Extension /1 overrides the published speech speed, not the rest of the mix.
+const SCHOOL_TEACHER_SPEED = 1.3;
+
 export const SILENCE_NUDGE_MS = 7000;
 export const MAX_SILENCE_NUDGES = 2;
 export const SILENCE_NUDGE_NOTE = "APPLICATION NOTE: the caller has been silent for several seconds after your last turn. They may not have heard you or may not know what to answer. In one short Hebrew sentence check that they can hear you (for example \"יש קליטה? גם עברית זה מצוין.\"), then ask your last question again more simply; if it had options, name them briefly.";
@@ -314,7 +317,7 @@ export class TutorSession {
           return config;
         }).catch(() => { schoolVoiceSource = "settings_unavailable"; return null; });
         if (selected) {
-          this.cascadeConfig = selected;
+          this.cascadeConfig = { ...selected, speed: SCHOOL_TEACHER_SPEED };
           this.schoolCascade = true;
           await this.latency("school_voice_selected", { model: selected.model, voice: selected.voice,
             speech: selected.googleKey ? "Google Standard" : "Inworld" });

@@ -1956,11 +1956,13 @@ describe("real learner portal", () => {
     vi.useFakeTimers();
     const callId = "school-voice";
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
+    const publishedMix = {
+      sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
+      speed: 1.15, endpointMs: 700, temperature: 0.4,
+    };
     const voiceSettings = vi.fn(async () => {
       if (config === "unavailable") throw new Error("settings service unavailable");
-      return Response.json(config === "saved" ? {
-        sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
-      } : null);
+      return Response.json(config === "saved" ? publishedMix : null);
     });
     if (config !== "missing") env.SCHOOL_VOICE_SETTINGS = { fetch: voiceSettings } as unknown as Fetcher;
     await b.identifyCall("0500000001", callId, "ivr");
@@ -1981,6 +1983,7 @@ describe("real learner portal", () => {
     await running;
     expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
     expect(cascade).toHaveBeenCalledTimes(primary && config === "saved" ? 1 : 0);
+    if (primary && config === "saved") expect(cascade.mock.contexts[0]).toMatchObject({ config: { ...publishedMix, speed: 1.3 } });
     expect(gemini).toHaveBeenCalledTimes(primary ? 0 : 1);
     expect(basicListen).toHaveBeenCalledTimes(basic ? 1 : 0);
     expect(speak).not.toHaveBeenCalled();
