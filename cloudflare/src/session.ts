@@ -1,14 +1,17 @@
+import { resolveTurnTuning } from "./turn-tuning";
 import { hasEligibleSummaryCallResponse, isEmailConfirmation, matchesEmailReadBack, normalizeSalesEmail, PHONE_NUMBER_GUIDANCE, recordSalesTool, revokesSummaryCall, SALES_TOOL_NAMES, type SalesToolResult, SUMMARY_CALLBACK_GUIDANCE } from "./ad-entry";
 import { AsyncQueue, sleep } from "./async";
 import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
 import { concat, downsample24kTo8k, FRAME_BYTES, FRAME_MS, meanSquare, SILENCE_FRAME, upsample8kTo16k, wavToPcm } from "./audio";
 import { BasicTranslator } from "./basic";
-import { type ContentDenial, ContentSafetyError, ContentSafetyStore, ContentTurn, confirmCriticalIncident, contentDenialMessage, contentPolicy } from "./content-safety";
+import { type ContentDenial, ContentSafetyError, ContentSafetyStore, ContentTurn, confirmCriticalIncident, contentDenialMessage, contentPolicy, pilotContentPolicy } from "./content-safety";
 import { type Allowance, BusinessStore } from "./business";
 import { callWithLessonSummary, canCallWithLessonSummary, lessonSummaryAudioText, normalizePhone } from "./callbacks";
 import { adultControls, controlsFromSettings, type TutorControls } from "./controls";
 import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
 import { GeminiLive, type ToolCall } from "./gemini";
+import { CascadeLive, type CascadeConfig } from "./cascade";
+import { pilotLog } from "./pbx-pilot-log";
 import { geminiKeyForCall, hasPaidReceipt } from "./gemini-key";
 import { acquireGeminiBudget, GeminiBudgetError, isGeminiError, reportGeminiOutcome } from "./gemini-budget";
 import { SessionMeter } from "./meter";
@@ -42,7 +45,11 @@ export class TutorSession {
   private partial = new Uint8Array();
   private carry: Uint8Array = new Uint8Array();
   private abort = new AbortController();
-  private ai: GeminiLive | null = null;
+  private crmUsageLoggedAt = 0;
+  private pilotTurnEndedAt: number | null = null;
+  private ai: GeminiLive | CascadeLive | null = null;
+  private cascadeConfig: CascadeConfig | null = null;
+  private pilotTranscriptChunk = "";
   private reconnecting: Promise<void> | null = null;
   private reconnectAttempts = 0;
   private lastGeminiError = "";
@@ -180,15 +187,41 @@ export class TutorSession {
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let hardLimit: ReturnType<typeof setTimeout> | undefined;
     let geminiConnected = false;
+    const cascadePilot = this.env.PBX_CASCADE_PILOT === "1";
     try {
       if (this.abort.signal.aborted) return;
       const initial = JSON.parse(raw);
       let profileId = requestedProfile;
       const testChannel = !!this.env.TEST_TEACHER_CHANNEL_ID && initial.token === this.env.TEST_TEACHER_CHANNEL_ID;
+      if (cascadePilot && (!testChannel || shared || this.portal || profileId !== "isaac-basic")) {
+        await pilotLog(this.env, "channel_mismatch", {
+          token_present: typeof initial.token === "string" && initial.token.length > 0, channel_matches: testChannel,
+        });
+        throw new Error("Unexpected pilot channel or profile");
+      }
       if (testChannel) {
-        if (!secureEqual(bearer(this.authorization), this.env.TEST_TEACHER_BEARER_SECRET ?? "")) throw new Error("Invalid test-channel authentication");
-        if (shared || (profileId && profileId !== this.s.studentId)) throw new Error("Invalid test-channel profile");
-        profileId = this.s.studentId;
+        if (!cascadePilot && !secureEqual(bearer(this.authorization), this.env.TEST_TEACHER_BEARER_SECRET ?? "")) throw new Error("Invalid test-channel authentication");
+        const testProfile = cascadePilot ? "isaac-basic" : this.s.studentId;
+        if (shared || (profileId && profileId !== testProfile)) throw new Error("Invalid test-channel profile");
+        profileId = testProfile;
+      }
+      if (cascadePilot) {
+        const { PBX_PILOT_SONIOX_KEY, PBX_PILOT_OPENROUTER_KEY, PBX_PILOT_INWORLD_KEY } = this.env;
+        if (!PBX_PILOT_SONIOX_KEY || !PBX_PILOT_OPENROUTER_KEY || !PBX_PILOT_INWORLD_KEY) throw new Error("Pilot engine is unconfigured");
+        const googleKey = this.env.PBX_PILOT_SPEECH === "google" ? this.env.PBX_PILOT_GOOGLE_TTS_KEY : undefined;
+        if (this.env.PBX_PILOT_SPEECH === "google" && !googleKey) throw new Error("Pilot Google TTS is unconfigured");
+        this.cascadeConfig = {
+          sonioxKey: PBX_PILOT_SONIOX_KEY,
+          openrouterKey: PBX_PILOT_OPENROUTER_KEY,
+          inworldKey: PBX_PILOT_INWORLD_KEY,
+          googleKey,
+          interruption: this.env.PBX_PILOT_INTERRUPTION,
+          endpointMs: this.env.PBX_PILOT_ENDPOINT_MS,
+          tuning: this.env.PBX_PILOT_TUNING,
+          model: this.env.PBX_PILOT_MODEL || "qwen/qwen3-235b-a22b-2507",
+          voice: this.env.PBX_PILOT_VOICE || "Amos",
+        };
+        this.meter.useCascade();
       }
       if (shared) {
         const start = parseStartFrame(raw, this.s.routerChannels);
@@ -209,8 +242,18 @@ export class TutorSession {
       if (!bot || !bot.enabled || !(this.portal ? bot.web_enabled : bot.phone_enabled)) throw new Error("Tutor unavailable");
       this.profileId = profileId;
       const channel = this.portal ? "portal" : testChannel ? this.env.TEST_TEACHER_CHANNEL_ID : shared ? this.s.routerChannels : bot.channel_id;
-      const start = parseStartFrame(raw, channel ?? "");
-      if (!this.portal && this.rejectHiddenCaller(start.caller)) return;
+      let start: ReturnType<typeof parseStartFrame>;
+      try {
+        start = parseStartFrame(raw, channel ?? "");
+      } catch (error) {
+        if (cascadePilot) await pilotLog(this.env, "start_rejected", { text_frame: true });
+        throw error;
+      }
+      if (cascadePilot) await pilotLog(this.env, "start_validated");
+      if (!this.portal && this.rejectHiddenCaller(start.caller)) {
+        if (cascadePilot) await pilotLog(this.env, "caller_not_visible");
+        return;
+      }
       this.callerPhone = this.portal ? "" : start.caller;
       this.leaseCallId = start.callId;
       if (this.s.radioStreams[profileId]) {
@@ -239,18 +282,34 @@ export class TutorSession {
         this.customerId = await this.b.identifyCall(start.caller, this.callId, profileId);
       }
       if (bot.role === "teacher") {
-        const policy = contentPolicy(this.env);
+        const policy = cascadePilot ? pilotContentPolicy() : contentPolicy(this.env);
         if (policy) {
           this.safety = new ContentTurn(policy);
           if (await this.checkContentHold()) return;
         }
       }
-      await this.latency("session_started");
+      await this.latency("session_started", this.cascadeConfig ? {
+        model: this.cascadeConfig.model, voice: this.cascadeConfig.voice,
+        speech: this.cascadeConfig.googleKey ? "Google Standard" : "Inworld",
+        transcript_enabled: this.env.PBX_PILOT_CAPTURE === "1",
+      } : {});
       const defaults = profileId === this.s.adultStudentId ? adultControls(this.s.storeTranscripts) : controlsFromSettings(this.s.storeTranscripts);
       this.controls = await this.progress.loadControls(profileId, defaults);
       const callContext = await this.b.loadContext(this.callId);
       this.offerCall = !!callContext.offer_call && !this.portal;
       const adCall = callContext.entry === "ad";
+      if (!cascadePilot && shared && !this.portal && bot.role === "teacher" && callContext.primary_teacher_entry &&
+          callContext.quick_entry === "school" && !adCall && !this.offerCall && this.env.SCHOOL_VOICE_SETTINGS) {
+        const selected = await this.env.SCHOOL_VOICE_SETTINGS.fetch("https://internal.invalid/settings", {
+          signal: AbortSignal.timeout(1500),
+        }).then(response => response.ok ? response.json<CascadeConfig | null>() : null).catch(() => null);
+        if (selected) {
+          this.cascadeConfig = selected;
+          await this.latency("school_voice_selected", { model: selected.model, voice: selected.voice,
+            speech: selected.googleKey ? "Google Standard" : "Inworld" });
+        }
+        this.controls = { ...this.controls, store_transcripts: true };
+      }
       this.controls = await applyLearnerControls(this.b, this.customerId, bot, this.controls, this.portal?.teacherId, this.portal ? "web" : "phone", adCall);
       const opening = await quickOpening(this.b, this.callId);
       if (this.controls.lesson && adCall) this.controls = { ...this.controls, sales: true };
@@ -286,7 +345,8 @@ export class TutorSession {
       const qaPhone = this.env.QA_PHONE_TRIAL_CALLER;
       const qaPhoneTrial = !!qaPhone && shared && !this.portal && bot.role === "teacher"
         && callContext.qa_phone_trial_caller === qaPhone && visiblePhone(this.callerPhone) === qaPhone;
-      let allowance: Allowance = testGift ? { seconds: testGift, mode: "free" }
+      let allowance: Allowance = cascadePilot ? { seconds: 300, mode: "pilot" }
+        : testGift ? { seconds: testGift, mode: "free" }
         : await this.b.reserveCall(this.customerId, profileId, this.callId, this.controls.max_call_minutes * 60, "voice", qaPhoneTrial);
       if (this.offerCall && !allowance.seconds && ["free", "blocked"].includes(allowance.mode)) {
         const seconds = await offerGift(this.b, this.env, callContext.offer_call, this.customerId, this.callId);
@@ -294,7 +354,7 @@ export class TutorSession {
       }
       this.freeTrial = allowance.mode === "free";
       this.freeFollowup = allowance.free_followup === true;
-      reserved = allowance.seconds > 0;
+      reserved = !cascadePilot && allowance.seconds > 0;
       if (this.abort.signal.aborted) return;
       await this.latency("access_checked", { mode: allowance.mode });
       if (!allowance.seconds) {
@@ -310,7 +370,7 @@ export class TutorSession {
       if (this.abort.signal.aborted) return;
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
       this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain });
-      releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stop(reason), { paid });
+      if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stop(reason), { paid });
       if (this.abort.signal.aborted) return;
       if (this.controls.lesson) {
         await new LearningStore(this.env.DB).begin(this.customerId, this.callId, this.controls.lesson);
@@ -325,6 +385,7 @@ export class TutorSession {
       if (this.controls.store_transcripts) await this.progress.savePromptSnapshot(profileId, this.callId, this.artifact);
       if (this.abort.signal.aborted) return;
       if (allowance.mode === "basic") {
+        this.cascadeConfig = null;
         this.controls = { ...this.controls, model: this.s.basicTranslatorModel };
         this.meteredAt = Date.now();
         clearTimeout(hardLimit);
@@ -332,10 +393,20 @@ export class TutorSession {
         await this.runTasks([this.basicListen(allowance.intro ?? ""), this.pacedOutput(), this.watchdog()]);
       } else {
         if (this.abort.signal.aborted) return;
-        const selected = await geminiKeyForCall(this.env, this.callId, adCall);
-        this.s = { ...this.s, geminiKey: selected.key };
-        await this.latency("gemini_connect_started", { tier: selected.tier });
-        const ai = new GeminiLive(this.s.geminiLiveUrl, this.s.geminiKey, this.artifact.setup_message);
+        if (!this.cascadeConfig) {
+          const selected = await geminiKeyForCall(this.env, this.callId, adCall);
+          this.s = { ...this.s, geminiKey: selected.key };
+          await this.latency("gemini_connect_started", { tier: selected.tier });
+          if (callContext.primary_teacher_entry && !this.portal) {
+            await this.latency("school_voice_selected", { model: this.controls.model, voice: this.controls.voice, speech: "Gemini Live" });
+          }
+        } else await this.latency("cascade_connect_started", {
+          tuning: resolveTurnTuning(this.cascadeConfig.tuning),
+          interruption: this.cascadeConfig.interruption,
+          endpoint_ms: this.cascadeConfig.endpointMs ?? this.controls.vad_silence_ms,
+        });
+        if (this.cascadeConfig) this.meter.useCascade();
+        const ai = this.makeVoiceEngine(this.artifact.setup_message);
         this.ai = ai;
         const playback = !this.portal && bot.role === "teacher" && !this.offerCall ? this.pacedOutput(true) : undefined;
         void playback?.catch(() => {});
@@ -344,8 +415,8 @@ export class TutorSession {
         if (this.portal) this.pbx.send(JSON.stringify({ type: "ready" }));
         this.meteredAt = Date.now();
         this.lastHuman = Date.now();
-        await this.latency("gemini_connected");
-        geminiConnected = true;
+        await this.latency(this.cascadeConfig ? "cascade_connected" : "gemini_connected");
+        geminiConnected = !this.cascadeConfig;
         ai.startGreeting(this.controls.opening_message);
         if (allowance.mode === "free" || allowance.seconds <= 360) ai.addContext("APPLICATION NOTE: this call is limited to about " + Math.round(allowance.seconds / 60) + " minutes (" + (allowance.mode === "free" ? "free trial call" : "per-call limit of the learner's plan") + "). " + (this.controls.lesson ? "Do not announce this in the opening; answer briefly if asked." : "Mention this once, briefly and warmly in Hebrew, early in the call."));
         await this.latency("greeting_sent");
@@ -357,6 +428,7 @@ export class TutorSession {
         await this.runTasks([this.pbxToAi(), this.aiToOutput(), playback ?? this.pacedOutput(), this.watchdog()]);
       }
     } catch (error) {
+      if (this.env.PBX_CASCADE_PILOT === "1" && !this.callId) await pilotLog(this.env, "pre_session_failure");
       if (error instanceof ContentSafetyError) {
         this.endForContent(error.reason);
         return;
@@ -405,19 +477,20 @@ export class TutorSession {
               await this.b.settleCall(this.callId, billed);
             }
           }
-          if (reserved && releaseBudget) {
-            await this.progress.saveSession({ student_id: this.customerId, call_id: this.callId, started_at: this.startedAt, learner_turns: this.meter.learnerTurns, tutor_turns: this.meter.tutorTurns, observations: this.meter.observations, transcript: this.controls.store_transcripts ? this.meter.transcript : null, summary: this.meter.summary(), usage: this.meter.usage(this.s), model: this.controls.model });
+          if ((reserved && releaseBudget) || (this.cascadeConfig && this.meteredAt !== null)) {
+            await this.progress.saveSession({ student_id: this.customerId, call_id: this.callId, started_at: this.startedAt, learner_turns: this.meter.learnerTurns, tutor_turns: this.meter.tutorTurns, observations: this.meter.observations, transcript: this.controls.store_transcripts ? this.meter.transcript : null, summary: this.meter.summary(), usage: this.meter.usage(this.s), model: this.cascadeConfig?.model ?? this.controls.model });
+            if (this.cascadeConfig) await this.latency("cascade_usage", this.meter.cascadeCosts());
             await this.latency("session_saved");
           }
         }
         await budgetRelease;
         if (claimed) await this.progress.releaseCall(this.leaseCallId, this.ownerId);
         if (this.offerCall && !this.disconnected && !this.safetyMuted) this.returnPath = this.extension(SALES_EXTENSION_PATH);
-        const target = this.safetyMuted ? null : this.offerCall && !this.disconnected ? this.returnPath : this.finalMessage || this.reason === "customer_busy" ? null : this.returnPath || (this.controls?.session_end_action === "return_to_menu" ? (shared ? this.extension() : this.s.returnExtension) : null);
+        const target = this.safetyMuted || cascadePilot ? null : this.offerCall && !this.disconnected ? this.returnPath : this.finalMessage || this.reason === "customer_busy" ? null : this.returnPath || (this.controls?.session_end_action === "return_to_menu" ? (shared ? this.extension() : this.s.returnExtension) : null);
         if (!this.disconnected) {
           this.pbx.send(this.portal ? JSON.stringify({ type: "hangup", reason: this.reason }) : target ? transferCommand(target) : JSON.stringify({ type: "hangup" }));
         }
-        willCallWithSummary = this.summaryCallbackRequested && !target && ["model:task_completed", "model:caller_requested", "caller_disconnected"].includes(this.reason);
+        willCallWithSummary = !cascadePilot && this.summaryCallbackRequested && !target && ["model:task_completed", "model:caller_requested", "caller_disconnected"].includes(this.reason);
       } finally {
         await budgetRelease;
         if (claimed) await this.progress.releaseCall(this.leaseCallId, this.ownerId).catch(() => {});
@@ -506,7 +579,14 @@ export class TutorSession {
   }
 
   private verifyCriticalTurn(result: ReturnType<ContentTurn["finish"]>) {
-    if (result.critical.length) this.safetyFollowup = confirmCriticalIncident(this.env, result.audio, result.critical)
+    if (!result.critical.length) return;
+    if (this.cascadeConfig) {
+      this.safetyFollowup = this.progress.logDiagnostic(this.profileId, this.callId, "pilot_content_block", {
+        matched_terms: result.critical.length,
+      }).catch(() => console.warn("Pilot safety incident could not be saved"));
+      return;
+    }
+    this.safetyFollowup = confirmCriticalIncident(this.env, result.audio, result.critical)
       .catch(() => console.warn("Tutor safety incident could not be saved"));
   }
 
@@ -576,7 +656,11 @@ export class TutorSession {
         if (this.reason || this.abort.signal.aborted) return;
         continue;
       }
-      if (event.type === "audio") {
+      if (event.type === "pilot_interruption") {
+        await this.latency("pilot_interruption_" + event.phase, { elapsed_ms: event.elapsed_ms }).catch(() => {});
+      } else if (event.type === "voice_activity" && this.cascadeConfig && event.activity === "end") {
+        this.pilotTurnEndedAt = Date.now();
+      } else if (event.type === "audio") {
         this.safety?.tutorAudio(event.pcm24k);
         if (this.safetyMuted) continue;
         if (event.pcm24k.byteLength) this.tutorAudioReceived = true;
@@ -596,10 +680,28 @@ export class TutorSession {
         this.output = [];
         this.partial = new Uint8Array();
         this.carry = new Uint8Array();
-        await this.latency("tutor_interrupted", queued);
+        let clearSent = false;
+        if (this.cascadeConfig?.interruption === "adaptive_clear" && !this.disconnected) {
+          try {
+            this.pbx.send(JSON.stringify({ type: "clear_audio" }));
+            clearSent = true;
+          } catch { /* Peer disconnected. */ }
+        }
+        if (this.ai instanceof CascadeLive) this.ai.acknowledgeInterrupt();
+        await this.latency("tutor_interrupted", this.cascadeConfig ? { ...queued, clear_sent: clearSent, candidate_ms: event.pause_ms ?? null } : queued);
       } else if (event.type === "transcript") {
         if (this.safety?.transcript(event.role, event.rawText ?? event.text, event.finished) && !this.safetyMuted) {
           await this.blockForTutor(this.safety.criticalCandidate(event.finished));
+        }
+        if (this.cascadeConfig && this.env.PBX_PILOT_CAPTURE === "1" && event.role === "tutor") {
+          if (!this.safetyMuted) {
+            this.pilotTranscriptChunk += event.text;
+            if (event.finished || /[.!?…]\s*$/.test(this.pilotTranscriptChunk) || this.pilotTranscriptChunk.length >= 120) {
+              const chunk = this.pilotTranscriptChunk;
+              this.pilotTranscriptChunk = "";
+              await this.progress.logTurn(this.profileId, this.callId, "output", chunk, {}, true).catch(() => {});
+            }
+          } else this.pilotTranscriptChunk = "";
         }
         if (this.safetyMuted || !event.text) continue;
         const pending = this.pendingEmail;
@@ -610,7 +712,11 @@ export class TutorSession {
           else this.pendingEmail = null;
         }
         this.meter.transcript.push({ role: event.role, text: event.text });
-        if (this.controls?.store_transcripts) await this.progress.logTurn(this.profileId, this.callId, event.role === "learner" ? "input" : "output", event.text);
+        if (this.cascadeConfig && this.env.PBX_PILOT_CAPTURE === "1") {
+          if (event.role === "learner") await this.progress.logTurn(this.profileId, this.callId, "input", event.text).catch(() => {});
+        } else if (this.controls?.store_transcripts) {
+          await this.progress.logTurn(this.profileId, this.callId, event.role === "learner" ? "input" : "output", event.text);
+        }
         if (event.role === "learner") {
           if (this.practiceReminders) this.reminderSpeech = (this.reminderSpeech + " " + (event.rawText ?? event.text)).trim().slice(-512);
           if (this.controls?.summary_callback) {
@@ -638,12 +744,25 @@ export class TutorSession {
         if (this.controls?.lesson) {
           await new LearningStore(this.env.DB).exposures(this.customerId, this.callId, this.controls.lesson.vocabulary, this.meter.transcript.filter(t => t.role === "tutor").map(t => t.text).join(" "));
         }
-      } else if (event.type === "usage") this.meter.recordUsage(event.usage);
-      else if (event.type === "tool_call") {
+      } else if (event.type === "usage") {
+        this.meter.recordUsage(event.usage);
+        if (this.cascadeConfig && typeof event.usage.cascade_input_tokens === "number") {
+          const totals = this.meter.usage(this.s);
+          await this.latency("pilot_usage", {
+            ...this.meter.cascadeCosts(), input: totals.input_text_tokens, output: totals.output_text_tokens,
+          }).catch(() => {});
+        } else if (!this.cascadeConfig && this.controls?.store_transcripts && Date.now() - this.crmUsageLoggedAt >= 3000) {
+          this.crmUsageLoggedAt = Date.now();
+          const totals = this.meter.usage(this.s);
+          await this.latency("crm_usage", { input: totals.input_text_tokens + totals.input_audio_tokens,
+            output: totals.output_text_tokens + totals.output_audio_tokens, total: totals.estimated_cost_usd }).catch(() => {});
+        }
+      } else if (event.type === "tool_call") {
         if (this.safetyMuted) continue;
         for (const call of event.calls) {
           const result = await this.recordTool(call);
           const saved = typeof result === "boolean" ? result : result.saved;
+          if (this.cascadeConfig) await this.latency("pilot_tool", { name: call.name, saved }).catch(() => {});
           if (call.name === "end_session" && saved && this.safety && await this.finishContentTurn(this.safety, false)) return;
           this.ai!.submitToolResult(call, saved, call.name === "prepare_email" ? {
             prepared: saved,
@@ -662,6 +781,10 @@ export class TutorSession {
     }
   }
 
+  private makeVoiceEngine(setup: Record<string, unknown>) {
+    return this.cascadeConfig ? new CascadeLive(this.cascadeConfig, setup) : new GeminiLive(this.s.geminiLiveUrl, this.s.geminiKey, setup);
+  }
+
   private async reconnectGemini(preservePlayback = false) {
     this.pendingEmail = null;
     this.summaryCallbackSpeech = "";
@@ -678,7 +801,7 @@ export class TutorSession {
       const attempt = ++this.reconnectAttempts;
       const setup = structuredClone(this.artifact.setup_message) as { setup: Record<string, unknown> };
       setup.setup.sessionResumption = handle ? { handle } : {};
-      const replacement = new GeminiLive(this.s.geminiLiveUrl, this.s.geminiKey, setup);
+      const replacement = this.makeVoiceEngine(setup);
       this.ai = replacement;
       try {
         await replacement.connect(5000);
@@ -704,6 +827,7 @@ export class TutorSession {
   }
 
   private async speakFinalMessage(text: string) {
+    if (this.cascadeConfig) return;
     try {
       const pcm = await new BasicTranslator(this.env, this.s).speak(text, "he-IL");
       for (let offset = 0; offset < pcm.length && !this.disconnected; offset += FRAME_BYTES) {
@@ -889,6 +1013,10 @@ export class TutorSession {
       await sleep(FRAME_MS, this.abort.signal);
       if (this.abort.signal.aborted) return;
       if (this.safetyMuted) continue;
+      if (this.ai instanceof CascadeLive && this.ai.playbackPaused()) {
+        this.sendAudio(SILENCE_FRAME);
+        continue;
+      }
       const audio = this.output.shift();
       if (!audio && !this.tutorAudioReceived && greeting && offset < greeting.length) {
         const frame = new Uint8Array(FRAME_BYTES);
@@ -899,7 +1027,14 @@ export class TutorSession {
       }
       if (!audio && withConnectingGreeting && this.meteredAt === null) continue;
       this.sendAudio(audio ?? SILENCE_FRAME);
-      if (audio) this.lastTutorAudio = Date.now();
+      if (audio) {
+        this.lastTutorAudio = Date.now();
+        if (this.pilotTurnEndedAt !== null) {
+          const elapsedMs = this.lastTutorAudio - this.pilotTurnEndedAt;
+          this.pilotTurnEndedAt = null;
+          void this.latency("pilot_turn_to_audio", { elapsed_ms: elapsedMs }).catch(() => {});
+        }
+      }
       if (audio && !this.firstSent) {
         this.firstSent = true;
         await markQuickIntro(this.b, this.callId, this.customerId);

@@ -1,3 +1,4 @@
+import { crmPayments } from "./crm-payments";
 ﻿import { ACTIVE_SCHOOL_PACKAGE_ID_SQL, BusinessStore } from "./business";
 import { practiceInternal } from "./practice";
 import { type Env, HttpError } from "./env";
@@ -132,6 +133,8 @@ function personDetails(data: Data, p: Row) {
   });
   const status = deriveStatus({ paid: receipts.length > 0 || subscriptions.some(s => s.status === "active"), callback, offered: events.some(e => e.kind === "sales-followups" || (e.kind === "ivr-events" && e.route === "sales")), activity: times.length > 0, longest: Math.max(0, ...sessions.map(s => n(s.duration_seconds))), last: last_activity || "", sessions: sessions.length });
   const lastPayment = paymentOrders.at(-1);
+  const verifiedReceipts = receipts.filter(r => r.verified_payment);
+  const latestReceipt = [...verifiedReceipts].sort((a, b) => stamp(b).localeCompare(stamp(a)))[0];
   const familySubscriptions = data.familySubscriptions.get(p.id) || [];
   const candidates = subscriptions.length ? subscriptions : familySubscriptions;
   const sub = candidates.filter(s => s.status === "active").at(-1) || candidates.at(-1);
@@ -139,9 +142,9 @@ function personDetails(data: Data, p: Row) {
   const order = orders.find(o => o.state === "past_due" || o.last_refusal_at) || orders.at(-1);
   const access = !sub ? "none" : sub.access_suspended_at ? "suspended" : orders.some(o => o.state === "past_due" || o.last_refusal_at) ? "payment_hold" : sub.status === "active" && sub.started_at <= new Date().toISOString() && sub.current_period_end > new Date().toISOString() ? "open" : "inactive";
   const subscription = { id: sub?.id || null, plan_name: sub?.plan_name || null, status: sub?.status || null, current_period_end: sub?.current_period_end || null, access };
-  const nedarim = { state: order?.state || "none", amount: order ? n(order.monthly_agorot) / 100 : null, last_refusal_at: order?.last_refusal_at || null, keva_id_present: !!order?.keva_id };
+  const nedarim = { id: order?.id || null, state: order?.state || "none", amount: order ? n(order.monthly_agorot) / 100 : null, last_refusal_at: order?.last_refusal_at || null, keva_id_present: !!order?.keva_id };
   const summary = { id: p.id, name: p.name || "ללא שם", phone: p.phone || "", email: p.email || "", notes: p.notes || "", channels: [...new Set([...(p.phone ? ["phone"] : []), ...sessions.map(s => s.channel).filter(Boolean), ...(p.email ? ["web"] : [])])], first_seen, last_activity, ad_source, track, minutes_used: safe(sessions.reduce((a, s) => a + n(s.duration_seconds) / 60, 0)), calls_count: sessions.length, total_cost_ils: safe(calls.reduce((a, c) => a + c.total_cost_ils, 0)), revenue_ils: safe(receipts.reduce((a, r) => a + n(r.amount_ils), 0)), status, status_label: STATUS_LABELS[status], card_payment: { available: data.cardPaymentAvailable, orders: paymentOrders.length, paid: paymentOrders.filter(o => o.state === "paid").length, latest_state: lastPayment?.state || "none", latest_at: lastPayment?.updated_at || null } };
-  return { summary: { ...summary, subscription, nedarim, current_streak: data.practice.get(p.id)?.current_streak || 0, practice_days_30: data.practice.get(p.id)?.practice_days_30 || 0 }, times, callback };
+  return { summary: { ...summary, subscription, nedarim, verified_revenue_ils: safe(verifiedReceipts.reduce((sum, receipt) => sum + n(receipt.amount_ils), 0)), latest_payment: latestReceipt ? { id: latestReceipt.id, amount_ils: n(latestReceipt.amount_ils), at: stamp(latestReceipt) } : null, current_streak: data.practice.get(p.id)?.current_streak || 0, practice_days_30: data.practice.get(p.id)?.practice_days_30 || 0 }, times, callback };
 }
 function person(data: Data, p: Row) {
   return personDetails(data, p).summary;
@@ -175,6 +178,8 @@ function journey(data: Data, id: string) {
   return rows.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
 }
 export async function crmPeople(request: Request, env: Env, path: string, actor?: { role: string; username: string }): Promise<Response | null> {
+  const paymentResponse = await crmPayments(request, env, path);
+  if (paymentResponse) return paymentResponse;
   const care = path.match(/^\/v1\/admin\/crm\/care(?:\/([^/]+))?$/);
   if (care) {
     const customer = decodeURIComponent(care[1] || "");
@@ -227,6 +232,48 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
       .bind(Number(suspended), new Date().toISOString(), decodeURIComponent(access[1])).first();
     if (!sub) throw new HttpError(404, "המנוי לא נמצא");
     return Response.json(sub, { headers: { "Cache-Control": "no-store" } });
+  }
+  const live = path.match(/^\/v1\/admin\/crm\/active-calls(?:\/([^/]+))?$/);
+  const detail = path.match(/^\/v1\/admin\/crm\/calls\/([^/]+)\/details$/);
+  if (live || detail) {
+    if (request.method !== "GET") throw new HttpError(405, "פעולה לא נתמכת");
+    const ok = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+    if (live) {
+      const customer = live[1] ? decodeURIComponent(live[1]) : null;
+      const { results } = await env.DB.prepare(`
+        SELECT c.call_id, c.customer_id, c.created_at AS started_at,
+          COALESCE(b.label, c.bot_id) AS teacher, u.name
+        FROM active_calls a
+        JOIN call_customers c ON c.call_id=a.call_id OR
+          (instr(c.call_id, a.call_id || '~')=1 AND c.created_at>=strftime('%Y-%m-%dT%H:%M:%fZ', a.acquired_at, 'unixepoch'))
+        LEFT JOIN bots b ON b.id=c.bot_id LEFT JOIN customers u ON u.id=c.customer_id
+        WHERE a.lease_expires_at>? AND c.channel='phone' AND (? IS NULL OR c.customer_id=?)
+          AND EXISTS (SELECT 1 FROM latency_events e WHERE e.call_id=c.call_id AND e.event_name='session_started'
+            AND e.created_at>=strftime('%Y-%m-%dT%H:%M:%fZ', a.acquired_at, 'unixepoch'))
+        ORDER BY c.created_at DESC LIMIT 100
+      `).bind(Date.now() / 1000, customer, customer).all();
+      return ok({ calls: results });
+    }
+    const id = decodeURIComponent(detail![1]);
+    if (!await env.DB.prepare("SELECT 1 FROM call_customers WHERE call_id=? UNION ALL SELECT 1 FROM sessions WHERE call_id=? LIMIT 1").bind(id, id).first()) {
+      throw new HttpError(404, "השיחה לא נמצאה");
+    }
+    const [turns, events, session] = await env.DB.batch<Row>([
+      env.DB.prepare("SELECT direction,text FROM conversation_turns WHERE call_id=? ORDER BY id LIMIT 2000").bind(id),
+      env.DB.prepare(`SELECT event_name,since_call_start_ms,details_json FROM latency_events WHERE call_id=?
+        AND event_name IN ('session_started','school_voice_selected','gemini_connect_started','first_audio_sent_to_phone',
+        'tutor_interrupted','pilot_interruption_candidate','pilot_interruption_resumed','pilot_turn_to_audio','pilot_tool',
+        'pilot_usage','cascade_usage','session_saved','crm_usage') ORDER BY id LIMIT 1000`).bind(id),
+      env.DB.prepare(`SELECT model,duration_seconds,transcript_json,input_text_tokens,output_text_tokens,input_audio_tokens,
+        output_audio_tokens,thoughts_tokens,estimated_cost_usd,cost_basis FROM sessions WHERE call_id=?`).bind(id),
+    ]);
+    const stored = session.results[0];
+    const { transcript_json, ...summary } = stored ?? {};
+    return ok({
+      turns: parse(transcript_json, null) ?? turns.results.map(turn => ({ role: turn.direction === "input" ? "learner" : "tutor", text: turn.text })),
+      events: events.results.map(({ details_json, ...event }) => ({ ...event, details: parse(details_json, {}) })),
+      summary: stored ? summary : null,
+    });
   }
   const match = path.match(/^\/v1\/admin\/crm\/(people(?:\/([^/]+))?|calls\/([^/]+)\/transcript|analytics|returning|calls)$/);
   if (!match) return null;
@@ -300,7 +347,7 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
   const subscriptionAccess = params.get("access") || "";
   if (subscriptionAccess && !["open", "suspended", "payment_hold", "inactive", "none"].includes(subscriptionAccess)) throw new HttpError(422, "מסנן מנוי לא תקין");
   const limit = Number(params.get("limit") || 50), cursor = params.get("cursor") || "", status = params.get("status") || "", q = (params.get("q") || "").trim().toLowerCase(), source = params.get("source") || "", sort = params.get("sort") || "last_activity", direction = params.get("direction") === "asc" ? "asc" : "desc";
-  const sortable = new Set(["current_streak", "practice_days_30", "name", "status", "ad_source", "track", "first_seen", "last_activity", "calls_count", "minutes_used", "total_cost_ils", "revenue_ils"]);
+  const sortable = new Set(["current_streak", "practice_days_30", "name", "status", "ad_source", "track", "first_seen", "last_activity", "calls_count", "minutes_used", "total_cost_ils", "revenue_ils", "verified_revenue_ils"]);
   if (!Number.isInteger(limit) || limit < 1 || limit > 200 || (status && !Object.hasOwn(STATUS_LABELS, status)) || !sortable.has(sort)) throw new HttpError(422, "מסנן לא תקין");
   const terms = q.split(/\s+/).filter(Boolean);
   let rows = [...data.people.values()].map(p => person(data, p)).filter(p => {
