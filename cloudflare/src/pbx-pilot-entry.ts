@@ -34,12 +34,12 @@ export default {
         if (!env.YIDDISH_CHANNELS) return new Response("Unavailable", { status: 503 });
         return env.YIDDISH_CHANNELS.get(env.YIDDISH_CHANNELS.idFromName("registry"), { locationHint: "weur" }).fetch(new Request("https://internal.invalid/registry", { method:request.method,body:request.method==="POST"?await request.arrayBuffer():undefined }));
       }
-      const channelRoute=path.match(/\/channels\/([a-z][a-z0-9-]{1,39})\/(settings|preview|calls|stt-test|model-status)$/);
-      if ((path === dashboardPath + "/yiddish-settings" && ["GET","PUT"].includes(request.method)) || (channelRoute&&channelId(channelRoute[1])&&((channelRoute[2]==="settings"&&["GET","PUT"].includes(request.method))||(["preview","stt-test"].includes(channelRoute[2])&&request.method==="POST")||(["calls","model-status"].includes(channelRoute[2])&&request.method==="GET")))) {
+      const channelRoute=path.match(/\/channels\/([a-z][a-z0-9-]{1,39})\/(settings|preview|calls|stt-test|model-status|live|turn-audio|model-test)$/);
+      if ((path === dashboardPath + "/yiddish-settings" && ["GET","PUT"].includes(request.method)) || (channelRoute&&channelId(channelRoute[1])&&((channelRoute[2]==="settings"&&["GET","PUT"].includes(request.method))||(["preview","stt-test","model-test"].includes(channelRoute[2])&&request.method==="POST")||(["calls","model-status","live","turn-audio"].includes(channelRoute[2])&&request.method==="GET")))) {
         if (!env.YIDDISH_CHANNELS) return new Response("Unavailable", { status: 503 });
         const id=channelRoute?.[1]||"yiddish";const action=channelRoute?.[2]||"settings";
         const registry=await env.YIDDISH_CHANNELS.get(env.YIDDISH_CHANNELS.idFromName("registry")).fetch("https://internal.invalid/registry");const {channels}=await registry.json<{channels:{id:string}[]}>();if(!channels.some(c=>c.id===id))return new Response("Not found",{status:404});
-        return env.YIDDISH_CHANNELS.get(env.YIDDISH_CHANNELS.idFromName(id), { locationHint: "weur" }).fetch(new Request("https://internal.invalid/"+action+"?channel="+id, { method: request.method, body: request.method!=="GET"?await request.arrayBuffer():undefined }));
+        return env.YIDDISH_CHANNELS.get(env.YIDDISH_CHANNELS.idFromName(id), { locationHint: "weur" }).fetch(new Request("https://internal.invalid/"+action+"?"+new URLSearchParams({channel:id,...(action==="turn-audio"?{call:url.searchParams.get("call")||"",turn:url.searchParams.get("turn")||""}:{})}), { method: request.method, body: request.method!=="GET"?await request.arrayBuffer():undefined }));
       }
       if (path !== dashboardPath + "/settings") return pilotLab(request, env, path.slice(dashboardPath.length + 1));
       if (!["GET", "PUT"].includes(request.method)) return new Response("Method not allowed", { status: 405 });
