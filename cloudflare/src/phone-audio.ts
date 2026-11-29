@@ -1,4 +1,5 @@
 import type { IVRResponse } from "./pbx";
+import { noticeFile, type PhoneNotice } from "./phone-notice";
 
 const recordings = new Map<string, string>([
   ["לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0.", "options-bae4d806ce46.wav"],
@@ -21,4 +22,16 @@ export function withRecordedAudio(result: IVRResponse, publicBaseUrl?: string): 
     return name ? { fileLink: `${base}/brand/phone/${name}`, fileName: name.replace(/\.wav$/, "") } : file;
   });
   return result;
+}
+
+export function withFailureRecording(result: IVRResponse, publicBaseUrl?: string, navigation?: string, notice: PhoneNotice = "fault"): IVRResponse {
+  if (!publicBaseUrl) return result;
+  return { ...result, files: [noticeFile(notice, publicBaseUrl), ...(navigation ? [{ text: navigation }] : [])] };
+}
+
+export function recordedHangup(notice: PhoneNotice, publicBaseUrl: string): IVRResponse {
+  return [
+    { type: "simpleMessage", files: [noticeFile(notice, publicBaseUrl)] },
+    { type: "hangup" },
+  ];
 }

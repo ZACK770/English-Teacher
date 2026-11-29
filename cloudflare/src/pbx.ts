@@ -10,7 +10,7 @@ import { ProgressStore } from "./progress";
 import { DEFAULT_TEACHER_NAME, PlanSchema, TeacherSchema, teachersKind } from "./learner";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
-import { withRecordedAudio } from "./phone-audio";
+import { recordedHangup, withFailureRecording, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
 import { enterSalesOffer, salesOfferResponse } from "./sales-offer";
 import { isSalesOfferPackage } from "./sales-offer-product";
@@ -274,20 +274,31 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
   if (!callId || callId.length > 200 || !system) throw new HttpError(400, "Unexpected system or call");
   const path = "/" + (p.PBXextensionPath ?? "").replace(/^\/+|\/+$/g, "");
   if (!withinBase(system.base, path)) throw new HttpError(403, "Outside project extension");
-  s = { ...s, systemPhone: system.phone, projectPath: system.base };
+  const publicBaseUrl = s.publicBaseUrl || new URL(request.url).origin;
   if (!visiblePhone(p.PBXphone ?? "")) {
     return p.PBXcallStatus === "HANGUP" || p.hiddenCallerEnd
       ? { type: "hangup" }
       : withRecordedAudio({ ...menu("hiddenCallerEnd", HIDDEN_CALLER_MESSAGE, "0"), times: 1, timeout: 1, errorReturn: "END" }, s.publicBaseUrl);
   }
+  s = { ...s, systemPhone: system.phone, projectPath: system.base, publicBaseUrl };
+  try {
+    return await authenticatedCallback(p, env.PUBLIC_BASE_URL ? env : { ...env, PUBLIC_BASE_URL: publicBaseUrl }, s, route, callId, path, clock, request.method, ctx);
+  } catch (error) {
+    if (error instanceof HttpError && error.status < 500) throw error;
+    console.warn("Technoline IVR callback failed");
+    return p.PBXcallStatus === "HANGUP" ? { type: "hangup" } : recordedHangup("fault", publicBaseUrl);
+  }
+}
+
+async function authenticatedCallback(p: Record<string, string>, env: Env, s: Settings, route: string, callId: string, path: string, clock: number, method: string, ctx?: ExecutionContext): Promise<IVRResponse> {
   const b = new BusinessStore(env.DB);
   const progress = new ProgressStore(env.DB);
   const customerId = await b.identifyCall(p.PBXphone ?? "private", callId, "ivr");
-  if (route === "service" && path === extensionPath(system.base, "/4") && p.FILEID_isaacMessage) {
-    const id = await enqueueVoicemail(env, system.phone, customerId, p.PBXphone ?? "", p.FILEID_isaacMessage, p.DURATION_isaacMessage);
+  if (route === "service" && path === extensionPath(s.projectPath, "/4") && p.FILEID_isaacMessage) {
+    const id = await enqueueVoicemail(env, s.systemPhone, customerId, p.PBXphone ?? "", p.FILEID_isaacMessage, p.DURATION_isaacMessage);
     if (id && ctx) ctx.waitUntil(processVoicemail(env, id).catch(() => undefined));
   }
-  if (s.systems.length > 1) await b.saveContext(callId, { pbx_base: system.base });
+  if (s.systems.length > 1) await b.saveContext(callId, { pbx_base: s.projectPath });
   const values: Record<string, unknown> = {};
   const languages: Record<string, string> = { "1": "English", "2": "Hebrew", "3": "Yiddish", "4": "Arabic", "5": "Russian", "6": "French", "7": "" };
   if (route === "languages" && Object.hasOwn(languages, p.isaacLanguage)) values.language = languages[p.isaacLanguage];
@@ -323,27 +334,30 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
     result = await salesOfferResponse(b, env, s.projectPath, p, customerId)
       ?? await paymentResponse(new PaymentStore(b), env, s.projectPath, p, customerId, ids);
   } else if (p.PBXcallStatus === "HANGUP") result = { type: "hangup" };
-  else if (route === "ad" && system.phone === SPEAKCALL_PHONE && path === "/50") {
+  else if (route === "ad" && s.systemPhone === SPEAKCALL_PHONE && path === "/50") {
     await registerPirsumfonEntry(b, callId, customerId, p.campaign);
     ctx?.waitUntil(pingPirsumfonCaller(env, callId, p.PBXphone).catch(() => console.warn("Pirsumfon ping failed")));
     result = pirsumfonWelcome();
   }
-  else if (route === "quota" && !p.isaacQuota && await b.schoolPaymentBlocked(customerId)) result = menu("isaacQuota", PAYMENT_FAILED_MESSAGE + ". לתמיכה הקישו 4. לתפריט הראשי הקישו 0.", "0,4");
+  else if (route === "quota" && !p.isaacQuota && await b.schoolPaymentBlocked(customerId)) {
+    const navigation = "לתמיכה הקישו 4. לתפריט הראשי הקישו 0.";
+    result = withFailureRecording(menu("isaacQuota", PAYMENT_FAILED_MESSAGE + ". " + navigation, "0,4"), s.publicBaseUrl, navigation, "renew");
+  }
   else if (route === "ad" && p.isaacTeacher !== undefined && p.isaacTeacher !== "1") result = ivrResponse("school", p, copy, s.projectPath);
   else if (route === "ad" || offerEntry || (route === "main" && p.isaacMain === "1") || (route === "school" && [undefined, "1"].includes(p.isaacTeacher)) || (route === "mode" && ["1", "2"].includes(p.isaacMode))) {
-    await b.saveContext(callId, { primary_teacher_entry: system.phone === SPEAKCALL_PHONE &&
-      (route === "ad" || !!offerEntry || path === extensionPath(system.base, "/1") || (route === "main" && p.isaacMain === "1")) });
+    await b.saveContext(callId, { primary_teacher_entry: s.systemPhone === SPEAKCALL_PHONE &&
+      (route === "ad" || !!offerEntry || path === extensionPath(s.projectPath, "/1") || (route === "main" && p.isaacMain === "1")) });
     result = route === "ad" ? await startAdEntry(b, progress, s, callId, customerId, p.campaign) : await startSchool(b, progress, s, callId, customerId);
   } else if ((route === "translator" && [undefined, "1", "START"].includes(p.isaacTranslation)) || route === "start-translation" || (route === "languages" && Object.hasOwn(languages, p.isaacLanguage))) {
     result = await startTranslation(b, progress, s, callId, customerId);
   } else if (route === "teachers" || route === "bots") result = await chooseTeacher(b, progress, s, p, callId, customerId, route === "bots");
   else result = ivrResponse(route, p, copy, s.projectPath);
-  if (result.goTo === extensionPath(system.base, "/7") && system.phone === SPEAKCALL_PHONE && canCallWithLessonSummary(env, p.PBXphone ?? "")) {
+  if (result.goTo === extensionPath(s.projectPath, "/7") && s.systemPhone === SPEAKCALL_PHONE && canCallWithLessonSummary(env, p.PBXphone ?? "")) {
     await b.saveContext(callId, { summary_callback_caller: await sha256Hex(normalizePhone(p.PBXphone)!) });
   }
   const qaPhone = env.QA_PHONE_TRIAL_CALLER;
-  if (qaPhone && route === "school" && result.goTo === extensionPath(system.base, "/7") &&
-      system.phone === SPEAKCALL_PHONE && visiblePhone(p.PBXphone ?? "") === qaPhone) {
+  if (qaPhone && route === "school" && result.goTo === extensionPath(s.projectPath, "/7") &&
+      s.systemPhone === SPEAKCALL_PHONE && visiblePhone(p.PBXphone ?? "") === qaPhone) {
     await b.saveContext(callId, { qa_phone_trial_caller: qaPhone });
   }
   let slot = ({ main: "welcome", options: "options", school: "school", translator: "translator", languages: "languages", sales: "sales", quota: "quota", mode: "school_mode", service: "service" } as Record<string, string>)[route];
@@ -361,6 +375,7 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
   }
   withRecordedAudio(result, s.publicBaseUrl);
   const inputs = Object.fromEntries(Object.entries(p).filter(([key]) => key.startsWith("isaac") || key === "FILEID_isaacMessage").map(([key, value]) => [key, value.slice(0, 200)]));
-  await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, input: inputs, output: result, finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: request.method }, randomHex(16));
+  await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, input: inputs, output: result, finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
+    .catch(() => console.warn("Technoline IVR event could not be saved"));
   return result;
 }

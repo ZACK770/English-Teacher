@@ -12,6 +12,7 @@ import { settings, type Env } from "../src/env";
 import { handleCallback } from "../src/pbx";
 import { FRAME_BYTES, FRAME_MS, b64encode } from "../src/audio";
 import { controlsFromSettings } from "../src/controls";
+import { noticePcm } from "../src/phone-notice";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -82,7 +83,7 @@ function session() {
   return { tutor, pbx };
 }
 
-it.each([240000, 30000, 61044])("requests a spoken quota closing once at T-25s of a %s-ms allowance", async allowanceMs => {
+it.each([240000, 30000, 61044])("ends a %s-ms allowance with a recording and no extra Gemini turn", async allowanceMs => {
   vi.useFakeTimers();
   const { tutor } = session();
   const ai = new GeminiLive("wss://example.test", "test", {});
@@ -98,21 +99,17 @@ it.each([240000, 30000, 61044])("requests a spoken quota closing once at T-25s o
   const running = tutor.watchdog().catch(() => {});
   expect(send).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(500);
-  expect(send).toHaveBeenCalledExactlyOnceWith({ clientContent: {
-    turns: [{ role: "user", parts: [{ text: expect.stringContaining("short Hebrew sentences") }] }],
-    turnComplete: true,
-  } });
-  const instruction = send.mock.calls[0][0] as any;
-  expect(instruction.clientContent.turns[0].parts[0].text).toContain("זמן ההתנסות החינמית הסתיים.");
-  expect(instruction.clientContent.turns[0].parts[0].text).toContain("שם אפשר לבחור חבילה");
-  expect(instruction.clientContent.turns[0].parts[0].text).toContain("Do not give a practice recap");
-  expect(instruction.clientContent.turns[0].parts[0].text).toContain("end_session");
-  expect(tutor.finalSent).toBe(true);
-  await vi.advanceTimersByTimeAsync(1500);
-  expect(send).toHaveBeenCalledOnce();
+  expect(tutor.finalNotice).toBeNull();
   expect(tutor.reason).toBe("");
-  tutor.stop();
+  vi.setSystemTime(tutor.meteredAt + allowanceMs - 500);
+  tutor.lastInput = tutor.lastHuman = Date.now();
+  await vi.advanceTimersByTimeAsync(500);
   await running;
+  expect(send).not.toHaveBeenCalled();
+  expect(tutor.finalSent).toBe(true);
+  expect(tutor.finalNotice).toBe("renew");
+  expect(tutor.returnPath).toBe("/99/88");
+  expect(tutor.reason).toBe("hard_time_limit");
 });
 
 it.each(["portal", "other teacher", "other destination"])("does not promise a packages transfer for %s", async mode => {
@@ -124,26 +121,25 @@ it.each(["portal", "other teacher", "other destination"])("does not promise a pa
   if (mode === "portal") tutor.portal = { customerId: "customer", teacherId: "teacher" };
   if (mode === "other destination") tutor.returnPath = "/2";
   tutor.allowanceMs = 30000;
-  tutor.meteredAt = Date.now() - 5000;
+  tutor.meteredAt = Date.now() - tutor.allowanceMs;
   const running = tutor.watchdog().catch(() => {});
-  expect(tutor.ai.prompt.mock.calls[0][0]).not.toContain("מיד נעבור לתפריט");
-  tutor.stop();
   await running;
+  expect(tutor.ai.prompt).not.toHaveBeenCalled();
+  expect(tutor.returnPath).toBe(mode === "other destination" ? "/2" : null);
 });
 
-it("invites another free call instead of claiming the whole trial is over", async () => {
+it("uses the neutral ending when the learner has another free call", async () => {
   vi.useFakeTimers();
   const { tutor } = session();
   tutor.ai.prompt = vi.fn();
   tutor.controls = controlsFromSettings(false);
   tutor.freeTrial = tutor.freeFollowup = true;
   tutor.allowanceMs = 30000;
-  tutor.meteredAt = Date.now() - 5000;
+  tutor.meteredAt = Date.now() - tutor.allowanceMs;
   const running = tutor.watchdog().catch(() => {});
-  expect(tutor.ai.prompt.mock.calls[0][0]).toContain("אפשר להתקשר שוב ולהמשיך את ההתנסות החינמית");
-  expect(tutor.ai.prompt.mock.calls[0][0]).not.toContain("זמן ההתנסות החינמית הסתיים");
-  tutor.stop();
   await running;
+  expect(tutor.ai.prompt).not.toHaveBeenCalled();
+  expect(tutor.finalNotice).toBe("ended");
 });
 
 it("does not instruct an invented recap at the earlier closing stage", async () => {
@@ -178,23 +174,21 @@ it.each([0, null])("does not request quota closing without an active allowance c
   await running;
 });
 
-it("defers the closing response request until Gemini reconnection finishes", async () => {
+it("ends the allowance even during Gemini reconnection without asking it to speak", async () => {
   vi.useFakeTimers();
   const { tutor } = session();
   tutor.ai.prompt = vi.fn();
   tutor.controls = controlsFromSettings(false);
   tutor.allowanceMs = 240000;
-  tutor.meteredAt = Date.now() - 215000;
+  tutor.meteredAt = Date.now() - 239500;
   tutor.reconnecting = Promise.resolve();
   const running = tutor.watchdog().catch(() => {});
   expect(tutor.ai.prompt).not.toHaveBeenCalled();
-  tutor.reconnecting = null;
   await vi.advanceTimersByTimeAsync(500);
-  expect(tutor.ai.prompt).toHaveBeenCalledOnce();
-  expect(tutor.ai.prompt.mock.calls[0][0]).toContain("זמן השיחה הסתיים.");
-  expect(tutor.ai.prompt.mock.calls[0][0]).not.toContain("זמן ההתנסות החינמית");
-  tutor.stop();
   await running;
+  expect(tutor.ai.prompt).not.toHaveBeenCalled();
+  expect(tutor.finalNotice).toBe("ended");
+  expect(tutor.reason).toBe("hard_time_limit");
 });
 
 it.each([false, true])("only bypasses the unfinished-intake end gate during quota closing: %s", async closing => {
@@ -261,6 +255,22 @@ it("rejects a hidden router stream with speech and hangup before Gemini, identit
   expect(pbx.close).toHaveBeenCalledWith(1000, "session ended");
 });
 
+it.each([true, false])("plays the generic failure before bot selection only on an authenticated router stream: %s", async authenticated => {
+  vi.useFakeTimers();
+  const { tutor, pbx } = session();
+  tutor.s.routerChannels = ["router"];
+  const connect = vi.spyOn(GeminiLive.prototype, "connect");
+  const speak = vi.spyOn(BasicTranslator.prototype, "speak");
+  const running = tutor.run(JSON.stringify({ type: "start", token: authenticated ? "router" : "invalid", callId: "call", caller: "0501234567", format: "pcm16;rate=8000;ch=1" }), null, true);
+  await vi.runAllTimersAsync();
+  await running;
+  expect(connect).not.toHaveBeenCalled();
+  expect(speak).not.toHaveBeenCalled();
+  if (authenticated) expect(pbx.send).toHaveBeenNthCalledWith(1, noticePcm("fault").slice(0, FRAME_BYTES));
+  else expect(pbx.send).toHaveBeenCalledOnce();
+  expect(pbx.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "hangup" }));
+});
+
 it("reconnects with the same setup and resumption handle and excludes the gap", async () => {
   const { tutor } = session();
   const connect = vi.spyOn(GeminiLive.prototype, "connect").mockResolvedValue();
@@ -270,6 +280,7 @@ it("reconnects with the same setup and resumption handle and excludes the gap", 
   expect(tutor.failureStarted).toBeNull();
   expect(tutor.reason).toBe("");
   expect(tutor.finalMessage).toBeNull();
+  expect(tutor.finalNotice).toBeNull();
 });
 
 it.each([{ history: [] }, { history: [{ role: "learner", text: "hello" }] }])("prompts an audible continuation without a resumption handle and with history $history", async ({ history }) => {
@@ -291,7 +302,7 @@ it("unexpected closure retries twice, records exhaustion, and selects a spoken a
   const connect = vi.spyOn(GeminiLive.prototype, "connect").mockRejectedValue(new Error("offline"));
   await tutor.aiToOutput();
   expect(connect).toHaveBeenCalledTimes(2);
-  expect(tutor.finalMessage).toBe(CALL_FAILURE_MESSAGE);
+  expect(tutor.finalNotice).toBe("fault");
   expect(tutor.reason).toBe("gemini_reconnect_exhausted");
   expect(tutor.failureStarted).not.toBeNull();
   expect(tutor.progress.logDiagnostic).toHaveBeenCalledWith("", "", "gemini_reconnect_exhausted", { attempts: 2 });
@@ -333,6 +344,26 @@ it("does not reconnect or apologize after intentional cancellation", async () =>
   await tutor.reconnectGemini();
   expect(connect).not.toHaveBeenCalled();
   expect(tutor.finalMessage).toBeNull();
+  expect(tutor.finalNotice).toBeNull();
+});
+
+it.each([["gemini_budget_reached", "overload"], ["system_busy", "overload"], ["gemini_guard_unavailable", "fault"]])("plays the bundled %s notice at phone cadence without TTS", async (reason, notice) => {
+  vi.useFakeTimers();
+  const { tutor, pbx } = session();
+  const fetch = vi.spyOn(globalThis, "fetch");
+  const speak = vi.spyOn(BasicTranslator.prototype, "speak");
+  tutor.stopForBudget(reason);
+  expect(tutor.reason).toBe(reason);
+  expect(tutor.finalNotice).toBe(notice);
+  const pcm = noticePcm(notice as "fault" | "overload");
+  const playing = tutor.playFinalNotice(tutor.finalNotice);
+  expect(pbx.send).toHaveBeenCalledExactlyOnceWith(pcm.slice(0, FRAME_BYTES));
+  await vi.runAllTimersAsync();
+  await playing;
+  expect(pbx.send).toHaveBeenCalledTimes(Math.ceil(pcm.length / FRAME_BYTES));
+  expect(pbx.send.mock.calls.every(([frame]) => frame.length === FRAME_BYTES)).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(speak).not.toHaveBeenCalled();
 });
 
 it("plays independent Cloud TTS audio at phone cadence, including a padded final frame", async () => {

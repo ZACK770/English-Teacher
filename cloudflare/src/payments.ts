@@ -6,6 +6,7 @@ import { providerTime } from "./nedarim";
 import { reconcilePhoneKeva } from "./keva-sync";
 import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge } from "./phone-keva-charge";
 import { visiblePhone } from "./phone";
+import { withFailureRecording } from "./phone-audio";
 import { notifyPhonePaymentRefusal } from "./payment-refusal-voice";
 import { boundSalesOffer, isSalesOfferPackage, phoneFirstPrice, recordedOfferMenu, salesOfferTerms } from "./sales-offer-product";
 import { subscriptionCancellationResponse } from "./subscription-cancel";
@@ -395,6 +396,10 @@ const selectionMenu = (name: string, text: string, keys = "0,9") => ({
 
 export async function paymentResponse(store: PaymentStore, env: Env, base: string, params: Record<string, string>, customerId: string, packageIds: string[]): Promise<Record<string, unknown>> {
   const callId = params.PBXcallId;
+  const unavailable = (message: string) => {
+    const navigation = "לחזרה הקישו 0. לשירות הקישו 9.";
+    return withFailureRecording(selectionMenu("isaacPayExit", message + " " + navigation), env.PUBLIC_BASE_URL, navigation);
+  };
   const single = env.SALES_MENU_MODE === "single";
   const singleParams = single ? ["isaacSinglePackage", "isaacSalesService"] : [];
   if (params.PBXcallStatus === "HANGUP") {
@@ -404,7 +409,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
   if (["0", "9", "ERROR"].includes(params.isaacPayExit)) {
     return { type: "goTo", goTo: extensionPath(base, params.isaacPayExit === "9" ? "/4" : ""), removeParams: ["isaacPackage", "isaacPayConfirm", "isaacPayExit", "isaacSales", ...singleParams] };
   }
-  if (!paymentsConfigured(env)) return selectionMenu("isaacPayExit", "התשלום הטלפוני אינו זמין כרגע. לשירות הקישו 9. לחזרה הקישו 0.");
+  if (!paymentsConfigured(env)) return unavailable("התשלום הטלפוני אינו זמין כרגע.");
   let order = await store.orderForCall(callId);
   if (order && order.customer_id !== customerId) throw new HttpError(403, "Customer mismatch");
   if (order && params.isaacPayStatus) {
@@ -452,7 +457,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
         (isSalesOfferPackage(order.package_id) && (!await boundSalesOffer(store.business, callId, customerId, env) ||
           current.data.price_ils !== pkg.price_ils))) {
         await store.cancelSelection(callId);
-        return selectionMenu("isaacPayExit", "החבילה השתנתה או אינה זמינה לרכישה. לחזרה הקישו 0. לשירות הקישו 9.");
+        return unavailable("החבילה השתנתה או אינה זמינה לרכישה.");
       }
       const caller = visiblePhone(params.PBXphone ?? "");
       if (caller) await store.business.saveContext("payments:" + callId, { card_entry_caller: caller });
@@ -501,7 +506,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
       const available = packageIds.includes("school-step") && start?.active && (start.phone_enabled ?? true) &&
         canPurchaseByPhone(start) && start.billing === "monthly" && start.price_ils === 59 && start.sessions_per_week === 3;
       if (singleChoice === "1") {
-        if (!available) return selectionMenu("isaacPayExit", "החבילה אינה זמינה לרכישה. לחזרה הקישו 0. לשירות הקישו 9.");
+        if (!available) return unavailable("החבילה אינה זמינה לרכישה.");
         choice = String(packageIds.indexOf("school-step") + 1);
       } else if (available) {
         return {
@@ -520,8 +525,9 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     try {
       await store.create(callId, customerId, packageIds[Number(choice) - 1]);
     } catch (error) {
-      const message = error instanceof ExistingMonthlyEnrollmentError ? "כבר קיים מנוי פעיל בחשבון." : "החבילה אינה זמינה לרכישה.";
-      return selectionMenu("isaacPayExit", message + " לחזרה הקישו 0. לשירות הקישו 9.");
+      return error instanceof ExistingMonthlyEnrollmentError
+        ? selectionMenu("isaacPayExit", "כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0. לשירות הקישו 9.")
+        : unavailable("החבילה אינה זמינה לרכישה.");
     }
     return paymentResponse(store, env, base, params, customerId, packageIds);
   }

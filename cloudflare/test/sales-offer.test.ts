@@ -715,6 +715,16 @@ describe("sales offers", () => {
       .toMatchObject({ name: "isaacOfferUnavailable", enabledKeys: "0", files: [{ text }] });
     expect(await new PaymentStore(b).orderForCall("call")).toBeNull();
   });
+  it("plays an unavailable-offer recording before the exit instructions", async () => {
+    await answered();
+    vi.spyOn(PaymentStore.prototype, "create").mockRejectedValueOnce(new Error("unavailable"));
+    const response = await salesOfferResponse(b, { ...env, PUBLIC_BASE_URL: "https://example.test" }, "/", { PBXcallId: "call", isaacOffer: "1" }, "learner");
+    expect(response).toMatchObject({
+      name: "isaacOfferUnavailable", enabledKeys: "0",
+      files: [{ fileLink: expect.stringMatching(/\/brand\/phone\/call-fault-[a-f0-9]{12}\.wav$/), fileName: expect.stringMatching(/^call-fault-[a-f0-9]{12}$/) }, { text: "לסיום הקישו 0." }],
+    });
+    expect(await new PaymentStore(b).orderForCall("call")).toBeNull();
+  });
   it("accepts the synthetic phone format and explicit allowlist entry", () => {
     expect(normalizePhone("0559999901")).toBe("0559999901");
     expect(salesOfferAllowed({ ...env, SALES_OFFER_MODE: "allowlist", SALES_OFFER_ALLOWLIST: "0527180504,0559999901" }, "0559999901")).toBe(true);

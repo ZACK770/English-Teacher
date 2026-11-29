@@ -29,7 +29,7 @@ import { dispatchVoicemails, processVoicemail } from "../src/voicemails";
 import { syncCrm } from "../src/crm";
 import { FRAME_BYTES, FRAME_MS, wav, wavToPcm } from "../src/audio";
 import { callWithLessonSummary, cleanupCallbackQuota, dispatchCallbacks } from "../src/callbacks";
-import { CALL_FAILURE_MESSAGE } from "../src/phone";
+import { noticePcm } from "../src/phone-notice";
 
 it("defaults new teachers to a male voice without overriding an explicit female choice", () => {
   const teacher = { name: "מורה", base_bot: "student" };
@@ -634,9 +634,12 @@ it("blocks browser, PBX, and text calls at the shared budget without connecting 
   );
   const start = { type: "start", format: "pcm16;rate=8000;ch=1" };
   await tutor(browser, "learner-a").run(JSON.stringify({ ...start, token: "portal", callId: "web-budget" }), "student", false);
-  await tutor(phone).run(JSON.stringify({ ...start, token: "test-channel", callId: "phone-budget", caller: "0500000002" }), "student", false);
+  const phoneTutor = tutor(phone);
+  const play = vi.spyOn(phoneTutor as any, "playFinalNotice").mockResolvedValue(undefined);
+  await phoneTutor.run(JSON.stringify({ ...start, token: "test-channel", callId: "phone-budget", caller: "0500000002" }), "student", false);
   expect(browser.send).toHaveBeenCalledWith(JSON.stringify({ type: "hangup", reason: "gemini_budget_reached" }));
-  expect(phone.send).toHaveBeenCalledTimes(1);
+  expect(play).toHaveBeenCalledExactlyOnceWith("overload");
+  expect(phone.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "hangup" }));
   expect(db.sql.prepare("SELECT call_id FROM usage_allocations WHERE call_id IN ('web-budget','phone-budget')").all()).toEqual([]);
   expect((await request("/v1/bots/student/turn", tokenA, { text: "Hello" })).status).toBe(429);
   expect(connect).not.toHaveBeenCalled();
@@ -657,8 +660,9 @@ it("admits paid browser, PBX, and text lessons over the daily Gemini cap", async
     .run(JSON.stringify({ ...start, token: "portal", callId: "paid-browser" }), "student", false);
   expect(connect).toHaveBeenCalledTimes(1);
   const phone = { send: vi.fn(), close: vi.fn() };
-  await new TutorSession(phone as unknown as WebSocket, env, settings(env), crypto.randomUUID())
-    .run(JSON.stringify({ ...start, token: "test-channel", callId: "paid-phone", caller: "0500000001" }), "student", false);
+  const phoneTutor = new TutorSession(phone as unknown as WebSocket, env, settings(env), crypto.randomUUID());
+  vi.spyOn(phoneTutor as any, "playFinalNotice").mockResolvedValue(undefined);
+  await phoneTutor.run(JSON.stringify({ ...start, token: "test-channel", callId: "paid-phone", caller: "0500000001" }), "student", false);
   expect(connect).toHaveBeenCalledTimes(2);
   expect((await request("/v1/bots/student/turn", tokenA, { text: "Hello" })).status).toBe(502);
   expect(connect).toHaveBeenCalledTimes(3);
@@ -670,8 +674,9 @@ it("keeps complimentary minutes under the daily Gemini cap", async () => {
   await b.receipt({ customer_id: "learner-a", package_id: id, reference: "gift-budget-test", amount_ils: 0 });
   const connect = vi.spyOn(GeminiLive.prototype, "connect").mockRejectedValue(new Error("Test model unavailable"));
   const phone = { send: vi.fn(), close: vi.fn() };
-  await new TutorSession(phone as unknown as WebSocket, env, settings(env), crypto.randomUUID())
-    .run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "test-channel", callId: "gift-phone", caller: "0500000001" }), "student", false);
+  const phoneTutor = new TutorSession(phone as unknown as WebSocket, env, settings(env), crypto.randomUUID());
+  vi.spyOn(phoneTutor as any, "playFinalNotice").mockResolvedValue(undefined);
+  await phoneTutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "test-channel", callId: "gift-phone", caller: "0500000001" }), "student", false);
   expect(connect).not.toHaveBeenCalled();
 });
 
@@ -749,7 +754,7 @@ it.each(["/", "/99"])("routes payment-blocked school entry to the quota extensio
     .toMatchObject({ type: "goTo", goTo: projectPath === "/" ? "/88" : "/99/88" });
 });
 
-it.each(["setup", "connected"])("transfers isaac calls to quota at the %s hard time limit", async stage => {
+it.each(["setup", "connected"])("plays the correct notice and exits at the %s hard time limit", async stage => {
   const controls = { ...controlsFromSettings(false), store_transcripts: false };
   await progress.createBot({ id: "isaac-basic", label: "Teacher", role: "teacher", description: "", audience: "general", channel_id: "isaac-channel", phone_enabled: true, web_enabled: true, enabled: true }, controls);
   vi.spyOn(BusinessStore.prototype, "reserveCall").mockResolvedValue({ seconds: 1, mode: "free" });
@@ -766,12 +771,14 @@ it.each(["setup", "connected"])("transfers isaac calls to quota at the %s hard t
   vi.spyOn(GeminiLive.prototype, "addContext").mockImplementation(() => {});
   const socket = { send: vi.fn(), close: vi.fn() };
   const tutor = new TutorSession(socket as unknown as WebSocket, env, { ...settings(env), projectPath: "/" }, crypto.randomUUID());
+  const play = vi.spyOn(tutor as any, "playFinalNotice").mockResolvedValue(undefined);
   vi.spyOn(tutor as any, "pbxToAi").mockResolvedValue(undefined);
   vi.spyOn(tutor as any, "aiToOutput").mockImplementation(async () => { timers.get(1000)!(); });
   vi.spyOn(tutor as any, "pacedOutput").mockResolvedValue(undefined);
   vi.spyOn(tutor as any, "watchdog").mockResolvedValue(undefined);
   await tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "isaac-channel", callId: "hard-limit", caller: "0500000002" }), "isaac-basic", false);
-  expect(socket.send).toHaveBeenCalledWith(transferCommand("/88"));
+  expect(play).toHaveBeenCalledExactlyOnceWith(stage === "setup" ? "fault" : "renew");
+  expect(socket.send).toHaveBeenLastCalledWith(transferCommand("/88"));
 });
 
 it.each([240, 10.788])("keeps the hard cut at a %s-second allowance if Gemini never ends", async seconds => {
@@ -797,8 +804,12 @@ it.each([240, 10.788])("keeps the hard cut at a %s-second allowance if Gemini ne
   expect(tutor.reason).toBe("");
   expect(socket.send).not.toHaveBeenCalledWith(transferCommand("/88"));
   await vi.advanceTimersByTimeAsync(1);
+  expect(tutor.reason).toBe("hard_time_limit");
+  expect(socket.send).not.toHaveBeenCalledWith(transferCommand("/88"));
+  await vi.advanceTimersByTimeAsync(6000);
   await running;
   expect(tutor.reason).toBe("hard_time_limit");
+  expect(socket.send).toHaveBeenNthCalledWith(1, noticePcm("renew").slice(0, FRAME_BYTES));
   expect(socket.send).toHaveBeenCalledWith(transferCommand("/88"));
 });
 
@@ -817,17 +828,18 @@ it.each([
   vi.spyOn(GeminiLive.prototype, "addContext").mockImplementation(() => {});
   const socket = { send: vi.fn(), close: vi.fn() };
   const tutor = new TutorSession(socket as unknown as WebSocket, env, { ...settings(env), projectPath }, crypto.randomUUID()) as any;
+  vi.spyOn(tutor, "playFinalNotice").mockResolvedValue(undefined);
   vi.spyOn(tutor, "pbxToAi").mockResolvedValue(undefined);
   vi.spyOn(tutor, "aiToOutput").mockImplementation(async () => {
-    tutor.finalSent = true;
     tutor.controls.intake_pending = true;
-    expect(await tutor.recordTool({ name: "end_session", args: { reason: destination ? "caller_requested" : "task_completed", destination } })).toBe(true);
+    if (destination) expect(await tutor.recordTool({ name: "end_session", args: { reason: "caller_requested", destination } })).toBe(true);
+    else tutor.stopForAllowance();
   });
   vi.spyOn(tutor, "pacedOutput").mockResolvedValue(undefined);
   vi.spyOn(tutor, "watchdog").mockResolvedValue(undefined);
   vi.spyOn(tutor, "drainFinalAudio").mockResolvedValue(undefined);
   await tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "isaac-channel", callId: "quota-goodbye~segment", caller: "0500000002" }), "isaac-basic", false);
-  expect(tutor.reason).toBe(destination ? "model:caller_requested" : "model:task_completed");
+  expect(tutor.reason).toBe(destination ? "model:caller_requested" : "hard_time_limit");
   expect(socket.send).toHaveBeenCalledWith(transferCommand(expected!));
 });
 
@@ -1421,6 +1433,7 @@ describe("call minute reservations", () => {
       throw new Error("Test call ended");
     }).mockRejectedValue(new Error("Test model unavailable"));
     const first = new TutorSession(socket() as unknown as WebSocket, env, settings(env), "first-owner");
+    vi.spyOn(first as any, "playFinalNotice").mockResolvedValue(undefined);
     const active = first.run(frame("first-phone"), "student", false);
     try {
       await Promise.race([connected, active.then(() => { throw new Error("First call never connected"); })]);
@@ -1485,6 +1498,7 @@ describe("call minute reservations", () => {
       return logLatency.apply(this, args);
     });
     const session = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner");
+    vi.spyOn(session as any, "playFinalNotice").mockResolvedValue(undefined);
     await expect(session.run(JSON.stringify({
       type: "start", token: "test-channel", format: "pcm16;rate=8000;ch=1", callId: "phone-call", caller: "0500000001",
     }), "student", false)).rejects.toThrow("Test diagnostics failure");
@@ -1893,7 +1907,7 @@ describe("real learner portal", () => {
     { lead: "regular", context: {}, primary: true, config: "empty", basic: true },
   ])("selects voice for a $lead call (primary=$primary, config=$config, basic=$basic)", async ({ context, primary, config, basic }) => {
     const fault = primary && config !== "saved" && !basic;
-    if (!fault) vi.useFakeTimers();
+    vi.useFakeTimers();
     const callId = "school-voice";
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
     const voiceSettings = vi.fn(async () => {
@@ -1916,15 +1930,16 @@ describe("real learner portal", () => {
     const tutor = new TutorSession({ send, close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
     const basicListen = vi.spyOn(tutor, "basicListen").mockResolvedValue(undefined);
     for (const task of ["pbxToAi", "aiToOutput", "pacedOutput", "watchdog"]) vi.spyOn(tutor, task).mockResolvedValue(undefined);
-    await tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "router-channel", callId, caller: "0500000001" }), null, true);
+    const running = tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "router-channel", callId, caller: "0500000001" }), null, true);
+    if (fault) await vi.advanceTimersByTimeAsync(6000);
+    await running;
     expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
     expect(cascade).toHaveBeenCalledTimes(primary && config === "saved" ? 1 : 0);
     expect(gemini).toHaveBeenCalledTimes(primary ? 0 : 1);
     expect(basicListen).toHaveBeenCalledTimes(basic ? 1 : 0);
-    expect(speak).toHaveBeenCalledTimes(fault ? 1 : 0);
+    expect(speak).not.toHaveBeenCalled();
     if (fault) {
-      expect(speak).toHaveBeenCalledWith(CALL_FAILURE_MESSAGE, "he-IL");
-      expect(send).toHaveBeenCalledWith(expect.any(Uint8Array));
+      expect(send).toHaveBeenNthCalledWith(1, noticePcm("fault").slice(0, FRAME_BYTES));
       expect(send).toHaveBeenLastCalledWith(JSON.stringify({ type: "hangup" }));
     }
   });

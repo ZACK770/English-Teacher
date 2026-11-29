@@ -7,6 +7,7 @@ import type { GeminiEvent, ToolCall } from "./gemini";
 import type { TranscriptCoach, CoachDecision } from "./lesson-coach";
 import type { LessonPlan } from "./learning";
 import { assessSemantic, semanticDirective, type SemanticInput } from "./lesson-semantic-observer";
+import { noticePcm } from "./phone-notice";
 
 type Message = Record<string, unknown>;
 export type CascadeConfig = {
@@ -49,7 +50,6 @@ const ENDPOINTS = new Set(["<end>", "<fin>"]);
 const STT_URL = "https://stt-rt.soniox.com/transcribe-websocket";
 const LLM_URL = "https://openrouter.ai/api/v1/chat/completions";
 const SPEECH_URL = "https://api.inworld.ai/tts/v1/voice:stream";
-const RATE_LIMIT_NOTICE = "יש עומס רגעי. אפשר לנסות שוב בעוד רגע.";
 const TRANSCRIPTION_NOTICE = "לא הצלחתי לשמוע. אפשר לחזור על מה שאמרת?";
 
 async function* lines(response: Response): AsyncGenerator<string> {
@@ -597,7 +597,11 @@ export class CascadeLive {
         await speech;
         if (signal.aborted) return;
         this.events.push({ type: "cascade_unavailable", since: fullText ? failedAt : limitedSince ?? failedAt });
-        await this.speak(RATE_LIMIT_NOTICE, signal, true);
+        const pcm8k = new Int16Array(noticePcm("overload").buffer);
+        const pcm24k = new Int16Array(pcm8k.length * 3);
+        for (let i = 0; i < pcm8k.length; i++) pcm24k.fill(pcm8k[i], i * 3, i * 3 + 3);
+        this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm8k.length / 8;
+        this.events.push({ type: "audio", pcm24k: new Uint8Array(pcm24k.buffer), notice: true });
         if (!signal.aborted) this.events.push({ type: "turn_complete" });
         return;
       }
