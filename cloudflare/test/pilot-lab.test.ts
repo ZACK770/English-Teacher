@@ -70,7 +70,9 @@ describe("pilot voice lab", () => {
       ...environment(),
       PBX_PILOT_ADMIN_TOKEN: "test-admin",
       PBX_PILOT_OPENROUTER_KEY: "test-provider",
-      DB: { prepare: () => ({ bind: () => ({ first: async () => null }) }) } as unknown as D1Database,
+      DB: { prepare: () => ({ bind: () => ({ first: async () => ({
+        settings_json: JSON.stringify({ vad_silence_ms: 950, custom_instructions: "teacher-only instructions" }),
+      }) }) }) } as unknown as D1Database,
     };
     const state = { storage: { get: async () => ({ active: { model: "qwen/test", voice: "Amos", speed: 1.2,
       temperature: 0, languages: ["he", "en"], base_prompt: "private instructions" } }) } } as unknown as DurableObjectState;
@@ -83,10 +85,12 @@ describe("pilot voice lab", () => {
       target: { extension: "1", status: "handoff_only" },
       pipeline: { model: { id: "qwen/test" }, speech: { voice: "Amos" } },
       voice_mix: { speed: 1.2, temperature: 0, languages: ["he", "en"] },
+      turn_handling: { endpoint_ms: 950 },
       lab_transcript_enabled: true,
     });
     expect(JSON.stringify(config)).not.toContain("test-provider");
     expect(JSON.stringify(config)).not.toContain("private instructions");
+    expect(JSON.stringify(config)).not.toContain("teacher-only instructions");
   });
 
   it("promotes a saved pilot snapshot and can return the production teacher to Gemini", async () => {

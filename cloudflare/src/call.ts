@@ -1,6 +1,8 @@
 import { TutorSession } from "./session";
 import { type Env, settings, randomHex, secureEqual } from "./env";
 import { pilotLog } from "./pbx-pilot-log";
+import { controlsFromSettings } from "./controls";
+import { ProgressStore } from "./progress";
 
 import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
 import { cascadeForMix, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix } from "./voice-mix";
@@ -35,6 +37,8 @@ export class CallSession {
       const active = { ...resolveVoiceMix(versions.active), capture: versions.active.capture !== false };
       const headers = settingsHeaders;
       if (new URL(request.url).searchParams.get("export") === "1") {
+        const endpointMs = active.endpointMs ?? (await new ProgressStore(this.env.DB)
+          .loadControls("isaac-basic", controlsFromSettings(settings(this.env).storeTranscripts))).vad_silence_ms;
         return Response.json({
           schema_version: 1,
           exported_at: new Date().toISOString(),
@@ -49,7 +53,7 @@ export class CallSession {
               : { provider: "Inworld", model: "inworld-tts-2-flash", voice: active.voice },
           },
           voice_mix: resolveVoiceMix(active),
-          turn_handling: { interruption: active.interruption, endpoint_ms: active.endpointMs ?? null, tuning: active.tuning },
+          turn_handling: { interruption: active.interruption, endpoint_ms: endpointMs, tuning: active.tuning },
           lab_transcript_enabled: active.capture,
           integration_notes: [
             "This is a snapshot of the saved pilot settings, not a production WebSocket or a deployment.",
