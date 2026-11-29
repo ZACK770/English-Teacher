@@ -74,10 +74,13 @@ export class CallSession {
     if (request.method !== "PUT") return new Response("Expected GET or PUT", { status: 405 });
     const body = await request.json<Record<string, unknown>>().catch(() => null);
     const mode = body?.production;
-    if (body && (mode === "cascade" || mode === "gemini" || mode === "rollback")) {
+    if (mode !== undefined && mode !== "cascade" && mode !== "rollback") {
+      return Response.json({ error: "שלוחה 1 תומכת רק בתמהילי Cascade." }, { status: 400, headers: settingsHeaders });
+    }
+    if (body && (mode === "cascade" || mode === "rollback")) {
       return this.ctx.storage.transaction(async transaction => {
         const current = await transaction.get<VoiceMix>(SCHOOL_SETTINGS);
-        let target: VoiceMix | null = null;
+        let target: VoiceMix;
         if (mode === "cascade") {
           const saved = await transaction.get<PilotVersions>(PILOT_SETTINGS_KEY);
           target = resolveVoiceMix(saved?.active ?? defaults);
@@ -85,22 +88,21 @@ export class CallSession {
           if (!expected.success || JSON.stringify(resolveVoiceMix(expected.data)) !== JSON.stringify(target)) {
             return Response.json({ error: "טענו את התמהיל השמור ובדקו אותו לפני החלה." }, { status: 409, headers: settingsHeaders });
           }
-        } else if (mode === "rollback") {
+        } else {
           const previous = await transaction.get<{ mix: VoiceMix | null }>(SCHOOL_PREVIOUS);
-          if (!previous) return Response.json({ error: "אין תמהיל קודם לשחזור." }, { status: 409, headers: settingsHeaders });
+          if (!previous?.mix) return Response.json({ error: "אין תמהיל קודם לשחזור." }, { status: 409, headers: settingsHeaders });
           target = previous.mix;
         }
         const status = await this.productionStatus(transaction, target);
-        if (target && !status.productionEffective) {
+        if (!status.productionEffective) {
           return Response.json({ error: "חסר חיבור לספק בתמהיל המבוקש." }, { status: 409, headers: settingsHeaders });
         }
         const changed = JSON.stringify(status.production) !== JSON.stringify(current ? resolveVoiceMix(current) : null);
         if (changed) {
           await transaction.put(SCHOOL_PREVIOUS, { mix: current ? resolveVoiceMix(current) : null });
-          if (status.production) await transaction.put(SCHOOL_SETTINGS, status.production);
-          else await transaction.delete(SCHOOL_SETTINGS);
+          await transaction.put(SCHOOL_SETTINGS, resolveVoiceMix(target));
         }
-        return Response.json(mode === "gemini" ? { production: null } : { ...status, productionCanRollback: changed || status.productionCanRollback }, { headers: settingsHeaders });
+        return Response.json({ ...status, productionCanRollback: changed ? !!current : status.productionCanRollback }, { headers: settingsHeaders });
       });
     }
     if (!body) return Response.json({ error: "נתונים לא תקינים." }, { status: 400, headers: settingsHeaders });
@@ -152,13 +154,13 @@ export class CallSession {
   }
 
   private async productionStatus(storage: Pick<DurableObjectStorage, "get">, mix?: VoiceMix | null) {
-    const previous = await storage.get(SCHOOL_PREVIOUS);
+    const previous = await storage.get<{ mix: VoiceMix | null }>(SCHOOL_PREVIOUS);
     const googleKey = mix?.speech === "google" ? await storage.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY : undefined;
     const production = mix ? resolveVoiceMix(mix) : null;
     return {
       production,
       productionEffective: production && this.effectiveMix(production, googleKey),
-      productionCanRollback: previous !== undefined,
+      productionCanRollback: !!previous?.mix,
     };
   }
 

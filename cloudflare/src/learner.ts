@@ -424,17 +424,19 @@ export async function phoneTeacherFor(progress: ProgressStore, botId: string) {
 /** Store a caller-provided first name independently of goal/level onboarding.
  * A model-proposed name is not sufficient; require a real recent self-identification
  * or an answer to a direct identity question (not a translation/roleplay drill). */
-export async function saveLearnerName(b: BusinessStore, customerId: string, proposed: unknown, turns: {role:string; text:string}[]) {
+export async function saveLearnerName(b: BusinessStore, customerId: string, proposed: unknown, turns: {role:string; text:string; rawText?: string; finished?: boolean}[]) {
   if (!customerId || customerId.startsWith("anonymous-") || typeof proposed !== "string") return false;
   const name = proposed.trim().replace(/\s+/g," ");
   if (name.length > 40 || !/^[\p{L}][\p{L}\p{M}'’׳-]*(?: [\p{L}][\p{L}\p{M}'’׳-]*){0,2}$/u.test(name)) return false;
   const normalized = (value: string) => value.normalize("NFKC").replace(/[\u0591-\u05c7]/g, "").replace(/[׳’]/g,"'").replace(/[^\p{L}\p{N}'-]+/gu," ").trim().toLowerCase();
   // Transcript events may split one utterance into several chunks.
-  const compact: {role:string; text:string}[] = [];
+  const compact: {role:string; text:string; finished?: boolean}[] = [];
   for (const turn of turns.slice(-30)) {
     const last = compact.at(-1);
-    if (last?.role === turn.role) last.text += " " + turn.text;
-    else compact.push({...turn});
+    if (last?.role === turn.role && !last.finished) {
+      last.text += turn.rawText ?? (turn.text ? " " + turn.text : "");
+      last.finished = turn.finished;
+    } else if (turn.rawText || turn.text) compact.push({ ...turn, text: turn.rawText ?? turn.text });
   }
   const requested = normalized(name);
   const latestLearner = compact.map(t => t.role).lastIndexOf("learner");
