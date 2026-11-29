@@ -341,7 +341,8 @@ export class CascadeLive {
     this.history.push(utterance);
     let spokenText = "";
     let model = this.config.model;
-    for (let step = 0; step < 5; step++) {
+    let limitedSince: number | null = null;
+    for (let step = 0; step < 5;) {
       const reply = (model: string) => this.request(LLM_URL, {
         method: "POST", signal, headers: {
           Authorization: "Bearer " + this.config.openrouterKey, "Content-Type": "application/json",
@@ -352,7 +353,7 @@ export class CascadeLive {
           ],
           ...(tools.length ? { tools } : {}),
           temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
-          max_tokens: 300, stream: true, stream_options: { include_usage: true }, provider: { sort: "latency" },
+          max_tokens: 300, stream: true, stream_options: { include_usage: true }, provider: { sort: "latency", allow_fallbacks: true },
         }),
       });
       const calls = new Map<number, GeneratedTool>();
@@ -365,25 +366,25 @@ export class CascadeLive {
         speech = speech.then(() => this.speak(speak, signal));
         void speech.catch(() => {});
       };
-      let limitedSince: number | null = null;
+      const attempt = model === this.config.model ? "primary" : "fallback";
+      let rateLimited = false;
       try {
-        let response = await reply(model);
-        if (response.status === 429 && model === this.config.model) {
-          limitedSince = Date.now();
-          void this.reportRateLimit(response, "primary");
-          if (signal.aborted) return;
-          model = model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini";
-          response = await reply(model);
-        }
+        const response = await reply(model);
         if (!response.ok) {
-          if (response.status === 429) void this.reportRateLimit(response, "fallback");
-          else void response.body?.cancel().catch(() => {});
+          if (response.status === 429) {
+            rateLimited = true;
+            void this.reportRateLimit(response, attempt);
+          } else void response.body?.cancel().catch(() => {});
           throw new Error("openrouter_" + response.status);
         }
         for await (const line of lines(response)) {
           if (!line.startsWith("data:") || line === "data: [DONE]") continue;
           const event = JSON.parse(line.slice(5).trim());
-          if (event.error) throw new Error("openrouter_stream");
+          if (event.error) {
+            rateLimited = event.error.code === 429 || event.error.metadata?.error_type === "rate_limit_exceeded";
+            if (rateLimited) this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported: !!(event.provider || event.error.metadata?.provider_name) });
+            throw new Error("openrouter_stream");
+          }
           if (event.usage) this.events.push({ type: "usage", usage: {
             cascade_llm_usd: event.usage.cost ?? 0, cascade_input_tokens: event.usage.prompt_tokens,
             cascade_output_tokens: event.usage.completion_tokens,
@@ -410,11 +411,19 @@ export class CascadeLive {
         }
       } catch (error) {
         if (signal.aborted) return;
-        if (model === this.config.model) throw error;
+        const failedAt = Date.now();
+        if (attempt === "primary") {
+          if (!rateLimited) throw error;
+          if (!fullText && !calls.size) {
+            limitedSince = failedAt;
+            model = model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini";
+            continue;
+          }
+        }
         if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
         await speech;
         if (signal.aborted) return;
-        this.events.push({ type: "cascade_unavailable", since: limitedSince ?? Date.now() });
+        this.events.push({ type: "cascade_unavailable", since: fullText ? failedAt : limitedSince ?? failedAt });
         await this.speak(RATE_LIMIT_NOTICE, signal, true);
         if (!signal.aborted) this.events.push({ type: "turn_complete" });
         return;
@@ -440,6 +449,8 @@ export class CascadeLive {
         toolExchange.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
       }
       this.history.push(...toolExchange);
+      limitedSince = null;
+      step++;
     }
     this.events.push({ type: "turn_complete" });
   }

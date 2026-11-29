@@ -100,8 +100,9 @@ describe("isolated Technoline cascade", () => {
     result({ error_type: "rate_limit", error_code: 429 });
     expect(await engine.next()).toEqual({ type:"closed", reason:"soniox_provider_error" });
   });
-  it("tries a different model on HTTP 429 without restarting speech or losing tool calls", async () => {
-    const { engine, requests, socket } = fixture(false, false, undefined, 1);
+  it.each(["HTTP", "SSE"])("tries a different model on %s 429 without restarting speech or losing tool calls", async format => {
+    const primary = format === "SSE" ? sse({ provider: "Google AI Studio", error: { code: 429 } }) : undefined;
+    const { engine, requests, socket } = fixture(false, false, undefined, primary ? 0 : 1, undefined, primary);
     await engine.connect();
     try {
       engine.startGreeting("Hello");
@@ -120,6 +121,7 @@ describe("isolated Technoline cascade", () => {
       expect(socket.close).not.toHaveBeenCalled();
       const replies = requests.filter(({ url }) => url.startsWith("https://openrouter"));
       expect(replies.map(({ body }) => body.model)).toEqual(["mock", "openai/gpt-4.1-mini", "openai/gpt-4.1-mini"]);
+      expect(replies.map(({ body }) => body.provider)).toEqual(Array(3).fill({ sort: "latency", allow_fallbacks: true }));
       expect(replies[1].body.messages).toEqual(replies[0].body.messages);
       expect(replies[1].body.tools).toEqual(replies[0].body.tools);
     } finally {
