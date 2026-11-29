@@ -71,7 +71,7 @@ function Trend({ rows }: { rows: Report['days'] }) {
 
 function Bars({ rows }: { rows: [string, number][] }) {
   const max = Math.max(1, ...rows.map(([,v]) => v));
-  return rows.length ? <ul className="crm-behavior-bars">{rows.map(([label, value], i) => <li key={i}><div><span>{label}</span><strong>{num.format(value)}</strong></div>
+  return rows.length ? <ul className="crm-behavior-bars">{rows.map(([label, value], i) => <li key={i}><div><bdi dir={label.startsWith('/') ? 'ltr' : 'auto'}>{label}</bdi><strong>{num.format(value)}</strong></div>
     <svg viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="8" fill="#e7eeee" />
       <rect x={100 - 100 * value / max} width={100 * value / max} height="8" fill="#147c6d" /></svg></li>)}</ul> : <p className="crm-muted">לא נמצאו נתונים בטווח ובמסננים שנבחרו.</p>;
 }
