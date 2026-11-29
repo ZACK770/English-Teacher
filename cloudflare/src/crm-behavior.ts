@@ -33,7 +33,9 @@ const behaviorEvents = `WITH
     FROM customers c, bounds WHERE c.created_at>=start AND c.created_at<end
     UNION ALL SELECT s.student_id,s.started_at,'lesson',COALESCE(c.channel,'unknown'),a.campaign,NULL,s.duration_seconds,0
     FROM sessions s LEFT JOIN call_customers c ON c.call_id=s.call_id
-    LEFT JOIN bots b ON b.id=c.bot_id LEFT JOIN ad_entries a ON a.call_id=s.call_id AND a.customer_id=s.student_id, bounds
+    LEFT JOIN bots b ON b.id=c.bot_id LEFT JOIN ad_entries a
+      ON a.call_id=CASE WHEN instr(s.call_id,'~')>0 THEN substr(s.call_id,1,instr(s.call_id,'~')-1) ELSE s.call_id END
+      AND a.customer_id=s.student_id AND c.channel='phone', bounds
     WHERE s.started_at>=start AND s.started_at<end AND ${schoolSessionSql}
     UNION ALL SELECT o.customer_id,o.created_at,'checkout',o.channel,
       COALESCE(a.campaign,json_extract(o.touch,'$.utm_campaign'),json_extract(o.touch,'$.campaign')),
