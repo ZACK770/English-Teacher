@@ -121,9 +121,8 @@ const phoneActivity = `, entries AS (
   SELECT extension,COUNT(DISTINCT call_id) AS count FROM scoped GROUP BY extension ORDER BY count DESC,extension LIMIT 20
 ), choices AS (
   SELECT s.route||':'||j.key||':'||j.value AS choice,COUNT(DISTINCT s.call_id) AS count
-  FROM scoped s,json_each(s.input) j WHERE j.key IN ('isaacMain','isaacOptions','isaacTeacher','isaacMode',
-    'isaacSales','isaacPackage','isaacBasicMode','isaacAdvancedMode','isaacLanguage')
-    AND CAST(j.value AS TEXT) GLOB '[0-9]' GROUP BY 1 ORDER BY count DESC,choice LIMIT 20
+  FROM scoped s,json_each(s.input) j WHERE j.key GLOB 'isaac*'
+    AND CAST(j.value AS TEXT) GLOB '[0-9*#]' GROUP BY 1 ORDER BY count DESC,choice LIMIT 20
 ), top_paths AS (
   SELECT path,COUNT(*) AS count FROM paths GROUP BY path ORDER BY count DESC,path LIMIT 8
 )

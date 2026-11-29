@@ -122,7 +122,8 @@ function PhoneActivity({ ivr }: { ivr: Report['ivr'] }) {
     </div>
     <Panel title="מקשים שנבחרו בתפריט"><Bars rows={ivr.choices.map(({label,count}) => {
       const [route, key, digit] = label.split(':');
-      return [routeLabel(route) + ' · מקש ' + digit + (key === 'isaacPackage' ? ' בבחירת חבילה' : ''), count];
+      const context = ({ isaacPackage: ' בבחירת חבילה', isaacPayConfirm: ' באישור תשלום', isaacBotChoice: ' בבחירת בוט' } as Record<string,string>)[key] ?? '';
+      return [routeLabel(route) + ' · מקש ' + digit + context, count];
     })} /></Panel>
   </>;
 }

@@ -86,16 +86,19 @@ it("compares equal periods and summarizes measured phone activity without counti
   const ivr = (id: string, call: string, route: string, time: string, extra = {}) =>
     event.run("ivr-events", id, JSON.stringify({ call_id: call, customer_id: "learner", route, ...extra }), time, time);
   ivr("a-main", "a", "main", at, { input: { isaacMain: "3" }, extension: "/" });
-  ivr("a-sales", "a", "sales", later, { extension: "/3" });
+  ivr("a-sales", "a", "sales", later, { extension: "/3", input: { isaacPayConfirm: "1", isaacPayStatus: "OK" } });
   ivr("a-end", "a", "sales", later, { finished: true });
-  ivr("b-main", "b", "main", later);
+  ivr("b-main", "b", "main", later, { input: { isaacBotChoice: "2", isaacOtherMenu: "#", FILEID_isaacMessage: "1" } });
   ivr("qa", "q", "sales", later, { customer_id: "qa" });
   event.run("ad-entries", "ad", JSON.stringify({ call_id: "a", customer_id: "learner", campaign: "radio", new_caller: false }), at, at);
   const report = await (await get("&detail=unified")).json() as UnifiedReport;
   expect(report.previous).toMatchObject({ start: "2026-06-12", end: "2026-06-13", totals: { calls: 1 }, phone: { calls: 1 } });
   expect(report.heatmap[1][13]).toBe(1);
   expect(report.ivr).toMatchObject({ calls: 2, packages: 1, repeatCallers: 1, repeatAdCallers: 1,
-    choices: [{ label: "main:isaacMain:3", count: 1 }] });
+    choices: [
+      { label: "main:isaacBotChoice:2", count: 1 }, { label: "main:isaacMain:3", count: 1 },
+      { label: "main:isaacOtherMenu:#", count: 1 }, { label: "sales:isaacPayConfirm:1", count: 1 },
+    ] });
   expect(report.ivr.paths).toContainEqual({ label: "main → sales", count: 1 });
   expect(report.ivr.extensions).toContainEqual({ label: "", count: 1 });
   const web = await (await get("&detail=unified&channel=web")).json() as UnifiedReport;
