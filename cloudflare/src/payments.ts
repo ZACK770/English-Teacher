@@ -306,7 +306,7 @@ export class PaymentStore {
       UNION ALL SELECT 1 FROM payment_orders WHERE customer_id=? AND channel='phone' AND json_extract(snapshot,'$.billing')='monthly'
       AND (state IN ('selected','issued','awaiting_settlement') OR (state='failed' AND (
         EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')
-        OR EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=payment_orders.id AND i.kind='phone_keva_delete_failed'))))`)
+        OR EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=payment_orders.id AND i.kind='phone_keva_delete_failed' AND i.status='open'))))`)
       .bind(customerId, customerId, customerId).first();
   }
 

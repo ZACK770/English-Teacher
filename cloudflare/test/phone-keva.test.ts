@@ -507,9 +507,12 @@ describe("in-call first monthly charge", () => {
     immediateProvider(String(module.category), "59", { charge: { Status: "Error" }, deletion: "Unable to delete" });
     expect(JSON.stringify(await respond(result))).toContain("הכרטיס לא אושר");
     expect((await store.orderForCall("phone-hk"))!.state).toBe("failed");
-    expect(db.sql.prepare("SELECT kind FROM payment_issues WHERE kind='phone_keva_delete_failed' AND status='open'").get()).toBeTruthy();
+    const cleanup = db.sql.prepare("SELECT id FROM payment_issues WHERE kind='phone_keva_delete_failed' AND status='open'").get()!;
+    await expect(store.create("after-decline", "c1", "school-step")).rejects.toThrow();
     await syncKevas(env, true);
     expect(counts()).toEqual([0, 0, 0]);
+    await store.resolveIssue(String(cleanup.id), "מחיקת הוראת הקבע אומתה בנדרים פלוס.");
+    await expect(store.create("after-cleanup", "c1", "school-step")).resolves.toMatchObject({ state: "selected" });
   });
 
   it("charges exactly once across concurrent and repeated PBX callbacks", async () => {
