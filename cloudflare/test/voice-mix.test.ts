@@ -22,4 +22,10 @@ describe("voice mix", () => {
     expect(cascadeForMix(keys, google, "tts")).toMatchObject({ speech: "google", googleKey: "tts", speed: 1 });
     expect(cascadeForMix(keys, { ...google, voice: "Amos" }, "tts")).toBeNull();
   });
+
+  it("accepts legacy numeric-string endpoints while rejecting unsupported timings", () => {
+    expect(voiceMixInput.parse({ ...base, endpointMs: "700" }).endpointMs).toBe(700);
+    expect(voiceMixInput.parse({ ...base, endpointMs: null }).endpointMs).toBeNull();
+    expect(voiceMixInput.safeParse({ ...base, endpointMs: "750" }).success).toBe(false);
+  });
 });
