@@ -1,11 +1,12 @@
 import { CarePanel } from './CarePanel';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAdminIdentity } from './AdminAuthGate';
 import { CallReviewsPanel } from './CallReviewsPanel';
 import { mergeTranscriptSegments } from './transcript';
 import { VoicemailInbox } from './VoicemailInbox';
 import { SubscriptionPanel } from '../portal/SubscriptionPanel';
 import { AnalyticsView } from './AnalyticsView';
+import { CrmBehaviorPanel } from './CrmBehaviorPanel';
 import { AdCampaignsPanel } from './AdCampaignsPanel';
 import { CrmCostsPanel } from './CrmCostsPanel';
 import { PracticeCard, ReturningPractice, type Practice } from './CrmPractice';
@@ -26,13 +27,11 @@ type Person = Subscription & { verified_revenue_ils: number; latest_payment?: { 
 type Call = { bot_id?: string; recording?: boolean; call_id: string; started_at: string; duration_seconds: number; teacher: string; summary_he: string; success_he: string; next_step_he: string; has_transcript: boolean; ai_cost_usd: number; ai_cost_ils: number; telephony_cost_ils: number; total_cost_ils: number; cost_basis: string; input_text_tokens: number; input_audio_tokens: number; output_text_tokens: number; output_audio_tokens: number; thoughts_tokens: number };
 type Step = { id: string; kind: string; call_id: string | null; at: string; label: string; input?: Record<string, unknown>; destination?: string; campaign?: string; status?: string; amount_ils?: number; plan?: string; summary?: string; transcript?: string; scheduled_at?: string };
 type Card = Person & { practice: Practice; calls: Call[]; journey: Step[]; assumptions: { telephony_note: string; usd_ils: number; telephony_rate_ils: number } };
-type Analytics = { generated_at: string; totals: { leads: number; customers_with_calls: number; calls: number; minutes: number; revenue_ils: number; estimated_cost_ils: number; callbacks_waiting: number; card_orders: number; card_paid: number }; statuses: Record<string, number>; sources: { source: string; leads: number; trials: number; paying: number; revenue_ils: number; minutes: number; conversion_pct: number }[]; days: { date: string; leads: number; active: number; calls: number }[] };
 type SortDirection = 'asc' | 'desc';
 
 const labels: Record<Status, string> = { new: 'חדשים', trial: 'בניסיון', callback_pending: 'מחכים לשיחה חוזרת', offer_no_buy: 'הגיעו להצעה ולא קנו', dropped: 'נפלו בדרך', paying: 'משלמים' };
 const states: Record<string, string> = { none: 'טרם נפתח תשלום', issued: 'טופס אשראי נפתח', awaiting_settlement: 'ממתין לאישור סליקה', paid: 'שולם בכרטיס', failed: 'תשלום נכשל', cancelled: 'בוטל', pending: 'ממתין', queued: 'בתור', scheduled: 'מתוזמן', sent: 'נשלח', active: 'פעיל', completed: 'הושלם', expired: 'פג תוקף', dispatching: 'בביצוע', past_due: 'ממתין לתשלום', trial: 'ניסיון', paused: 'מוקפא' };
 const date = (v: string) => v ? new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(v)) : 'אין מידע';
-const day = (v: string) => v ? new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(v + 'T12:00:00Z')) : '—';
 const money = (v: number) => new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS', maximumFractionDigits: 2 }).format(v || 0);
 const num = (v: number) => new Intl.NumberFormat('he-IL', { maximumFractionDigits: 1 }).format(v || 0);
 const prefix = location.pathname.startsWith('/english/') ? '/english' : '';
@@ -188,14 +187,6 @@ export function Journey({ steps, customer, calls = [] }: { steps: Step[]; custom
 
 export function CustomerCount({ list, status }: { list: { total: number; counts: Record<string, number> } | null; status: string }) { return <div className="crm-total"><strong>{list ? status ? list.counts[status] ?? 0 : list.total : '—'}</strong><span>לקוחות בתצוגה</span></div>; }
 
-function AnalyticsPanel({ data }: { data: Analytics }) {
-  const [sourceSort, setSourceSort] = useState('leads'), [sourceDirection, setSourceDirection] = useState<SortDirection>('desc');
-  const [daySort, setDaySort] = useState('date'), [dayDirection, setDayDirection] = useState<SortDirection>('desc');
-  const sortRows = (field: string, current: string, direction: SortDirection, setField: (v: string) => void, setDirection: (v: SortDirection) => void) => { if (field === current) setDirection(direction === 'asc' ? 'desc' : 'asc'); else { setField(field); setDirection('desc'); } };
-  const sourceRows = useMemo(() => [...data.sources].sort((a, b) => { const av = a[sourceSort as keyof typeof a], bv = b[sourceSort as keyof typeof b]; const c = typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv), 'he'); return sourceDirection === 'asc' ? c : -c; }), [data.sources, sourceSort, sourceDirection]);
-  const dayRows = useMemo(() => [...data.days].sort((a, b) => { const av = a[daySort as keyof typeof a], bv = b[daySort as keyof typeof b]; const c = typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av).localeCompare(String(bv)); return dayDirection === 'asc' ? c : -c; }), [data.days, daySort, dayDirection]);
-  return <section className="crm-analytics" aria-label="אנליטיקה"><Kpis items={[["לידים", num(data.totals.leads)], ["התחילו לדבר", num(data.totals.customers_with_calls)], ["שיחות אנגלית", num(data.totals.calls)], ["דקות תרגול", num(data.totals.minutes)], ["ממתינים לחזרה", num(data.totals.callbacks_waiting)]]} /><Kpis items={[["תקבולים רשומים", money(data.totals.revenue_ils)], ["עלות משוערת", money(data.totals.estimated_cost_ils)], ["טפסי אשראי", num(data.totals.card_orders)], ["תשלומי אשראי", num(data.totals.card_paid)], ["המרה לשיחה", data.totals.leads ? num(data.totals.customers_with_calls / data.totals.leads * 100) + '%' : '0%']]} /><div className="crm-analytics-grid"><section className="crm-table-panel"><h2 className="crm-panel-title">ביצועים לפי מקור</h2><div className="crm-table-scroll"><table><thead><tr>{[['source','מקור'],['leads','לידים'],['trials','התחילו שיחה'],['paying','משלמים'],['conversion_pct','המרה'],['minutes','דקות'],['revenue_ils','תקבולים רשומים']].map(([f,l]) => <th key={f}><SortButton field={f} active={sourceSort} direction={sourceDirection} onSort={field => sortRows(field, sourceSort, sourceDirection, setSourceSort, setSourceDirection)}>{l}</SortButton></th>)}</tr></thead><tbody>{sourceRows.map(row => <tr key={row.source}><td>{row.source}</td><td>{row.leads}</td><td>{row.trials}</td><td>{row.paying}</td><td>{num(row.conversion_pct)}%</td><td>{num(row.minutes)}</td><td>{money(row.revenue_ils)}</td></tr>)}</tbody></table></div></section><section className="crm-table-panel"><h2 className="crm-panel-title">פעילות ב־30 הימים האחרונים</h2><div className="crm-table-scroll crm-days"><table><thead><tr>{[['date','תאריך'],['leads','לידים חדשים'],['active','פעילים'],['calls','שיחות']].map(([f,l]) => <th key={f}><SortButton field={f} active={daySort} direction={dayDirection} onSort={field => sortRows(field, daySort, dayDirection, setDaySort, setDayDirection)}>{l}</SortButton></th>)}</tr></thead><tbody>{dayRows.map(row => <tr key={row.date}><td>{day(row.date)}</td><td>{row.leads}</td><td>{row.active}</td><td>{row.calls}</td></tr>)}</tbody></table></div></section></div><p className="crm-muted">עודכן: {date(data.generated_at)} · פעילות תרגומון וניווט אינה נכללת במדדי השיחות.</p></section>;
-}
 
 function CustomerForm({ card, onSaved, onClose }: { card?: Card; onSaved: (id: string) => void; onClose: () => void }) {
   const [form, setForm] = useState({ name: card?.name || '', phone: card?.phone || '', email: card?.email || '', source: card?.ad_source === 'לא ידוע' ? 'crm' : card?.ad_source || 'crm', notes: card?.notes || '' });
@@ -224,7 +215,7 @@ export function CrmPage() {
   const id = location.pathname.startsWith(base + '/') ? location.pathname.slice(base.length + 1).replace(/\/$/, '') : '';
   const requested = new URLSearchParams(location.search).get('view');
   const view = id ? 'people' : requested && workspaceTitles[requested] ? requested : !requested && !location.search ? 'today' : 'people';
-  const loadsCustomers = view === 'people' || view === 'analytics';
+  const loadsCustomers = view === 'people';
   const params = new URLSearchParams(location.search);
   const [access, setAccess] = useState(params.get('access') || '');
   const [timeline, setTimeline] = useState('all');
@@ -233,7 +224,7 @@ export function CrmPage() {
   const tabLink = (key: string) => base + '/' + encodeURIComponent(id) + '?' + new URLSearchParams({tab:key, ...(params.get('return') ? {return:params.get('return')!} : {})});
   const [q, setQ] = useState(params.get('q') || ''), [status, setStatus] = useState(params.get('status') || ''), [source, setSource] = useState(params.get('source') || '');
   const [sort, setSort] = useState(params.get('sort') || 'last_activity'), [direction, setDirection] = useState<SortDirection>(params.get('direction') === 'asc' ? 'asc' : 'desc');
-  const [list, setList] = useState<{ items: Person[]; counts: Record<string, number>; total: number; cursor: string | null } | null>(null), [card, setCard] = useState<Card | null>(null), [analytics, setAnalytics] = useState<Analytics | null>(null);
+  const [list, setList] = useState<{ items: Person[]; counts: Record<string, number>; total: number; cursor: string | null } | null>(null), [card, setCard] = useState<Card | null>(null);
   const [cursor, setCursor] = useState(params.get('cursor') || ''), [error, setError] = useState(''), [loading, setLoading] = useState(true), [retry, setRetry] = useState(0), [editing, setEditing] = useState(false), [creating, setCreating] = useState(false), [notice, setNotice] = useState('');
   const listQuery = new URLSearchParams({view:"people", q, status, source, access, cursor, sort, direction});
   const customerLink = (key:string) => base + "/" + encodeURIComponent(key) + "?return=" + encodeURIComponent(listQuery.toString() + "&y=" + Math.round(window.scrollY));
@@ -260,7 +251,6 @@ export function CrmPage() {
     const timer = setTimeout(() => {
       const signal = controller.signal;
       const promise = id ? read<Card>('people/' + id, signal).then(setCard)
-        : view === 'analytics' ? read<Analytics>('analytics', signal).then(setAnalytics)
           : read<NonNullable<typeof list>>('people?' + new URLSearchParams({ q, status, source, access, cursor, limit: '50', sort, direction }), signal).then(setList);
       void promise.catch(e => { if (!signal.aborted) setError(e.message); }).finally(() => { if (!signal.aborted) setLoading(false); });
     }, view === 'people' && !id ? 180 : 0);
@@ -282,7 +272,7 @@ export function CrmPage() {
     {view === 'voice-lab' && (identity?.role === 'owner' ? <><div className="crm-title-row"><div><div className="crm-eyebrow">ניסוי · מדידה · פרסום</div><h1>מעבדת הקול</h1><p className="crm-muted">כוונון שלוחה 888, מעקב שיחות ובחירת הגרסה לשלוחה 1.</p></div><a className="crm-button" href={base+'?view=teachers'}>הנחיות המורים ←</a></div><iframe className="sc-voice-lab" title="מעבדת הקול — הגדרות ושיחות אמת" src={prefix+'/dashboard/pilot-888?embedded=1'} /></> : <p className="crm-empty">מעבדת הקול זמינה לבעלי החשבון.</p>)}
     {view === 'site' && <AnalyticsView />}{view === 'ads' && <AdCampaignsPanel />}{view === 'messages' && <VoicemailInbox />}
     {view === 'call-reviews' && (identity?.role === 'owner' ? <CallReviewsPanel request={api} /> : <p className="crm-empty">סקירת השיחות זמינה לבעלי החשבון בלבד.</p>)}
-    {view === 'analytics' && analytics && <><h1>פעילות בית הספר</h1><AnalyticsPanel data={analytics} /></>}
+    {view === 'analytics' && <CrmBehaviorPanel request={api} base={base} />}
     {notice && <div className="crm-notice" role="status">{notice}</div>}
     {loadsCustomers && error && <div role="alert" className="crm-error">{error} <button className="crm-button" onClick={() => setRetry(retry + 1)}>ניסיון חוזר</button></div>}
     {view === 'people' && (id ? <>
