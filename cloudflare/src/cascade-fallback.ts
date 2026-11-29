@@ -25,6 +25,19 @@ export async function whisperTurn(ai: NonNullable<Env["AI"]>, pcm: Uint8Array, s
   return result.text?.trim() ?? "";
 }
 
+export async function workersAiReply(ai: NonNullable<Env["AI"]>, input: Record<string, unknown>, signal: AbortSignal) {
+  const result = await within(signal, () => ai.run("@cf/qwen/qwen3-30b-a3b-fp8", {
+    ...input, chat_template_kwargs: { enable_thinking: false },
+  } as ChatCompletionsInput));
+  const message = typeof result === "object" && "choices" in result ? result.choices?.[0]?.message : undefined;
+  if (!message?.content?.trim() && !message?.tool_calls?.length) throw new Error("workers_ai_empty");
+  const delta = {
+    content: message.content,
+    tool_calls: message.tool_calls?.map((call, index) => ({ ...call, index })),
+  };
+  return new Response("data: " + JSON.stringify({ choices: [{ delta }] }) + "\n");
+}
+
 export async function googleFallbackSpeech(env: Env, text: string, signal: AbortSignal, speed?: number) {
   const { token, project } = await within(signal, () => googleToken(env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON, env.GOOGLE_TTS_PROJECT));
   const languageCode = /\p{Script=Hebrew}/u.test(text) ? "he-IL" : "en-US";

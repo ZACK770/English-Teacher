@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { b64encode, wav } from "../src/audio";
 import { CascadeLive } from "../src/cascade";
+import { workersAiReply } from "../src/cascade-fallback";
 import { type Env, type Settings } from "../src/env";
 import { SessionMeter } from "../src/meter";
 import pilot from "../src/pbx-pilot-entry";
@@ -12,7 +13,7 @@ function sse(...chunks: object[]) {
   return new Response(chunks.map((chunk) => "data: " + JSON.stringify(chunk)).join("\n") + "\ndata: [DONE]\n");
 }
 
-function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response) {
+function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response, ai?: Ai) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = {
     accept: vi.fn(), send: vi.fn(), close: vi.fn(),
@@ -51,7 +52,9 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
   const engine = new CascadeLive({ ...config, ...(google ? { googleKey: "mock-google", voice: "he-IL-Standard-B" } : {}), interruption: adaptive ? "adaptive" : undefined, tuning }, { setup: {
     systemInstruction: { parts: [{ text: "Original teacher instructions" }] },
     tools: [{ functionDeclarations: [{ name: "record_lesson_summary", parameters: { type: "object" } }] }],
-  } }, request);
+  } }, request, undefined, undefined, undefined, ai && {
+    reply: (input, signal) => workersAiReply(ai, input, signal), report: vi.fn(),
+  });
   return { engine, socket, requests, result: (obj: object) => listeners.get("message")!({ data: JSON.stringify(obj) }) };
 }
 
@@ -310,6 +313,36 @@ describe("isolated Technoline cascade", () => {
       expect(replies.map(({ body }) => body.provider)).toEqual(Array(3).fill({ sort: "latency", allow_fallbacks: true }));
       expect(replies[1].body.messages).toEqual(replies[0].body.messages);
       expect(replies[1].body.tools).toEqual(replies[0].body.tools);
+    } finally {
+      engine.close();
+    }
+  });
+  it.each([true, false])("uses Workers AI when OpenRouter has no credit (available: %s)", async available => {
+    const run = vi.fn()
+      .mockResolvedValueOnce({ choices: [{ message: { tool_calls: [{ id: "t1", type: "function",
+        function: { name: "record_lesson_summary", arguments: '{"points":3}' } }] } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { content: "Nice work." } }] });
+    if (!available) run.mockReset().mockRejectedValue(new Error("unavailable"));
+    const { engine, requests, socket } = fixture(false, false, undefined, 0, undefined, new Response(null, { status: 402 }), { run } as unknown as Ai);
+    await engine.connect();
+    try {
+      engine.startGreeting("Hello");
+      if (available) {
+        const call = await engine.next();
+        expect(call.type).toBe("tool_call");
+        if (call.type === "tool_call") engine.submitToolResult(call.calls[0], true);
+        expect(await engine.next()).toMatchObject({ type: "transcript", text: "Nice work." });
+        expect(await engine.next()).toMatchObject({ type: "audio" });
+        expect(run.mock.calls[1][1].messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "t1" });
+        expect(socket.close).not.toHaveBeenCalled();
+      } else {
+        expect(await engine.next()).toMatchObject({ type: "cascade_llm_unavailable", since: expect.any(Number) });
+        expect(requests.some(({ url }) => url.startsWith("https://api.inworld"))).toBe(false);
+      }
+      expect(run).toHaveBeenNthCalledWith(1, "@cf/qwen/qwen3-30b-a3b-fp8", expect.objectContaining({
+        messages: expect.any(Array), tools: expect.any(Array), max_tokens: 300,
+      }));
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter"))).toHaveLength(1);
     } finally {
       engine.close();
     }

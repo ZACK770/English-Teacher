@@ -11,7 +11,7 @@ import { adultControls, controlsFromSettings, type TutorControls } from "./contr
 import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
 import { GeminiLive, type ToolCall } from "./gemini";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "./cascade";
-import { googleFallbackSpeech, whisperTurn } from "./cascade-fallback";
+import { googleFallbackSpeech, whisperTurn, workersAiReply } from "./cascade-fallback";
 import { coachMode, TranscriptCoach } from "./lesson-coach";
 import { pilotLog } from "./pbx-pilot-log";
 import { geminiKeyForCall, hasPaidReceipt } from "./gemini-key";
@@ -683,6 +683,14 @@ export class TutorSession {
       }
       if (event.type === "cascade_rate_limited") {
         await this.latency("cascade_openrouter_429", { attempt: event.attempt, upstream_reported: event.upstreamReported }).catch(() => {});
+      } else if (event.type === "cascade_llm_unavailable") {
+        if (this.safetyMuted) { this.endForContent("content_blocked"); return; }
+        this.failureStarted ??= event.since;
+        this.output = [];
+        this.partial = new Uint8Array();
+        this.finalNotice = "fault";
+        this.stop("cascade_llm_unavailable");
+        return;
       } else if (event.type === "cascade_unavailable") {
         this.cascadeUnavailable = true;
         this.quickIntroUnavailable ||= !this.tutorAudioReceived;
@@ -860,6 +868,10 @@ export class TutorSession {
       ? { model, mode: mode === "active" ? semanticMode : "shadow" as const } : undefined;
     const ai = this.env.AI;
     const fallback = this.env.PBX_CASCADE_PILOT === "1" ? undefined : {
+      reply: !this.portal && !this.pilotBrowser ? (input: Record<string, unknown>, signal: AbortSignal) => {
+        if (!ai) throw new Error("workers_ai_unavailable");
+        return workersAiReply(ai, input, signal);
+      } : undefined,
       transcribe: ai ? (pcm: Uint8Array, signal: AbortSignal) => whisperTurn(ai, pcm, signal) : undefined,
       speak: this.env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON
         ? (text: string, signal: AbortSignal) => googleFallbackSpeech(this.env, text, signal, this.cascadeConfig?.speed) : undefined,
