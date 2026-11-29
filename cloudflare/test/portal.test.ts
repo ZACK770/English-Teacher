@@ -29,6 +29,7 @@ import { dispatchVoicemails, processVoicemail } from "../src/voicemails";
 import { syncCrm } from "../src/crm";
 import { FRAME_BYTES, FRAME_MS, wav, wavToPcm } from "../src/audio";
 import { callWithLessonSummary, cleanupCallbackQuota, dispatchCallbacks } from "../src/callbacks";
+import { CALL_FAILURE_MESSAGE } from "../src/phone";
 
 it("defaults new teachers to a male voice without overriding an explicit female choice", () => {
   const teacher = { name: "מורה", base_bot: "student" };
@@ -1860,33 +1861,50 @@ describe("real learner portal", () => {
   });
 
   it.each([
-    { lead: "campaign", context: { entry: "ad" }, primary: true, available: true },
-    { lead: "offer", context: { offer_call: "offer-id" }, primary: true, available: true },
-    { lead: "campaign", context: { entry: "ad" }, primary: false, available: true },
-    { lead: "offer", context: { offer_call: "offer-id" }, primary: false, available: true },
-    { lead: "campaign", context: { entry: "ad" }, primary: true, available: false },
-  ])("uses the school voice mix for a $lead lead when configured for the primary entry (primary=$primary, available=$available)", async ({ context, primary, available }) => {
-    vi.useFakeTimers();
+    { lead: "campaign", context: { entry: "ad" }, primary: true, config: "saved" },
+    { lead: "offer", context: { offer_call: "offer-id" }, primary: true, config: "saved" },
+    { lead: "campaign", context: { entry: "ad" }, primary: false, config: "saved" },
+    { lead: "offer", context: { offer_call: "offer-id" }, primary: false, config: "saved" },
+    { lead: "campaign", context: { entry: "ad" }, primary: true, config: "empty" },
+    { lead: "regular", context: {}, primary: true, config: "unavailable" },
+    { lead: "regular", context: {}, primary: true, config: "missing" },
+    { lead: "regular", context: {}, primary: true, config: "empty", basic: true },
+  ])("selects voice for a $lead call (primary=$primary, config=$config, basic=$basic)", async ({ context, primary, config, basic }) => {
+    const fault = primary && config !== "saved" && !basic;
+    if (!fault) vi.useFakeTimers();
     const callId = "school-voice";
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
-    const voiceSettings = vi.fn(async () => Response.json(available ? {
-      sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
-    } : null));
-    env.SCHOOL_VOICE_SETTINGS = { fetch: voiceSettings } as unknown as Fetcher;
+    const voiceSettings = vi.fn(async () => {
+      if (config === "unavailable") throw new Error("settings service unavailable");
+      return Response.json(config === "saved" ? {
+        sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
+      } : null);
+    });
+    if (config !== "missing") env.SCHOOL_VOICE_SETTINGS = { fetch: voiceSettings } as unknown as Fetcher;
     await b.identifyCall("0500000001", callId, "ivr");
     await b.saveContext(callId, { selected_bot: "student", quick_entry: "school", primary_teacher_entry: primary, ...context });
-    vi.spyOn(BusinessStore.prototype, "reserveCall").mockResolvedValue({ seconds: 240, mode: "free" });
+    vi.spyOn(BusinessStore.prototype, "reserveCall").mockResolvedValue({ seconds: 240, mode: basic ? "basic" : "free" });
     const cascade = vi.spyOn(CascadeLive.prototype, "connect").mockResolvedValue();
     const gemini = vi.spyOn(GeminiLive.prototype, "connect").mockResolvedValue();
     vi.spyOn(CascadeLive.prototype, "startGreeting").mockImplementation(() => {});
     vi.spyOn(GeminiLive.prototype, "startGreeting").mockImplementation(() => {});
     vi.spyOn(GeminiLive.prototype, "addContext").mockImplementation(() => {});
-    const tutor = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
+    const speak = vi.spyOn(BasicTranslator.prototype, "speak").mockResolvedValue(new Uint8Array(FRAME_BYTES));
+    const send = vi.fn();
+    const tutor = new TutorSession({ send, close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
+    const basicListen = vi.spyOn(tutor, "basicListen").mockResolvedValue(undefined);
     for (const task of ["pbxToAi", "aiToOutput", "pacedOutput", "watchdog"]) vi.spyOn(tutor, task).mockResolvedValue(undefined);
     await tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "router-channel", callId, caller: "0500000001" }), null, true);
-    expect(voiceSettings).toHaveBeenCalledTimes(primary ? 1 : 0);
-    expect(cascade).toHaveBeenCalledTimes(primary && available ? 1 : 0);
-    expect(gemini).toHaveBeenCalledTimes(primary && available ? 0 : 1);
+    expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
+    expect(cascade).toHaveBeenCalledTimes(primary && config === "saved" ? 1 : 0);
+    expect(gemini).toHaveBeenCalledTimes(primary ? 0 : 1);
+    expect(basicListen).toHaveBeenCalledTimes(basic ? 1 : 0);
+    expect(speak).toHaveBeenCalledTimes(fault ? 1 : 0);
+    if (fault) {
+      expect(speak).toHaveBeenCalledWith(CALL_FAILURE_MESSAGE, "he-IL");
+      expect(send).toHaveBeenCalledWith(expect.any(Uint8Array));
+      expect(send).toHaveBeenLastCalledWith(JSON.stringify({ type: "hangup" }));
+    }
   });
 
   it("opens the lesson and translator without dictating a menu phrase", async () => {
@@ -2004,12 +2022,15 @@ describe("real learner portal", () => {
     });
     const s = settings(env);
     expect((await handleCallback(new Request("https://x/v1/technoline/ivr/main?key=pbx-key&PBXcallId=qa-recap&PBXnum=0765673575&PBXextensionPath=%2F99&PBXphone=0500000001&isaacMain=1"), env, s, "main")).goTo).toBe("/99/7");
-    vi.spyOn(GeminiLive.prototype, "connect").mockResolvedValue(undefined);
-    vi.spyOn(GeminiLive.prototype, "startGreeting").mockImplementation(() => {});
-    vi.spyOn(GeminiLive.prototype, "addContext").mockImplementation(() => {});
-    vi.spyOn(GeminiLive.prototype, "close").mockImplementation(() => {});
-    vi.spyOn(GeminiLive.prototype, "submitToolResult").mockImplementation(() => {});
-    const next = vi.spyOn(GeminiLive.prototype, "next").mockResolvedValue({ type: "closed" })
+    env.SCHOOL_VOICE_SETTINGS = { fetch: async () => Response.json({
+      sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
+    }) } as unknown as Fetcher;
+    vi.spyOn(CascadeLive.prototype, "connect").mockResolvedValue(undefined);
+    vi.spyOn(CascadeLive.prototype, "startGreeting").mockImplementation(() => {});
+    vi.spyOn(CascadeLive.prototype, "addContext").mockImplementation(() => {});
+    vi.spyOn(CascadeLive.prototype, "close").mockImplementation(() => {});
+    vi.spyOn(CascadeLive.prototype, "submitToolResult").mockImplementation(() => {});
+    const next = vi.spyOn(CascadeLive.prototype, "next").mockResolvedValue({ type: "closed" })
       .mockResolvedValueOnce({ type: "transcript", role: "tutor", text: "שיחת סיכום תעזור? לשלוח?" })
       .mockResolvedValueOnce({ type: "turn_complete" })
       .mockResolvedValueOnce({ type: "transcript", role: "learner", text: speech })
