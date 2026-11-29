@@ -142,11 +142,11 @@ export async function applyLearnerControls(
   const rank = { beginner: 0, intermediate: 1, fluent: 2 };
   const recommended = !words.success && !vocabularyDomains.includes(chosenTopic);
   const store = new LearningStore(b.db);
-  const suggestion = recommended && p.track !== "grammar" ? await store.recommend(customerId, choices.level, plan.success ? plan.data.goal : undefined, limit, paid ? undefined : FREE_DOMAINS, paid ? undefined : "intermediate") : null;
+  const suggestion = recommended && p.track !== "grammar" ? await store.recommend(customerId, choices.level, plan.success ? plan.data.goal : undefined, limit, paid ? undefined : FREE_DOMAINS, paid ? undefined : "intermediate", channel === "phone") : null;
   const topic = resolveFreeSelection(suggestion?.topic || (recommended ? recommendedDomains(choices.level, plan.success ? plan.data.goal : undefined).primary[0] : chosenTopic), choices.level, paid).domain;
   const pool = words.success ? await materialTargets({ id: materialId, words: words.data.words }) : vocabularyCatalog.filter(t => t.domain === topic && rank[t.level as keyof typeof rank] <= rank[choices.level]);
   const grammar = p.track === "grammar" ? grammarCatalog.filter(t => (p.grammar_targets?.length ? p.grammar_targets : ["present"]).includes(t.id)).slice(0, 3) : [];
-  const baseVocabulary = p.track === "grammar" ? [] : suggestion ? suggestion.vocabulary : await store.select(customerId, pool, limit, choices.level);
+  const baseVocabulary = p.track === "grammar" ? [] : suggestion ? suggestion.vocabulary : await store.select(customerId, pool, limit, choices.level, channel === "phone");
   // Keep the review inside the same permitted topic/material and available level. For a
   // recommended mixed lesson, include its existing target domains only (including lawful goal picks).
   const reviewPool = suggestion ? vocabularyCatalog.filter(t => {
