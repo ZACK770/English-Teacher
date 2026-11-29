@@ -358,8 +358,33 @@ const eventLabels = {
   audio_queue_at_end:'מצב תור השמע בסיום', session_saved:'השיחה נשמרה',
   pilot_interruption_candidate:'חשד לקטיעה', pilot_interruption_resumed:'המשך אחרי חשד לקטיעה',
   pilot_turn_to_audio:'מסוף תור שזוהה עד שמע לקו',
-  cascade_usage:'נתוני עלות סופיים', pilot_usage:'שימוש במודל התקבל', pilot_tool:'כלי מורה'
+  cascade_usage:'נתוני עלות סופיים', pilot_usage:'שימוש במודל התקבל', pilot_tool:'כלי מורה',
+  lesson_coach_turn:'מאמן השיעור', lesson_coach_semantic:'המנהל הסמנטי', lesson_coach_score_check:'בדיקת ציון ע״י המאמן'
 };
+const coachOutcomes = {
+  unknown:'לא זוהה תרגיל ברור', service_request:'בקשת שירות', help:'ביקש הסבר', stuck:'התלונן על תקיעות', too_easy:'ביקש אתגר',
+  pace_request:'ביקש לשנות קצב', name_correction:'תיקן את שמו', feedback_request:'ביקש משוב', ack_only:'הסכים בלי לנסות',
+  partial_repeat:'חזר חלקית', mismatched_repeat:'חזר על מילה אחרת', unmatched_repeat:'לא חזר על המבוקש', repeated:'חזר נכון אחרי המורה',
+  assisted_word:'אמר את המילה בעזרת רמז', independent_word:'אמר את המילה לבד',
+  correct:'תשובה נכונה', partial:'תשובה חלקית', mismatch:'תשובה לא מתאימה', unclear:'לא ברור', not_exercise:'לא תשובה לתרגיל', unavailable:'לא ענה בזמן'
+};
+const coachActions = {
+  none:'לא התערב', explain:'הורה להסביר', change_exercise:'הורה להחליף תרגיל', raise_challenge:'הורה להעלות רמה', slow_down:'הורה להאט',
+  apologize:'הורה להתנצל על השם', give_feedback:'הורה לתת משוב', elicit_attempt:'הורה לעודד ניסיון', scaffold:'הורה לתת רמז',
+  independent_use:'הורה לבקש שימוש עצמאי', next_target:'הורה להתקדם למילה הבאה'
+};
+function coachText(name, d) {
+  if (name === 'lesson_coach_turn') return ' · תור ' + d.turn + ' · ' + (d.mode === 'shadow' ? 'צל' : 'פעיל') + ' · ' +
+    (coachOutcomes[d.outcome] || d.outcome) + ' · ' + (coachActions[d.action] || d.action) +
+    (d.target_id ? ' · מילה: ' + d.target_id.split('.').slice(1).join('.').replace(/-/g, ' ') : '') +
+    (d.unsuccessful_attempts ? ' · ניסיונות שלא הצליחו: ' + d.unsuccessful_attempts : '') +
+    (d.applied ? ' · ההנחיה נשלחה למורה' : d.action !== 'none' ? ' · לא נשלח (מצב צל)' : '') +
+    (d.directive ? ' · הנחיה שנשלחה: ' + d.directive : '');
+  if (name === 'lesson_coach_semantic') return ' · תור ' + d.turn + ' · ' + (coachOutcomes[d.outcome] || d.outcome) +
+    ' · ביטחון ' + (d.confidence === 'high' ? 'גבוה' : d.confidence === 'medium' ? 'בינוני' : 'נמוך') + (d.applied ? ' · ההנחיה נשלחה למורה' : ' · לא שינה את התשובה');
+  if (name === 'lesson_coach_score_check') return ' · ' + (d.repetition_only_100 ? d.repetition_only_100 + ' מילים שקיבלו 100 על חזרה בלבד ולכן לא נספרו' : 'הציון נבדק');
+  return '';
+}
 function showComparison() {
   const baseline = comparisonSummary;
   if (!baseline) { write('comparison', comparisonMeasurements ? measurementText(comparisonMeasurements, null) : ''); return; }
@@ -433,9 +458,9 @@ async function refresh() {
       append('events', Math.round(event.since_call_start_ms) + ' ms · ' +
         (eventLabels[event.event_name] || event.event_name) +
         (details.name ? ' · ' + details.name + (details.saved ? ' · נשמר' : ' · לא נשמר') : '') +
-        (typeof details.elapsed_ms === 'number' ? ' · ' + details.elapsed_ms + ' ms' : '') +
+        (typeof details.elapsed_ms === 'number' ? ' · ' + Math.round(details.elapsed_ms) + ' ms' : '') +
         (typeof details.candidate_ms === 'number' ? ' · אישור אחרי ' + details.candidate_ms + ' ms' : '') +
-        (details.clear_sent ? ' · נשלחה פקודת ניקוי לטכנוליין' : ''));
+        (details.clear_sent ? ' · נשלחה פקודת ניקוי לטכנוליין' : '') + coachText(event.event_name, details));
     }
     for (const turn of result.turns) {
       if (lastTurn === 0) write('transcript', '');

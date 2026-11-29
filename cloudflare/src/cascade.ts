@@ -285,7 +285,8 @@ export class CascadeLive {
         decision = this.coach.observeLearner(text);
         const { directive, ...details } = decision;
         this.events.push({ type: "lesson_coach", details: {
-          ...details, applied: decision.mode === "active" && !!directive, elapsed_ms: performance.now() - started
+          ...details, applied: decision.mode === "active" && !!directive, elapsed_ms: performance.now() - started,
+          ...(directive ? { directive: directive.slice(0, 900) } : {}),
         } });
       } catch {
         // Observation must not prevent a lesson from continuing.
