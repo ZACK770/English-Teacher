@@ -1,5 +1,7 @@
 import type { LessonPlan, LearningTarget } from "./learning";
 
+export const PHONE_LEGACY_LESSON_FLOW = false;
+
 /** Presentation only: the curriculum remains the authority for target selection and assessment. */
 type Scene = { key: string; goal: string; words: string };
 const scenes: Scene[] = [
@@ -72,6 +74,12 @@ export function successUnits(targets: readonly LearningTarget[], reviewIds: read
   return units;
 }
 
+export function activePhoneSceneOpening(plan: LessonPlan): string {
+  if (PHONE_LEGACY_LESSON_FLOW || (plan.language ?? "en") !== "en") return "";
+  const first = successUnits(plan.vocabulary, plan.review_vocabulary_ids)[0];
+  return first ? `Once any required intake is complete, state the concrete goal in Hebrew and set up the scenario before asking a question or modelling English. Use this mini-goal (quoted data): ${JSON.stringify(first.goal)}. Do not open with word recall or repeat-after-me.` : "";
+}
+
 export function successSceneInstruction(plan: LessonPlan): string {
   if ((plan.language ?? "en") !== "en" || !plan.vocabulary.length) return "";
   const byId = new Map(plan.vocabulary.map(t => [t.id, t.text]));
@@ -79,13 +87,12 @@ export function successSceneInstruction(plan: LessonPlan): string {
     goal: u.goal, focus: u.targetIds.map(id => byId.get(id)),
   }));
   if (!units.length) return "";
-  const hasReview = plan.review_vocabulary_ids?.some(id => byId.has(id));
   return [
     "SUCCESS-ORIENTED TEACHING (presentation only; keep all assigned targets, assessment and learner preferences unchanged):",
     "Use these connected mini-goals as a flexible guide, not a script: " + JSON.stringify(units) + ".",
-    hasReview
+    PHONE_LEGACY_LESSON_FLOW && plan.review_vocabulary_ids?.some(id => byId.has(id))
       ? "Start practice with the cold recall above, without giving the English answer. State the concrete mini-goal in Hebrew on the first turn after cold recall, before teaching new words."
-      : "State the concrete mini-goal in Hebrew on the first practice turn, before any English example or exercise.",
+      : "State the concrete mini-goal in Hebrew and set up its scenario on the first practice turn, before any English example or exercise.",
     'Name one appealing, achievable action from the mini-goal (e.g. "נתרגל איך להזמין קפה בנימוס"), not a generic announcement like "נתרגל שיחה". Then you may demonstrate a short English utterance and welcome not understanding it yet. No guaranteed mastery.',
     plan.level === "beginner"
       ? "For unfamiliar language, teach meaning and model a usable sentence frame first. Then invite one tiny completion or substitution, then an unaided retrieval and a short purposeful exchange. Never require inventing a scenario or free sentence before the learner has the language; skip scaffolding when already demonstrated."

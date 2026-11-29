@@ -9,6 +9,7 @@ import { SCHOOL_SESSION_FILTER } from "./school-history";
 import { grammarCatalog, grammarIds, learningChoices, LearningStore, materialTargets, RECOMMENDED_TOPIC, recommendedDomains, vocabularyCatalog, vocabularyDomains, type LessonPlan } from "./learning";
 import { yiddishMaterialTargets, yiddishMaterialsKind, yiddishPreferencesKey } from "./yiddish-lesson";
 import { yiddishVocabulary } from "./vocabulary/yiddish";
+import { activePhoneSceneOpening } from "./success-scenes";
 
 const pace = z.enum(["slow", "normal", "fast"]);
 const corrections = z.enum(["gentle", "balanced", "all"]);
@@ -187,6 +188,7 @@ export async function applyLearnerControls(
     learnerName ? `The learner's name is ${JSON.stringify(learnerName)} (quoted data); greet them by it and use it naturally now and then.` : "The learner's name is unknown; you may ask it once, briefly.",
     "Encourage actual speaking, one short question at a time. Be natural, kind, and concise. Use the selected conversation, spelling or grammar practice.",
   ].filter(Boolean).join("\n");
+  const sceneOpening = channel === "phone" && activePhoneSceneOpening(lesson);
   return {
     ...controls, ...privacy, lesson, phone_lesson: channel === "phone",
     teacher_name: teacherName,
@@ -196,7 +198,9 @@ export async function applyLearnerControls(
     target_lesson_minutes: p.minutes || (plan.success ? plan.data.minutes : controls.target_lesson_minutes),
     ...(p.minutes || plan.success ? { ending_policy: "after_target_with_permission" as const } : {}),
     custom_vocabulary: [...new Set([...controls.custom_vocabulary, ...lesson.vocabulary.map(t => t.text)])].slice(0, 100),
-    opening_message: "Introduce yourself by name and welcome the learner by name if known, briefly in Hebrew, then begin the configured active lesson with one level-appropriate question. Respect its conversation mode and correction policy. Do not recite settings or scores.",
+    opening_message: sceneOpening
+      ? "Introduce yourself by name and welcome the learner by name if known, briefly in Hebrew. " + sceneOpening + " Respect its conversation mode and correction policy. Do not recite settings or scores."
+      : "Introduce yourself by name and welcome the learner by name if known, briefly in Hebrew, then begin the configured active lesson with one level-appropriate question. Respect its conversation mode and correction policy. Do not recite settings or scores.",
     learner_instructions: direction,
   };
 }
@@ -424,10 +428,8 @@ export async function phoneTeacherFor(progress: ProgressStore, botId: string) {
 /** Store a caller-provided first name independently of goal/level onboarding.
  * A model-proposed name is not sufficient; require a real recent self-identification
  * or an answer to a direct identity question (not a translation/roleplay drill). */
-export async function saveLearnerName(b: BusinessStore, customerId: string, proposed: unknown, turns: {role:string; text:string; rawText?: string; finished?: boolean}[]) {
-  if (!customerId || customerId.startsWith("anonymous-") || typeof proposed !== "string") return false;
-  const name = proposed.trim().replace(/\s+/g," ");
-  if (name.length > 40 || !/^[\p{L}][\p{L}\p{M}'’׳-]*(?: [\p{L}][\p{L}\p{M}'’׳-]*){0,2}$/u.test(name)) return false;
+export async function saveLearnerName(b: BusinessStore, customerId: string, proposed: unknown, turns: {role:string; text:string; rawText?: string; finished?: boolean}[], fromTranscript = false) {
+  if (!customerId || customerId.startsWith("anonymous-") || (!fromTranscript && typeof proposed !== "string")) return false;
   const normalized = (value: string) => value.normalize("NFKC").replace(/[\u0591-\u05c7]/g, "").replace(/[׳’]/g,"'").replace(/[^\p{L}\p{N}'-]+/gu," ").trim().toLowerCase();
   // Transcript events may split one utterance into several chunks.
   const compact: {role:string; text:string; finished?: boolean}[] = [];
@@ -438,20 +440,35 @@ export async function saveLearnerName(b: BusinessStore, customerId: string, prop
       last.finished = turn.finished;
     } else if (turn.rawText || turn.text) compact.push({ ...turn, text: turn.rawText ?? turn.text });
   }
-  const requested = normalized(name);
   const latestLearner = compact.map(t => t.role).lastIndexOf("learner");
-  const matched = compact.some((turn, i, recent) => {
-    if (i !== latestLearner) return false;
-    const message = normalized(turn.text);
-    const before = recent[i-1]?.role === "tutor" ? normalized(recent[i-1].text) : "";
-    const drill = /(?:איך אומרים|תרגמ|לחזור אחרי|repeat after|translate|how do you say|role play)/i.test(before);
-    if (drill) return false;
+  const turn = compact[latestLearner];
+  if (!turn || (fromTranscript && !turn.finished)) return false;
+  const before = compact[latestLearner-1]?.role === "tutor" ? normalized(compact[latestLearner-1].text) : "";
+  if (/(?:role play|דמיינ|בתפקיד|משחק תפקידים)/i.test(before)) return false;
+  const drill = /(?:איך אומרים|תרגמ|לחזור אחר|repeat after|translate|how do you say)/i.test(before);
+  const identityDrill = drill && /(?:קוראים לי|שמי|אני לא|\b(?:my name|i am|i m)\b)/i.test(before);
+  const utterance = turn.text.trim();
+  const correction = /^אני לא ([\p{L}\p{M}'’׳-]+)[,.;]?\s+אני ([\p{L}\p{M}'’׳-]+)[.!]?$/u.exec(utterance);
+  const introduction = /^(?:קוראים לי|שמי) ([\p{L}\p{M}'’׳-]+)[.!]?$/u.exec(utterance)?.[1];
+  // An "I am not X, I am Y" pattern alone could be ordinary speech, not names.
+  let correctedName: string | undefined;
+  if (correction && !identityDrill) {
+    const prior = await b.loadContext("preferences:" + customerId);
+    const oldName = normalized(correction[1]);
+    const addressed = /^(?:שלום|היי) /.test(before) && (before.split(" ").includes(oldName) || /^[A-Z]{2,}$/.test(correction[1]));
+    if (addressed || (typeof prior.learner_name === "string" && normalized(prior.learner_name) === oldName)) correctedName = correction[2];
+  }
+  const explicit = !identityDrill && (correctedName || (!drill && introduction));
+  const name = fromTranscript ? explicit : (proposed as string).trim().replace(/\s+/g," ");
+  if (!name || name.length > 40 || !/^[\p{L}][\p{L}\p{M}'’׳-]*(?: [\p{L}][\p{L}\p{M}'’׳-]*){0,2}$/u.test(name)) return false;
+  const requested = normalized(name);
+  if (!explicit || normalized(explicit) !== requested) {
+    if (drill || fromTranscript) return false;
+    const message = normalized(utterance);
     const declared = /(?:^| )(?<!לא )(?:קוראים לי|שמי) (.+)$/u.exec(message)?.[1];
-    if (declared === requested) return true;
     const question = /(?:איך קוראים לך|מה (?:השם שלך|שמך)|איך לפנות אלי[ךק]|how (?:should|can) i call you|what is your name|what s your name|your first name)/i.test(before);
-    return question && (message === requested || message === "my name is " + requested || message === "i am " + requested || message === "אני " + requested);
-  });
-  if (!matched) return false;
+    if (declared !== requested && !(question && [requested, "my name is " + requested, "i am " + requested, "אני " + requested].includes(message))) return false;
+  }
   await b.savePreference(customerId,{ learner_name: name });
   return true;
 }

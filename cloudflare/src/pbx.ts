@@ -14,6 +14,8 @@ import { withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
 import { enterSalesOffer, salesOfferResponse } from "./sales-offer";
 import { isSalesOfferPackage } from "./sales-offer-product";
+import type { LessonPlan } from "./learning";
+import { activePhoneSceneOpening } from "./success-scenes";
 
 const text = (fallback: string) => z.string().min(10).max(2000).default(fallback);
 export const IVRCopySchema = z.object({
@@ -171,7 +173,7 @@ async function chooseLearnerTeacher(b: BusinessStore, progress: ProgressStore, s
   return menu("isaacBotChoice", content + " לחזרה הקישו 0.", [...Object.keys(mapping), ...(more ? ["9"] : []), "0"].join(","));
 }
 
-export async function runtimeContext(b: BusinessStore, callId: string): Promise<string> {
+export async function runtimeContext(b: BusinessStore, callId: string, sceneLeads = false): Promise<string> {
   const v = await b.loadContext(callId);
   const lines: string[] = [];
   if (v.quick_entry) {
@@ -183,13 +185,13 @@ export async function runtimeContext(b: BusinessStore, callId: string): Promise<
   if (v.language) lines.push(`Translation target selected in IVR: ${v.language}.`);
   if (v.mode === "free") lines.push("Routing mode: no assigned course selected. Follow the active personal lesson conversation_mode, correction policy and curriculum targets; this routing flag does not select a free-conversation teaching style.");
   if (v.mode === "course") lines.push("Caller chose a structured lesson; follow the assigned course if present, otherwise start with a useful lesson at the learner's level.");
-  const ad = adRuntimeContext(v);
+  const ad = adRuntimeContext(v, sceneLeads);
   if (ad) lines.push(ad);
   else if (v.quick_entry === "school") lines.push(PHONE_TUTOR_PITCH);
   return lines.join("\n");
 }
 
-export async function quickOpening(b: BusinessStore, callId: string): Promise<string | null> {
+export async function quickOpening(b: BusinessStore, callId: string, phoneLesson?: LessonPlan): Promise<string | null> {
   const context = await b.loadContext(callId);
   const customerId = await b.customerForCall(callId);
   const saved = customerId ? await b.loadContext("preferences:" + customerId) : {};
@@ -197,12 +199,13 @@ export async function quickOpening(b: BusinessStore, callId: string): Promise<st
     const intro = saved.intro_translation_seen ? "" : "ספיקול, תרגום. אם צריך את התפריט, מספיק לבקש. ";
     return `Say only: "${intro}מה לתרגם?" Then wait for speech, without further explanation.`;
   }
-  const ad = adOpening(context);
+  const practice = phoneLesson && activePhoneSceneOpening(phoneLesson);
+  const ad = adOpening(context, practice);
   if (ad) return ad;
   if (context.quick_entry === "school") {
     const intro = saved.intro_school_seen ? "" : "פתחו בקצרה: ספיקול, פשוט לדבר. אם צריך את התפריט, מספיק לבקש. ";
     const fallback = context.teacher_fallback ? "ספרו בקצרה שהמורה האישי לא זמין כרגע ושאפשר להמשיך עם מורה אחר. " : "";
-    return intro + fallback + "התחילו מיד בלמידה בספיקול, ללא תפריט, הרשמה או נאום פתיחה. אם הרמה ידועה, פתחו בשאלה אחת שמתאימה לה. אם הרמה לא ידועה, שאלו עליה בקצרה לפני שתבחרו תרגיל. אל תניחו שהלומד מתחיל.";
+    return intro + fallback + "התחילו מיד בלמידה בספיקול, ללא תפריט, הרשמה או נאום פתיחה. " + (practice || "אם הרמה ידועה, פתחו בשאלה אחת שמתאימה לה. אם הרמה לא ידועה, שאלו עליה בקצרה לפני שתבחרו תרגיל. אל תניחו שהלומד מתחיל.");
   }
   return null;
 }
