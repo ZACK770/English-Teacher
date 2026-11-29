@@ -28,6 +28,7 @@ import { OFFER_GUIDANCE, offerGift, salesOfferTestPhone, SALES_EXTENSION_PATH } 
 import { parseStartFrame, transferCommand } from "./technoline";
 import { applyLearnerControls, goalFromLearnerSpeech, phoneTeacherFor, saveIntake, saveLearnerName } from "./learner";
 import { LearningStore, validateLearningBatch } from "./learning";
+import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { noticePcm, type PhoneNotice } from "./phone-notice";
 
@@ -84,6 +85,7 @@ export class TutorSession {
   private masteryDomain = false;
   private reminderSpeech = "";
   private learnerNameTurns: Parameters<typeof saveLearnerName>[3] = [];
+  private schoolCascade = false;
   private salesWindowOpen = false;
   private practiceStarted: { at: number; failureGapMs: number } | null = null;
   private returnPath: string | null = null;
@@ -313,13 +315,16 @@ export class TutorSession {
         }).catch(() => { schoolVoiceSource = "settings_unavailable"; return null; });
         if (selected) {
           this.cascadeConfig = selected;
+          this.schoolCascade = true;
           await this.latency("school_voice_selected", { model: selected.model, voice: selected.voice,
             speech: selected.googleKey ? "Google Standard" : "Inworld" });
         }
         this.controls = { ...this.controls, store_transcripts: true };
       }
       this.controls = await applyLearnerControls(this.b, this.customerId, bot, this.controls, this.portal?.teacherId, this.portal ? "web" : "phone", adCall, this.cascadeConfig?.voice);
-      const opening = await quickOpening(this.b, this.callId);
+      const phoneLesson = this.controls.phone_lesson ? this.controls.lesson : undefined;
+      const sceneOpening = phoneLesson ? activePhoneSceneOpening(phoneLesson) : "";
+      const opening = await quickOpening(this.b, this.callId, phoneLesson);
       if (this.controls.lesson && adCall) this.controls = { ...this.controls, sales: true };
       if (this.controls.lesson && !this.portal) {
         const phonePayments = paymentsConfigured(this.env) && adCall
@@ -339,9 +344,11 @@ export class TutorSession {
         this.masteryDomain = !!domainGuidance;
         if (domainGuidance) this.controls.custom_instructions += "\n" + domainGuidance;
         const streak = practice.current_streak + (practice.today.practiced ? 0 : 1);
-        if (practice.package && streak >= 2 && practice.current_streak > 0) this.controls.opening_message += ` Open briefly in natural Hebrew with "יום ${streak} ברצף!", then continue normally; use gender-neutral language.`;
+        if (practice.package && streak >= 2 && practice.current_streak > 0) this.controls.opening_message += sceneOpening
+          ? ` At a natural pause after practice starts, mention "יום ${streak} ברצף!" briefly; use gender-neutral language.`
+          : ` Open briefly in natural Hebrew with "יום ${streak} ברצף!", then continue normally; use gender-neutral language.`;
       }
-      const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId);
+      const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening);
       if (this.abort.signal.aborted) return;
       if (this.offerCall) {
         this.controls.custom_instructions += "\n" + OFFER_GUIDANCE;
@@ -734,6 +741,7 @@ export class TutorSession {
         if (!this.safetyMuted && this.controls?.phone_lesson && (event.text || event.rawText || event.finished)) {
           this.learnerNameTurns.push(event);
           if (this.learnerNameTurns.length > 30) this.learnerNameTurns.shift();
+          if (this.schoolCascade && event.role === "learner" && event.finished) await this.persistLearnerName(undefined, true);
         }
         if (this.safetyMuted || !event.text) continue;
         const pending = this.pendingEmail;
@@ -931,6 +939,13 @@ export class TutorSession {
     if (!this.disconnected) await sleep(200);
   }
 
+  private async persistLearnerName(proposed: unknown, fromTranscript = false) {
+    const saved = await saveLearnerName(this.b, this.customerId, proposed, this.learnerNameTurns, fromTranscript).catch(() => false);
+    if (saved) this.ai?.addContext("APPLICATION NOTE: the learner explicitly provided their actual first name and it was saved. Use it naturally; do not ask for it again.");
+    if (saved || !fromTranscript) await this.progress.logDiagnostic(this.profileId, this.callId, "learner_name_saved", { saved }).catch(() => {});
+    return saved;
+  }
+
   private async recordTool(call: ToolCall): Promise<SalesToolResult | { saved: false; reason: "confirmation_required"; next_step: string } | { saved: boolean; omitted_vocabulary_ids: string[]; reason: "assisted_only" }> {
     const args = call.args ?? {};
     if (call.name === "save_mastery_domain") {
@@ -1011,10 +1026,7 @@ export class TutorSession {
     }
     if (call.name === "save_learner_name") {
       if (!this.controls?.phone_lesson || !this.controls.lesson) return false;
-      const saved = await saveLearnerName(this.b, this.customerId, args.name, this.learnerNameTurns).catch(() => false);
-      if (saved) this.ai?.addContext("APPLICATION NOTE: the learner explicitly provided their actual first name and it was saved. Use it naturally; do not ask for it again.");
-      await this.progress.logDiagnostic(this.profileId, this.callId, "learner_name_saved", { saved }).catch(() => {});
-      return saved;
+      return this.persistLearnerName(args.name);
     }
     if (call.name === "save_intake") {
       // Save verified phone names even when the rest of intake is incomplete; do not
