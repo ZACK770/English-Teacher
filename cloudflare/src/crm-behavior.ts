@@ -7,7 +7,7 @@ const validDay = (day: string) => /^\d{4}-\d\d-\d\d$/.test(day) && Number.isFini
 const schoolSessionSql = "COALESCE(c.bot_id,'') <> 'voice-navigator-live' AND COALESCE(b.role,'') NOT IN ('translator','navigation')";
 
 const behaviorEvents = `WITH
-  bounds AS (SELECT ? AS start, ? AS end, ? AS channel, ? AS source, ? AS campaign, ? AS today),
+  bounds AS (SELECT ? AS start, ? AS end, ? AS channel, ? AS source, ? AS campaign, ? AS today, ? AS cohort_start, ? AS cohort_end),
   ad_entries AS (
     SELECT json_extract(body,'$.call_id') AS call_id, json_extract(body,'$.customer_id') AS customer_id,
       MIN(NULLIF(json_extract(body,'$.campaign'),'')) AS campaign
@@ -110,8 +110,7 @@ export async function crmBehavior(request: Request, db: D1Database) {
           WHERE r.customer_id=p.customer_id AND r.seconds>=120 AND r.day>p.day AND r.day<=date(p.day,'+30 days')
             AND r.day<d.today) AS next_day
       FROM practice_days p,bounds d
-      WHERE p.day>=substr(d.start,1,10) AND p.day<=substr(d.end,1,10) AND p.first_at>=d.start AND p.first_at<d.end
-        AND p.day<d.today AND p.seconds>=120
+      WHERE p.day BETWEEN d.cohort_start AND d.cohort_end AND p.day<d.today AND p.seconds>=120
         AND NOT ${qaCustomerSql("p.customer_id")}
         AND NOT EXISTS (SELECT 1 FROM practice_days prior WHERE prior.customer_id=p.customer_id AND prior.day<p.day AND prior.seconds>=120)
         AND ((d.channel='' AND d.source='' AND d.campaign='') OR EXISTS (
@@ -124,7 +123,9 @@ export async function crmBehavior(request: Request, db: D1Database) {
       COUNT(CASE WHEN date(day,'+30 days')<today THEN 1 END) AS eligible30,
       COUNT(CASE WHEN date(day,'+30 days')<today AND next_day<=date(day,'+30 days') THEN 1 END) AS returned30
     FROM first_days,bounds GROUP BY week ORDER BY week`,
-  ].map(sql => db.prepare(behaviorEvents + sql).bind(startAt, endAt, channel, source, campaign, today)));
+  ].map((sql, i) => db.prepare(behaviorEvents + sql).bind(
+    i === 4 ? new Date(Date.parse(start) - DAY).toISOString() : startAt, endAt, channel, source, campaign, today, start, end,
+  )));
   const byKey = new Map(results[0].results.map(({ key, ...row }) => [
     key, Object.fromEntries(Object.keys(zero).map(k => [k, Number(row[k]) || 0])) as Metrics,
   ]));

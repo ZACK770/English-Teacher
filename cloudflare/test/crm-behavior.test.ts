@@ -144,3 +144,30 @@ it("combines only identified web activity and observed phone and payment events 
   expect(journey.map(s => s.at)).toEqual(journey.map(s => s.at).sort());
   expect(journey.some(s => s.id.includes("anonymous"))).toBe(false);
 });
+
+it("uses Israel's midnight for cohort date ranges, including channel-filtered enrollment", async () => {
+  const start = "2026-06-13T22:00:00.000Z";
+  customer("learner"); lesson("night", "learner", "phone", start);
+  sql.prepare("INSERT INTO practice_days VALUES ('learner','2026-06-14',120,1,?,?)").run(start, start);
+  expect(await (await get("&channel=phone")).json()).toMatchObject({
+    totals: { calls: 0 }, cohorts: [{ week: "2026-06-08", size: 1 }],
+  });
+});
+
+it("does not show offers from a previous identity and classifies lesson callbacks as phone", async () => {
+  customer("learner");
+  const insertOffer = sql.prepare("INSERT INTO console_records VALUES ('sales-offers',?,?,?,?)");
+  for (const [id, created] of [["previous", "2026-06-13T10:00:00.000Z"], ["current", later]]) {
+    insertOffer.run(id, JSON.stringify({ customer_id: "learner", answered_at: later }), created, later);
+  }
+  sql.prepare("UPDATE customers SET primary_phone='0501234567' WHERE id='learner'").run();
+  const callback = sql.prepare(`INSERT INTO callback_requests(id,phone,name,for_whom,goal,timing,source,consent_at,created_at,updated_at)
+    VALUES (?,'0501234567','','self','','now',?,?,?,?)`);
+  for (const source of ["lesson_followup", "lesson_summary"]) callback.run(source, source, at, at, at);
+  const response = await worker.fetch(new Request("https://speakool.net/v1/admin/crm/people/learner", {
+    headers: { Authorization: "Bearer test-crm-behavior" },
+  }), env);
+  const { journey } = await response.json() as { journey: { kind: string; id: string }[] };
+  expect(journey.filter(s => s.kind === "sales-offers-answer")).toMatchObject([{ id: "sales-offers-answer:current", channel: "phone" }]);
+  expect(journey.filter(s => s.kind === "callback")).toMatchObject([{ channel: "phone" }, { channel: "phone" }]);
+});
