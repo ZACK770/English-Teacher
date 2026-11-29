@@ -122,7 +122,7 @@ export class TutorSession {
     this.recorder?.send(frame);
   }
 
-  constructor(private pbx: WebSocket, private env: Env, private s: Settings, private ownerId: string, private authorization: string | null = null, private portal?: { customerId: string; teacherId: string }) {
+  constructor(private pbx: WebSocket, private env: Env, private s: Settings, private ownerId: string, private authorization: string | null = null, private portal?: { customerId: string; teacherId: string }, private pilotMix?: CascadeConfig | null) {
     this.b = new BusinessStore(env.DB);
     this.progress = new ProgressStore(env.DB);
     if (portal || env.RECORD_PHONE_CALLS === "1") this.recorder = new CallRecorder(env, () => `recordings/${this.callId}.ulaw`);
@@ -206,21 +206,8 @@ export class TutorSession {
         profileId = testProfile;
       }
       if (cascadePilot) {
-        const { PBX_PILOT_SONIOX_KEY, PBX_PILOT_OPENROUTER_KEY, PBX_PILOT_INWORLD_KEY } = this.env;
-        if (!PBX_PILOT_SONIOX_KEY || !PBX_PILOT_OPENROUTER_KEY || !PBX_PILOT_INWORLD_KEY) throw new Error("Pilot engine is unconfigured");
-        const googleKey = this.env.PBX_PILOT_SPEECH === "google" ? this.env.PBX_PILOT_GOOGLE_TTS_KEY : undefined;
-        if (this.env.PBX_PILOT_SPEECH === "google" && !googleKey) throw new Error("Pilot Google TTS is unconfigured");
-        this.cascadeConfig = {
-          sonioxKey: PBX_PILOT_SONIOX_KEY,
-          openrouterKey: PBX_PILOT_OPENROUTER_KEY,
-          inworldKey: PBX_PILOT_INWORLD_KEY,
-          googleKey,
-          interruption: this.env.PBX_PILOT_INTERRUPTION,
-          endpointMs: this.env.PBX_PILOT_ENDPOINT_MS,
-          tuning: this.env.PBX_PILOT_TUNING,
-          model: this.env.PBX_PILOT_MODEL || "qwen/qwen3-235b-a22b-2507",
-          voice: this.env.PBX_PILOT_VOICE || "Amos",
-        };
+        if (!this.pilotMix) throw new Error("Pilot engine is unconfigured");
+        this.cascadeConfig = this.pilotMix;
         this.meter.useCascade();
       }
       if (shared) {

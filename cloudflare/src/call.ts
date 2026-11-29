@@ -1,14 +1,13 @@
-import { TurnTuningSchema, resolveTurnTuning, type TurnTuning } from "./turn-tuning";
 import { TutorSession } from "./session";
-import { type Env, type PilotInterruption, settings, randomHex, secureEqual } from "./env";
+import { type Env, settings, randomHex, secureEqual } from "./env";
 import { controlsFromSettings } from "./controls";
 import { ProgressStore } from "./progress";
 import { pilotLog } from "./pbx-pilot-log";
 
 import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
+import { cascadeForMix, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix } from "./voice-mix";
 
-type PilotSettings = { model: string; voice: string; capture?: boolean; interruption?: PilotInterruption; endpointMs?: number; tuning?: TurnTuning; speech?: "inworld" | "google" };
-type PilotVersions = { active: PilotSettings; previous?: PilotSettings };
+type PilotVersions = { active: PilotMix; previous?: PilotMix };
 const PILOT_SETTINGS_KEY = "pilot-settings";
 const SCHOOL_SETTINGS = "school-teacher-settings";
 const GOOGLE_KEY = "pilot-google-tts-key";
@@ -26,18 +25,16 @@ export class CallSession {
     if (!secureEqual(request.headers.get("Authorization") ?? "", "Bearer " + token)) {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
-    const defaults: PilotSettings = { model: this.env.PBX_PILOT_MODEL || "qwen/qwen3-235b-a22b-2507", voice: this.env.PBX_PILOT_VOICE || "Amos" };
+    const defaults = pilotDefaults(this.env);
     if (request.method === "GET") {
       const saved = await this.ctx.storage.get<PilotVersions>(PILOT_SETTINGS_KEY);
       const versions = saved ?? { active: defaults };
-      const production = await this.ctx.storage.get<PilotSettings>(SCHOOL_SETTINGS);
+      const production = await this.ctx.storage.get<PilotMix>(SCHOOL_SETTINGS);
       if (new URL(request.url).pathname === "/v1/internal/school-voice") {
-        const googleKey = production?.speech === "google" ? await this.ctx.storage.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY : undefined;
-        const { PBX_PILOT_SONIOX_KEY: sonioxKey, PBX_PILOT_OPENROUTER_KEY: openrouterKey, PBX_PILOT_INWORLD_KEY: inworldKey } = this.env;
-        const ready = production && sonioxKey && openrouterKey && inworldKey && (production.speech !== "google" || googleKey);
-        return Response.json(ready ? { ...production, sonioxKey, openrouterKey, inworldKey, googleKey } : null, { headers: settingsHeaders });
+        const googleKey = production?.speech === "google" ? await this.googleKey() : undefined;
+        return Response.json(production ? cascadeForMix(this.env, production, googleKey) : null, { headers: settingsHeaders });
       }
-      const active = { ...versions.active, tuning: resolveTurnTuning(versions.active.tuning), speech: versions.active.speech ?? "inworld", interruption: versions.active.interruption ?? "adaptive", capture: versions.active.capture !== false };
+      const active = { ...resolveVoiceMix(versions.active), capture: versions.active.capture !== false };
       const headers = settingsHeaders;
       if (new URL(request.url).searchParams.get("export") === "1") {
         const controls = await new ProgressStore(this.env.DB).loadControls("isaac-basic", controlsFromSettings(settings(this.env).storeTranscripts));
@@ -56,7 +53,7 @@ export class CallSession {
               : { provider: "Inworld", model: "inworld-tts-2-flash", voice: active.voice },
           },
           teacher,
-          turn_handling: { interruption: active.interruption, endpoint_ms: active.endpointMs ?? teacher.vad_silence_ms, tuning: resolveTurnTuning(active.tuning) },
+          turn_handling: { interruption: active.interruption, endpoint_ms: active.endpointMs ?? teacher.vad_silence_ms, tuning: active.tuning },
           lab_transcript_enabled: active.capture,
           integration_notes: [
             "This is a snapshot of the saved pilot settings, not a production WebSocket or a deployment.",
@@ -66,7 +63,7 @@ export class CallSession {
           ],
         }, { headers });
       }
-      const googleConfigured = Boolean(await this.ctx.storage.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY);
+      const googleConfigured = Boolean(await this.googleKey());
       return Response.json({ ...versions, active, googleConfigured, production: production ?? null }, { headers });
     }
     if (request.method !== "PUT") return new Response("Expected GET or PUT", { status: 405 });
@@ -79,30 +76,20 @@ export class CallSession {
       return this.ctx.storage.transaction(async transaction => {
         const saved = await transaction.get<PilotVersions>(PILOT_SETTINGS_KEY);
         const active = saved?.active ?? defaults;
-        if (!this.env.PBX_PILOT_SONIOX_KEY || !this.env.PBX_PILOT_OPENROUTER_KEY || !this.env.PBX_PILOT_INWORLD_KEY ||
-            (active.speech === "google" && !(await transaction.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY))) {
+        const googleKey = active.speech === "google" ? await transaction.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY : undefined;
+        if (!cascadeForMix(this.env, active, googleKey)) {
           return Response.json({ error: "חסר חיבור לספק בתמהיל 888." }, { status: 409, headers: settingsHeaders });
         }
-        await transaction.put(SCHOOL_SETTINGS, { ...active, interruption: active.interruption ?? "adaptive" });
+        await transaction.put(SCHOOL_SETTINGS, resolveVoiceMix(active));
         return Response.json({ production: active }, { headers: settingsHeaders });
       });
     }
-    if (!body || (body.rollback !== true && (
-      typeof body.model !== "string" || !/^[\w.-]+\/[\w.:-]+$/.test(body.model) || body.model.length > 150 ||
-      typeof body.voice !== "string" || !body.voice.trim() || body.voice.length > 100
-    ))) return Response.json({ error: "Supply model and voice, or rollback: true" }, { status: 400 });
-    const interruption = body.interruption;
-    const endpointMs = body.endpointMs;
-    const tuning = body.tuning === undefined ? undefined : TurnTuningSchema.safeParse(body.tuning);
-    if (tuning && !tuning.success) return Response.json({ error: "ערכי הכוונון מחוץ לטווח הנתמך." }, { status: 400, headers: settingsHeaders });
-    if ((interruption !== undefined && !["legacy", "observe", "adaptive", "adaptive_clear"].includes(String(interruption))) ||
-        (endpointMs !== undefined && endpointMs !== null && ![500, 700, 1000, 1500].includes(Number(endpointMs)))) {
-      return Response.json({ error: "בחר הגדרות קטיעה וסוף תור מהרשימה." }, { status: 400, headers: settingsHeaders });
+    if (!body) return Response.json({ error: "נתונים לא תקינים." }, { status: 400, headers: settingsHeaders });
+    const parsed = voiceMixInput.safeParse(body);
+    if (body.rollback !== true && !parsed.success) {
+      return Response.json({ error: "תמהיל הקול מכיל ערכים מחוץ לטווח הנתמך." }, { status: 400, headers: settingsHeaders });
     }
-    const speech = body.speech;
-    if (speech !== undefined && speech !== "inworld" && speech !== "google") {
-      return Response.json({ error: "בחר מנוע הקראה זמין." }, { status: 400, headers: settingsHeaders });
-    }
+    const speech = parsed.data?.speech;
     const key = typeof body.googleKey === "string" ? body.googleKey.trim() : "";
     if (key && (speech !== "google" || key.length > 256 || !/^[A-Za-z0-9_-]+$/.test(key))) {
       return Response.json({ error: "הדבק מפתח API תקין של Google Cloud בשדה מפתח Google לטלפון." }, { status: 400, headers: settingsHeaders });
@@ -123,34 +110,29 @@ export class CallSession {
     return this.ctx.storage.transaction(async transaction => {
       const saved = await transaction.get<PilotVersions>(PILOT_SETTINGS_KEY);
       const previous = saved?.active ?? defaults;
-      const selected = body.rollback === true ? saved?.previous : {
-        model: body.model as string,
-        voice: (body.voice as string).trim(),
-        speech: speech ?? previous.speech,
-        interruption: (interruption as PilotInterruption | undefined) ?? previous.interruption,
-        endpointMs: endpointMs === null ? undefined : endpointMs === undefined ? previous.endpointMs : Number(endpointMs),
-        tuning: tuning?.success ? tuning.data : previous.tuning,
+      const selected = parsed.success && body.rollback !== true ? {
+        ...previous,
+        ...parsed.data,
         capture: typeof body.capture === "boolean" ? body.capture : previous.capture,
-      };
+      } : saved?.previous;
       if (!selected) return Response.json({ error: "No previous settings" }, { status: 409 });
-      const active = { ...selected, tuning: resolveTurnTuning(selected.tuning), interruption: selected.interruption ?? "adaptive", speech: selected.speech ?? "inworld", capture: selected.capture !== false };
-      const googleConfigured = Boolean(key || ((await transaction.get<string>(GOOGLE_KEY)) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY));
-      if (active.speech === "google" && !googleStandardVoices.some(voice => voice.id === active.voice)) {
-        return Response.json({ error: "בחר קול Google Standard מהרשימה." }, { status: 400, headers: settingsHeaders });
-      }
-      if (active.speech === "google" && !googleConfigured) {
-        return Response.json({ error: "הדבק פעם אחת מפתח Google Cloud בשדה מפתח Google לטלפון." }, { status: 400, headers: settingsHeaders });
-      }
+      const active = { ...resolveVoiceMix(selected), capture: selected.capture !== false };
+      const googleKey = key || ((await transaction.get<string>(GOOGLE_KEY)) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY);
+      const googleConfigured = Boolean(googleKey);
+      const problem = voiceMixProblem(active, googleKey);
+      if (problem) return Response.json({ error: problem }, { status: 400, headers: settingsHeaders });
       if (key) await transaction.put(GOOGLE_KEY, key);
-      if (active.model === previous.model && active.voice === previous.voice && active.capture === (previous.capture !== false) && active.speech === (previous.speech ?? "inworld") &&
-          active.interruption === (previous.interruption ?? "adaptive") && active.endpointMs === previous.endpointMs &&
-          JSON.stringify(active.tuning) === JSON.stringify(resolveTurnTuning(previous.tuning))) {
+      if (JSON.stringify(active) === JSON.stringify({ ...resolveVoiceMix(previous), capture: previous.capture !== false })) {
         return Response.json({ ...saved, active, googleConfigured }, { headers: settingsHeaders });
       }
       const versions = { active, previous };
       await transaction.put(PILOT_SETTINGS_KEY, versions);
       return Response.json({ ...versions, googleConfigured }, { headers: settingsHeaders });
     });
+  }
+
+  private async googleKey() {
+    return await this.ctx.storage.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -187,19 +169,9 @@ export class CallSession {
       }
     }, 10000);
     const pilotVersions = isPilot ? await this.ctx.storage.get<PilotVersions>(PILOT_SETTINGS_KEY) : undefined;
-    const google = pilotVersions?.active.speech === "google";
-    const googleKey = google ? await this.ctx.storage.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY : undefined;
-    const callEnv: Env = isPilot ? {
-      ...this.env,
-      PBX_PILOT_MODEL: pilotVersions?.active.model ?? this.env.PBX_PILOT_MODEL,
-      PBX_PILOT_VOICE: pilotVersions?.active.voice ?? this.env.PBX_PILOT_VOICE,
-      PBX_PILOT_INTERRUPTION: pilotVersions?.active.interruption ?? "adaptive",
-      PBX_PILOT_ENDPOINT_MS: pilotVersions?.active.endpointMs,
-      PBX_PILOT_TUNING: resolveTurnTuning(pilotVersions?.active.tuning),
-      PBX_PILOT_SPEECH: google ? "google" : "inworld",
-      PBX_PILOT_GOOGLE_TTS_KEY: googleKey,
-      PBX_PILOT_CAPTURE: pilotVersions?.active.capture === false ? "0" : "1",
-    } : this.env;
+    const mix = isPilot ? pilotVersions?.active ?? pilotDefaults(this.env) : undefined;
+    const cascade = mix ? cascadeForMix(this.env, mix, mix.speech === "google" ? await this.googleKey() : undefined) : undefined;
+    const callEnv: Env = mix ? { ...this.env, PBX_PILOT_CAPTURE: mix.capture === false ? "0" : "1" } : this.env;
     const s = settings(callEnv);
     const profile = request.headers.get("X-Profile");
     let incoming: Promise<void> = Promise.resolve();
@@ -240,7 +212,7 @@ export class CallSession {
         return;
       }
       trace("start_received");
-      const session = new TutorSession(server, callEnv, s, this.ctx.id.toString(), request.headers.get("Authorization"));
+      const session = new TutorSession(server, callEnv, s, this.ctx.id.toString(), request.headers.get("Authorization"), undefined, cascade);
       this.session = session;
       this.ctx.waitUntil(session.run(event.data, profile, shared).catch(() => {
         try { server.close(1011, "Call failed"); } catch { /* peer closed */ }

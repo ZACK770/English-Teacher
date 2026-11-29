@@ -1,0 +1,51 @@
+import { z } from "zod";
+import type { Env } from "./env";
+import { googleStandardVoices } from "./pbx-pilot-google";
+import { resolveTurnTuning, TurnTuningSchema } from "./turn-tuning";
+
+export const voiceMixInput = z.object({
+  model: z.string().max(150).regex(/^[\w.-]+\/[\w.:-]+$/),
+  voice: z.string().trim().min(1).max(100),
+  speech: z.enum(["inworld", "google"]).optional(),
+  interruption: z.enum(["legacy", "observe", "adaptive", "adaptive_clear"]).optional(),
+  endpointMs: z.union([z.literal(500), z.literal(700), z.literal(1000), z.literal(1500)]).nullable().optional(),
+  tuning: TurnTuningSchema.optional(),
+  speed: z.number().min(0.5).max(1.5).optional(),
+  temperature: z.number().min(0).max(2).nullable().optional(),
+  languages: z.array(z.string().regex(/^[a-z]{2}$/)).max(10).optional(),
+});
+
+export type VoiceMix = z.infer<typeof voiceMixInput>;
+export type PilotMix = VoiceMix & { capture?: boolean };
+
+export function pilotDefaults(env: Env): PilotMix {
+  return { model: env.PBX_PILOT_MODEL || "qwen/qwen3-235b-a22b-2507", voice: env.PBX_PILOT_VOICE || "Amos" };
+}
+
+export function resolveVoiceMix(mix: VoiceMix) {
+  return {
+    model: mix.model,
+    voice: mix.voice,
+    speech: mix.speech ?? "inworld",
+    interruption: mix.interruption ?? "adaptive",
+    endpointMs: mix.endpointMs ?? undefined,
+    tuning: resolveTurnTuning(mix.tuning),
+    speed: mix.speed ?? 1,
+    temperature: mix.temperature ?? undefined,
+    languages: mix.languages?.length ? [...new Set(mix.languages)] : undefined,
+  };
+}
+
+export function voiceMixProblem(mix: VoiceMix, googleKey?: string) {
+  if (mix.speech !== "google") return null;
+  if (!googleStandardVoices.some(voice => voice.id === mix.voice)) return "בחר קול Google Standard מהרשימה.";
+  if (!googleKey) return "חסר חיבור Google Cloud Text-to-Speech.";
+  return null;
+}
+
+export function cascadeForMix(env: Env, mix: VoiceMix, configuredGoogleKey?: string) {
+  const { PBX_PILOT_SONIOX_KEY: sonioxKey, PBX_PILOT_OPENROUTER_KEY: openrouterKey, PBX_PILOT_INWORLD_KEY: inworldKey } = env;
+  const googleKey = mix.speech === "google" ? configuredGoogleKey : undefined;
+  if (!sonioxKey || !openrouterKey || (!inworldKey && mix.speech !== "google") || voiceMixProblem(mix, googleKey)) return null;
+  return { ...resolveVoiceMix(mix), sonioxKey, openrouterKey, inworldKey: inworldKey ?? "", googleKey };
+}
