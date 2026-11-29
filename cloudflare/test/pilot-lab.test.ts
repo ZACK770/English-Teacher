@@ -122,6 +122,7 @@ describe("pilot voice lab", () => {
     }));
     const config = await result.json();
     expect(config).toMatchObject({
+      schema_version: 2,
       target: { extension: "1", status: "handoff_only" },
       pipeline: { model: { id: "qwen/test" }, speech: { voice: "Amos" } },
       voice_mix: { speed: 1.2, temperature: 0, languages: ["he", "en"] },
@@ -145,11 +146,11 @@ describe("pilot voice lab", () => {
       PBX_PILOT_SONIOX_KEY: "test-soniox", PBX_PILOT_OPENROUTER_KEY: "test-openrouter", PBX_PILOT_INWORLD_KEY: "test-inworld" };
     const session = new CallSession({ storage } as unknown as DurableObjectState, env);
     const headers = { Authorization: "Bearer test-admin" };
-    const choose = (production: string) => session.fetch(new Request(origin + "/v1/admin/pilot/settings", {
-      method: "PUT", headers, body: JSON.stringify({ production }),
+    const choose = (production: string, expectedMix?: object) => session.fetch(new Request(origin + "/v1/admin/pilot/settings", {
+      method: "PUT", headers, body: JSON.stringify({ production, expectedMix }),
     }));
     const readPrivate = () => session.fetch(new Request("https://internal.invalid/v1/internal/school-voice", { headers }));
-    const promotion = await choose("cascade");
+    const promotion = await choose("cascade", { model: "qwen/test", voice: "Amos" });
     expect(await promotion.text()).not.toContain("test-openrouter");
     values.set("pilot-settings", { active: { model: "google/new-test", voice: "Eitan" } });
     expect(await (await readPrivate()).json()).toMatchObject({ model: "qwen/test", openrouterKey: "test-openrouter" });
@@ -178,10 +179,48 @@ describe("pilot voice lab", () => {
     expect((await update({model:"qwen/test",voice:"Amos",tuning:{...tuning,minSoundMs:1}})).status).toBe(400);
     expect(values.size).toBe(0);
     expect(await (await update({model:"qwen/test",voice:"Amos",tuning})).json()).toMatchObject({active:{tuning}});
-    await update({production:"cascade"});
+    await update({production:"cascade",expectedMix:{model:"qwen/test",voice:"Amos",tuning}});
     await update({model:"qwen/test",voice:"Amos",tuning:{...tuning,minSoundMs:900}});
     expect(values.get("school-teacher-settings").tuning).toEqual(tuning);
     expect(await (await update({rollback:true})).json()).toMatchObject({active:{tuning}});
+  });
+
+  it("checks the reviewed mix and rolls back only the previous school voice snapshot", async () => {
+    const values = new Map<string, unknown>();
+    const storage = {
+      get: async (key: string) => values.get(key),
+      put: async (key: string, value: unknown) => { values.set(key, value); },
+      delete: async (key: string) => { values.delete(key); },
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(storage),
+    };
+    const env = { ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin", PBX_PILOT_SONIOX_KEY: "stt",
+      PBX_PILOT_OPENROUTER_KEY: "llm", PBX_PILOT_INWORLD_KEY: "tts" };
+    const session = new CallSession({ storage } as unknown as DurableObjectState, env);
+    const settings = (body?: object) => session.fetch(new Request(origin + "/v1/admin/pilot/settings", {
+      headers: { Authorization: "Bearer test-admin" },
+      ...(body ? { method: "PUT", body: JSON.stringify(body) } : {}),
+    }));
+    const first = { model: "qwen/first", voice: "Amos", speed: 1.25, capture: false, base_prompt: "do not copy" };
+    const second = { model: "qwen/second", voice: "Amos", speed: 0.9 };
+    expect((await settings({ production: "rollback" })).status).toBe(409);
+    expect(await (await settings(first)).json()).toMatchObject({ activeEffective: { model: first.model, speed: first.speed } });
+    expect(await (await settings()).json()).toMatchObject({ productionEffective: null, activeEffective: { model: first.model } });
+    expect((await settings({ production: "cascade" })).status).toBe(409);
+    expect((await settings({ production: "cascade", expectedMix: second })).status).toBe(409);
+    const published = await (await settings({ production: "cascade", expectedMix: first })).json();
+    expect(published).toMatchObject({ productionEffective: { model: first.model, speed: first.speed }, productionCanRollback: true });
+    expect(JSON.stringify(published)).not.toMatch(/do not copy|capture|sonioxKey|openrouterKey|inworldKey/);
+    await settings(second);
+    await settings({ production: "cascade", expectedMix: second });
+    await settings({ production: "cascade", expectedMix: second });
+    expect(await (await settings({ production: "rollback" })).json()).toMatchObject({ production: { model: first.model, speed: first.speed } });
+    expect(await (await settings()).json()).toMatchObject({ active: { model: second.model, speed: second.speed, capture: false } });
+    env.PBX_PILOT_INWORLD_KEY = "";
+    expect(await (await settings()).json()).toMatchObject({ production: { model: first.model }, productionEffective: null, activeEffective: null });
+    env.PBX_PILOT_INWORLD_KEY = "tts";
+    await settings({ production: "gemini" });
+    expect(await (await settings()).json()).toMatchObject({ production: null, productionCanRollback: true });
+    expect(await (await settings({ production: "rollback" })).json()).toMatchObject({ production: { model: first.model } });
   });
 
   it("measures the entire call even when the event feed is paginated", async () => {

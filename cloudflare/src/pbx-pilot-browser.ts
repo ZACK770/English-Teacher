@@ -1,19 +1,18 @@
 export const browserTrialScript = `
 const micWorklet = \`
 class PilotMic extends AudioWorkletProcessor {
-  constructor() { super(); this.phase = 0; this.sum = 0; this.count = 0; }
+  constructor() { super(); this.phase = 0; this.sum = 0; this.count = 0; this.samples = []; }
   process(inputs) {
     const input = inputs[0]?.[0];
     if (!input) return true;
-    const samples = [];
     for (const value of input) {
       this.sum += value; this.count++; this.phase += 8000;
       if (this.phase >= sampleRate) {
-        samples.push(Math.max(-32768, Math.min(32767, this.sum / this.count * 32768)));
+        this.samples.push(Math.max(-32768, Math.min(32767, this.sum / this.count * 32768)));
+        if (this.samples.length === 160) { this.port.postMessage(Int16Array.from(this.samples)); this.samples = []; }
         this.phase -= sampleRate; this.sum = 0; this.count = 0;
       }
     }
-    if (samples.length) this.port.postMessage(Int16Array.from(samples));
     return true;
   }
 }

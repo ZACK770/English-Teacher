@@ -390,7 +390,10 @@ export class TutorSession {
         } else await this.latency("cascade_connect_started", {
           tuning: resolveTurnTuning(this.cascadeConfig.tuning),
           interruption: this.cascadeConfig.interruption,
-          endpoint_ms: this.cascadeConfig.endpointMs ?? this.controls.vad_silence_ms,
+          endpoint_ms: Math.max(500, this.cascadeConfig.endpointMs ?? this.controls.vad_silence_ms),
+          speed: this.cascadeConfig.speed ?? 1,
+          temperature: this.cascadeConfig.temperature ?? this.controls.temperature,
+          language_hints: this.cascadeConfig.languages ?? this.controls.transcription_language_codes,
         });
         if (this.cascadeConfig) this.meter.useCascade();
         const ai = this.makeVoiceEngine(this.artifact.setup_message);
