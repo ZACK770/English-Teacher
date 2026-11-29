@@ -322,7 +322,7 @@ export class CascadeLive {
           version: "semantic-v1", turn: decision.turn, mode: settings.mode,
           outcome: result?.outcome ?? "unavailable", confidence: result?.confidence ?? "low",
           applied: settings.mode === "active" && decision.mode === "active" && !!directive,
-          elapsed_ms: Date.now() - started,
+          elapsed_ms: Date.now() - started, ...(directive ? { directive: directive.slice(0, 900) } : {}),
         } });
         return directive;
       };

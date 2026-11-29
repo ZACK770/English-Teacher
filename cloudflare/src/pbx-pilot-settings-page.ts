@@ -379,9 +379,9 @@ function coachText(name, d) {
     (d.target_id ? ' · מילה: ' + d.target_id.split('.').slice(1).join('.').replace(/-/g, ' ') : '') +
     (d.unsuccessful_attempts ? ' · ניסיונות שלא הצליחו: ' + d.unsuccessful_attempts : '') +
     (d.applied ? ' · ההנחיה נשלחה למורה' : d.action !== 'none' ? ' · לא נשלח (מצב צל)' : '') +
-    (d.directive ? ' · הנחיה שנשלחה: ' + d.directive : '');
-  if (name === 'lesson_coach_semantic') return ' · תור ' + d.turn + ' · ' + (coachOutcomes[d.outcome] || d.outcome) +
-    ' · ביטחון ' + (d.confidence === 'high' ? 'גבוה' : d.confidence === 'medium' ? 'בינוני' : 'נמוך') + (d.applied ? ' · ההנחיה נשלחה למורה' : ' · לא שינה את התשובה');
+    (d.directive ? (d.applied ? ' · הנחיה שנשלחה: ' : ' · הנחיה שהייתה נשלחת: ') + d.directive : '');
+  if (name === 'lesson_coach_semantic') return ' · תור ' + d.turn + ' · ' + (d.mode === 'shadow' ? 'צל' : 'פעיל') + ' · ' + (coachOutcomes[d.outcome] || d.outcome) +
+    ' · ביטחון ' + (d.confidence === 'high' ? 'גבוה' : d.confidence === 'medium' ? 'בינוני' : 'נמוך') + (d.applied ? ' · ההנחיה נשלחה למורה' : ' · לא שינה את התשובה') + (d.directive ? ' · הנחיה: ' + d.directive : '');
   if (name === 'lesson_coach_score_check') return ' · ' + (d.repetition_only_100 ? d.repetition_only_100 + ' מילים שקיבלו 100 על חזרה בלבד ולכן לא נספרו' : 'הציון נבדק');
   return '';
 }
