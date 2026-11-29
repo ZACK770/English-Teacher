@@ -41,6 +41,7 @@ export const SILENCE_NUDGE_MS = 7000;
 export const MAX_SILENCE_NUDGES = 2;
 export const SILENCE_NUDGE_NOTE = "APPLICATION NOTE: the caller has been silent for several seconds after your last turn. They may not have heard you or may not know what to answer. In one short Hebrew sentence check that they can hear you (for example \"יש קליטה? גם עברית זה מצוין.\"), then ask your last question again more simply; if it had options, name them briefly.";
 export const PHONE_SILENCE_NUDGE_NOTE = SILENCE_NUDGE_NOTE + " Rephrase the question itself in Hebrew, not English. Return to Hebrew and reset the independent-answer count according to the phone language policy.";
+const AD_SCHOOL_SILENCE_NUDGE_NOTE = 'APPLICATION NOTE: check whether the caller can hear you in one short Hebrew sentence, e.g. "יש קליטה?" Never ask or re-ask their name. If the last question was about their name, just wait. Otherwise you may rephrase the last question briefly in Hebrew. Reset the independent-answer count according to the phone language policy.';
 
 export function silenceNudgeDue(now: number, lastHuman: number, lastTutorAudio: number, nudges: number): boolean {
   return nudges < MAX_SILENCE_NUDGES && now - Math.max(lastHuman, lastTutorAudio) >= SILENCE_NUDGE_MS;
@@ -857,8 +858,9 @@ export class TutorSession {
     const mode = this.lessonCoachMode(configuredMode);
     const plan = this.controls?.lesson;
     const guardImitation = !!(this.schoolCascade && this.controls?.phone_lesson && plan && activePhoneSceneOpening(plan));
-    // Only school lessons on the cascade; no translation, sales or payment flow changes.
-    const coach = (mode || guardImitation) && plan && !this.controls?.sales && !this.offerCall
+    const adSchoolLesson = this.schoolCascade && this.controls?.phone_lesson;
+    // The ad's school lesson uses the coach; standalone purchase flows do not.
+    const coach = (mode || guardImitation) && plan && (!this.controls?.sales || adSchoolLesson) && !this.offerCall
       ? new TranscriptCoach(plan, mode ?? "imitation", guardImitation) : undefined;
     // Sending another transcript excerpt to a separate assessor is explicitly opt-in,
     // and never done when the learner has disabled transcript storage.
@@ -887,6 +889,7 @@ export class TutorSession {
     this.summaryCallbackSpeech = "";
     this.reminderSpeech = "";
     this.failureStarted ??= Date.now();
+    const previousLesson = this.schoolCascade && this.controls?.sales && this.ai instanceof CascadeLive ? this.ai : undefined;
     const handle = this.ai?.resumeHandle;
     this.ai?.close();
     if (!preservePlayback) {
@@ -901,9 +904,13 @@ export class TutorSession {
       const replacement = this.makeVoiceEngine(setup);
       this.ai = replacement;
       try {
+        if (previousLesson && replacement instanceof CascadeLive) replacement.restoreConversation(previousLesson);
         await replacement.connect(5000);
         if (this.abort.signal.aborted) { replacement.close(); return; }
-        if (!handle) replacement.startGreeting("Continue the interrupted lesson without repeating the greeting. Recent conversation: " + JSON.stringify(this.meter.transcript.slice(-20)));
+        if (previousLesson && replacement instanceof CascadeLive) {
+          const intake = this.controls?.intake_pending ? "Do not restart intake. If a required detail is still missing, continue from the current question without repeating any name question." : "Intake is complete: do not ask for name, level or goal again.";
+          replacement.prompt("APPLICATION RECOVERY: The same phone call and lesson are still in progress. Do not greet, start a new lesson, say the last lesson ended, repeat any summary offer or claim a new result. " + intake + " Continue from the interrupted point with the same scene and targets; honor any pending application tool result, previous learner choice and the existing ending policy.");
+        } else if (!handle) replacement.startGreeting("Continue the interrupted lesson without repeating the greeting. Recent conversation: " + JSON.stringify(this.meter.transcript.slice(-20)));
         if (!this.cascadeUnavailable) {
           this.failureGapMs += Date.now() - this.failureStarted!;
           this.failureStarted = null;
@@ -1259,7 +1266,8 @@ export class TutorSession {
     if (!silenceNudgeDue(now, this.lastHuman, this.lastTutorAudio, this.silenceNudges)) return;
     this.silenceNudges++;
     this.nudgedAt = this.lastTutorAudio = now;
-    this.ai.prompt(this.controls.phone_lesson ? PHONE_SILENCE_NUDGE_NOTE : SILENCE_NUDGE_NOTE);
+    this.ai.prompt(this.schoolCascade && this.controls.sales
+      ? AD_SCHOOL_SILENCE_NUDGE_NOTE : this.controls.phone_lesson ? PHONE_SILENCE_NUDGE_NOTE : SILENCE_NUDGE_NOTE);
     void this.progress.logDiagnostic(this.profileId, this.callId, "silence_nudge", { nudge: this.silenceNudges }).catch(() => {});
   }
 

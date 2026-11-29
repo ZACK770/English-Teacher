@@ -1705,7 +1705,7 @@ describe("real learner portal", () => {
     const store = new LearningStore(env.DB);
     await store.begin("learner-a", "scene-echo", controls.lesson!);
     const session = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
-    session.controls = controls; session.customerId = "learner-a"; session.callId = "scene-echo";
+    session.controls = { ...controls, sales: true }; session.customerId = "learner-a"; session.callId = "scene-echo";
     session.schoolCascade = true;
     session.cascadeConfig = { sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", voice: "Amos", model: "test" };
     session.ai = session.makeVoiceEngine({});
@@ -1725,6 +1725,47 @@ describe("real learner portal", () => {
     delete env.LESSON_COACH_MODE;
     session.schoolCascade = false;
     expect(session.makeVoiceEngine({})["coach"]).toBeUndefined();
+    session.schoolCascade = true;
+    session.offerCall = true;
+    expect(session.makeVoiceEngine({})["coach"]).toBeUndefined();
+  });
+  it("checks the line without repeating a name question on an ad school call", () => {
+    const session = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
+    session.controls = { lesson: {}, phone_lesson: true, sales: true };
+    session.schoolCascade = true;
+    session.firstSent = true;
+    session.lastHuman = session.lastTutorAudio = 0;
+    session.ai = { prompt: vi.fn() };
+    session.maybeNudgeSilence(8000);
+    expect(session.ai.prompt).toHaveBeenCalledWith(expect.stringContaining("If the last question was about their name, just wait."));
+  });
+  it("continues the same ad lesson after reconnect with its intake, roleplay and assessment evidence", async () => {
+    const controls = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false), undefined, "phone");
+    const session = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
+    session.controls = { ...controls, sales: true, intake_pending: false };
+    session.schoolCascade = true;
+    session.customerId = "learner-a";
+    session.callId = "ad-reconnect";
+    session.artifact = { setup_message: { setup: {} } };
+    session.cascadeConfig = { sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", voice: "Amos", model: "test" };
+    const old = session.ai = session.makeVoiceEngine(session.artifact.setup_message);
+    const word = controls.lesson!.vocabulary.find(w => w.text.toLowerCase() !== "goodbye")!;
+    old.coach.tutorCompleted(`במצב הזה אומרים "${word.text}". מה תאמרו עכשיו?`);
+    expect(old.coach.observeLearner(word.text).immediate_imitation).toBe(true);
+    old.history.push({ role: "assistant", content: "Water or tea?" }, { role: "user", content: "Water, please." });
+    old.addContext('Lesson direction saved: learner is Dana and the current level is fluent.');
+    old.addContext('Summary callback saved.');
+    vi.spyOn(CascadeLive.prototype, "connect").mockResolvedValue();
+    const prompt = vi.spyOn(CascadeLive.prototype, "prompt").mockImplementation(() => {});
+    const greeting = vi.spyOn(CascadeLive.prototype, "startGreeting");
+    await session.reconnectGemini();
+    expect(session.ai).not.toBe(old);
+    expect(session.ai.history).toEqual(old.history);
+    expect(session.ai.context).toEqual(old.context);
+    expect(session.ai.knownImitationOnlyTargets()).toContain(word.id);
+    expect(greeting).not.toHaveBeenCalled();
+    expect(prompt).toHaveBeenCalledWith(expect.stringContaining("Intake is complete: do not ask for name, level or goal again."));
+    expect(session.controls.lesson).toBe(controls.lesson);
   });
   it.each(["direct", "legacy", "shared", "test", "web"] as const)("enforces phone activation for the %s stream", async (stream) => {
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
@@ -2045,11 +2086,14 @@ describe("real learner portal", () => {
     expect(runtime).toContain("after the application signals 90 seconds of practice");
     expect(runtime).toContain("כאן אפשר פשוט לדבר ולהתאמן בלי לחץ");
     expect(runtime).toContain("Do not interrupt practice, repeat a pitch, or imply unlimited access");
+    expect(runtime).not.toContain("בספיקול לומדים לדבר דרך שיחה");
     const customerId = (await b.customerForCall("ad-1"))!;
     expect(await recordSalesTool(b, customerId, "ad-1", "request_payment_link", { plan_id: "school-pace", channel: "email" })).toBe(false);
     expect(await recordSalesTool(b, customerId, "ad-1", "save_email", { email: "not an email" })).toBe(false);
     const mail = { send: vi.fn(async () => ({ messageId: "m" })) } as unknown as SendEmail;
     await b.savePreference(customerId, { learner_name: "<יצחק>" });
+    expect(await quickOpening(b, "ad-1")).toContain("without asking for it");
+    expect(await runtimeContext(b, "ad-1")).toContain("name is already known; never ask for it");
     expect(await recordSalesTool(b, customerId, "ad-1", "save_email", { email: "Learner001@Example42.com", words: ["meeting", "<b>"], summary: "אמרת 9 משפטים" }, mail)).toBe(true);
     expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({ from: "noreply@speakcall.app", to: "learner001@example42.com", text: expect.stringContaining("meeting"), html: expect.stringContaining("&lt;b&gt;") }));
     expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({
