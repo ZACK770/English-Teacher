@@ -4,10 +4,10 @@ import { qaCustomerSql } from "./qa-customers";
 const DAY = 86400000;
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const validDay = (day: string) => /^\d{4}-\d\d-\d\d$/.test(day) && Number.isFinite(Date.parse(day)) && isoDay(Date.parse(day)) === day;
-export const schoolSessionSql = "COALESCE(c.bot_id,'') <> 'voice-navigator-live' AND COALESCE(b.role,'') NOT IN ('translator','navigation')";
+const schoolSessionSql = "COALESCE(c.bot_id,'') <> 'voice-navigator-live' AND COALESCE(b.role,'') NOT IN ('translator','navigation')";
 
 const behaviorEvents = `WITH
-  bounds AS (SELECT ? AS start, ? AS end, ? AS channel, ? AS source, ? AS campaign),
+  bounds AS (SELECT ? AS start, ? AS end, ? AS channel, ? AS source, ? AS campaign, ? AS today),
   ad_entries AS (
     SELECT json_extract(body,'$.call_id') AS call_id, json_extract(body,'$.customer_id') AS customer_id,
       MIN(NULLIF(json_extract(body,'$.campaign'),'')) AS campaign
@@ -85,6 +85,7 @@ export async function crmBehavior(request: Request, db: D1Database) {
     throw new HttpError(422, "יש לבחור טווח תקין של עד 93 ימים ומסננים תקינים");
   }
   const startAt = start + "T00:00:00.000Z", endAt = new Date(Date.parse(end) + DAY).toISOString();
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now()));
   const results = await db.batch<Record<string, string | number | null>>([
     `SELECT 'total' AS key,${metrics} FROM filtered
      UNION ALL SELECT substr(at,1,10),${metrics} FROM filtered GROUP BY 1
@@ -102,7 +103,28 @@ export async function crmBehavior(request: Request, db: D1Database) {
      SELECT (SELECT COUNT(*) FROM lessons) AS lesson,(SELECT COUNT(*) FROM checkouts) AS checkout,
        COUNT(DISTINCT f.customer_id) AS payment FROM filtered f JOIN checkouts c ON c.customer_id=f.customer_id
        WHERE f.kind='payment' AND f.at>=c.at`,
-  ].map(sql => db.prepare(behaviorEvents + sql).bind(startAt, endAt, channel, source, campaign)));
+    `, first_days AS (
+      SELECT p.customer_id,p.day,
+        date(p.day,'weekday 0','-6 days') AS week,
+        (SELECT MIN(r.day) FROM practice_days r
+          WHERE r.customer_id=p.customer_id AND r.seconds>=120 AND r.day>p.day AND r.day<=date(p.day,'+30 days')
+            AND r.day<d.today) AS next_day
+      FROM practice_days p,bounds d
+      WHERE p.day>=substr(d.start,1,10) AND p.day<=substr(d.end,1,10) AND p.first_at>=d.start AND p.first_at<d.end
+        AND p.day<d.today AND p.seconds>=120
+        AND NOT ${qaCustomerSql("p.customer_id")}
+        AND NOT EXISTS (SELECT 1 FROM practice_days prior WHERE prior.customer_id=p.customer_id AND prior.day<p.day AND prior.seconds>=120)
+        AND ((d.channel='' AND d.source='' AND d.campaign='') OR EXISTS (
+          SELECT 1 FROM filtered f WHERE f.kind='lesson' AND f.customer_id=p.customer_id AND julianday(f.at)=julianday(p.first_at)
+        ))
+    )
+    SELECT week,COUNT(*) AS size,
+      COUNT(CASE WHEN date(day,'+7 days')<today THEN 1 END) AS eligible7,
+      COUNT(CASE WHEN date(day,'+7 days')<today AND next_day<=date(day,'+7 days') THEN 1 END) AS returned7,
+      COUNT(CASE WHEN date(day,'+30 days')<today THEN 1 END) AS eligible30,
+      COUNT(CASE WHEN date(day,'+30 days')<today AND next_day<=date(day,'+30 days') THEN 1 END) AS returned30
+    FROM first_days,bounds GROUP BY week ORDER BY week`,
+  ].map(sql => db.prepare(behaviorEvents + sql).bind(startAt, endAt, channel, source, campaign, today)));
   const byKey = new Map(results[0].results.map(({ key, ...row }) => [
     key, Object.fromEntries(Object.keys(zero).map(k => [k, Number(row[k]) || 0])) as Metrics,
   ]));
@@ -116,6 +138,6 @@ export async function crmBehavior(request: Request, db: D1Database) {
     channels: ["phone", "web", "unknown"].map(channel => ({ channel, ...(byKey.get(channel) ?? zero) })),
     facets: { sources: results[1].results.filter(r => r.kind === "source").map(r => r.key),
       campaigns: results[1].results.filter(r => r.kind === "campaign").map(r => r.key) },
-    customers: results[2].results, funnel: results[3].results[0],
+    customers: results[2].results, funnel: results[3].results[0], cohorts: results[4].results,
   };
 }
