@@ -40,3 +40,9 @@
 - `node --experimental-transform-types scripts/lesson-coach-replay.mjs <local-snapshot.json>` — הרצה חוזרת של תמלילים ויעדים ממקורות מקומיים בהיתר. מציגה נתונים מצטברים בלבד; לא משחזרת שמע, קטיעות או ביטחון ASR.
 - בדיקות היחידה/אינטגרציה מדמות Soniox endpoints, OpenRouter והפקת קול, כולל מנגנון הקטיעות המקורי. בדיקה חיה של Soniox/OpenRouter/TTS עדיין נדרשת במעבדה מבודדת.
 - לפני שימוש חי: להתחיל בצל, לבדוק מדגם תמלילים אנושי מול התצפיות, לבדוק את התנהגות המורה על התרחישים מול גרסת ביקורת, ולמדוד זמן תגובה/קטיעה, כיסוי יעדים ותוצאות למידה חוזרות. יש לשמור על הפרדה בין גרסת Worker, גרסת תבנית, מודל הקול וגרסת מנהל השיעור.
+
+### Transcript v5 — exit repeated sentence demands
+
+When scene coaching is enabled and two consecutive completed tutor turns explicitly request the same quoted multiword English phrase without a matching learner transcript, the local coach requests a new short conversational question based on the latest learner message. This also handles phrases outside the assigned vocabulary. It deliberately returns `unknown` with `change_exercise`: differing text can be a legitimate answer or ASR noise, not a failed knowledge attempt. Never change a score, drop an assigned target, or override explicit service requests; interrupted and distinct demands reset the detector. No additional network call. The rule is not enabled for imitation-only guarding.
+
+Replay on 10 recent phone transcripts (99 learner turns) found two interventions in the same observed repetition loop. Synthetic model tests showed the original Gemini 2.5 Flash sometimes ignored even the revised directive, so this is not proof of live recovery; evaluate the candidate on isolated calls, including Gemini 3 Flash if available. No production change is included here.
