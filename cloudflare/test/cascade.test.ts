@@ -100,6 +100,87 @@ describe("isolated Technoline cascade", () => {
     result({ error_type: "rate_limit", error_code: 429 });
     expect(await engine.next()).toEqual({ type:"closed", reason:"soniox_provider_error" });
   });
+
+  it.each(["upgrade", "mid-call"])("retries Soniox after a %s failure and transcribes the same call with Whisper", async failure => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, (event: { data: string }) => void>();
+    const socket = {
+      accept: vi.fn(), send: vi.fn(), close: vi.fn(),
+      addEventListener: (name: string, fn: (event: { data: string }) => void) => listeners.set(name, fn),
+    };
+    let upgrades = 0;
+    const request = vi.fn(async (url: string) => {
+      if (!url.startsWith("https://stt-rt")) return sse({ choices: [{ delta: { content: "Nice work." } }] });
+      upgrades++;
+      return upgrades === 1 && failure === "mid-call" ? { webSocket: socket } as unknown as Response : new Response(null, { status: 429 });
+    });
+    const transcribe = vi.fn(async () => "שלום, good morning");
+    const report = vi.fn();
+    const engine = new CascadeLive(config, {}, request as typeof fetch, undefined, undefined, undefined, { transcribe, report });
+    try {
+      const connected = engine.connect();
+      const sound = new Uint8Array(new Int16Array(3200).fill(3000).buffer);
+      if (failure === "mid-call") {
+        await connected;
+        engine.sendAudio(sound);
+        listeners.get("message")!({ data: JSON.stringify({ error_type: "limit_exceeded", error_code: 429 }) });
+      } else engine.sendAudio(sound);
+      await vi.advanceTimersByTimeAsync(349);
+      expect(upgrades).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await connected;
+      expect(upgrades).toBe(2);
+      expect(report).toHaveBeenCalledWith("soniox", failure === "upgrade" ? "soniox_upgrade_429" : "soniox_limit_exceeded");
+      expect(report).toHaveBeenCalledWith("soniox", "soniox_switched_to_whisper");
+      engine.sendAudio(new Uint8Array(19200));
+      expect(await engine.next()).toMatchObject({ type: "voice_activity", activity: "start" });
+      expect(await engine.next()).toMatchObject({ type: "voice_activity", activity: "end" });
+      expect(await engine.next()).toMatchObject({ type: "transcript", text: "שלום, good morning", finished: true });
+      expect(transcribe).toHaveBeenCalledWith(expect.any(Uint8Array), expect.any(AbortSignal));
+      expect(upgrades).toBe(2);
+    } finally {
+      engine.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a refused Inworld request, then speaks via Google for the rest of the same call", async () => {
+    vi.useFakeTimers();
+    const request = vi.fn(async (url: string) => url.startsWith("https://api.inworld")
+      ? new Response(null, { status: 429 })
+      : sse({ choices: [{ delta: { content: "שלום." } }] }));
+    const pcm = Uint8Array.of(1, 0, 2, 0);
+    const speak = vi.fn(async () => pcm);
+    const report = vi.fn();
+    const engine = new CascadeLive(config, {}, request as typeof fetch, undefined, undefined, undefined, { speak, report });
+    const inworldAttempts = () => request.mock.calls.filter(([url]) => url.startsWith("https://api.inworld")).length;
+    const nextTurn = async () => {
+      const events = [];
+      for (let i = 0; i < 10; i++) {
+        const event = await engine.next();
+        events.push(event);
+        if (event.type === "turn_complete" || event.type === "closed") break;
+      }
+      return events;
+    };
+    try {
+      engine.startGreeting("Hello");
+      await vi.advanceTimersByTimeAsync(349);
+      expect(inworldAttempts()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await nextTurn()).toEqual(expect.arrayContaining([{ type: "audio", pcm24k: pcm }, expect.objectContaining({ type: "turn_complete" })]));
+      expect(inworldAttempts()).toBe(2);
+      expect(report).toHaveBeenCalledWith("inworld", "inworld_429");
+      expect(report).toHaveBeenCalledWith("inworld", "inworld_switched_to_google");
+      engine.prompt("Again");
+      expect(await nextTurn()).toContainEqual({ type: "audio", pcm24k: pcm });
+      expect(speak).toHaveBeenCalledTimes(2);
+      expect(inworldAttempts()).toBe(2);
+    } finally {
+      engine.close();
+      vi.useRealTimers();
+    }
+  });
   it.each(["HTTP", "SSE"])("tries a different model on %s 429 without restarting speech or losing tool calls", async format => {
     const primary = format === "SSE" ? sse({ provider: "Google AI Studio", error: { code: 429 } }) : undefined;
     const { engine, requests, socket } = fixture(false, false, undefined, primary ? 0 : 1, undefined, primary);
