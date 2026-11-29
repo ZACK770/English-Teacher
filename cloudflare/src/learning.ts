@@ -12,7 +12,9 @@ export const learningChoices = {
 };
 export const grammarIds = ["present", "past", "future", "questions", "negation", "agreement", "prepositions", "word-order"] as const;
 export type LearningTarget = { id: string; text: string; meaning_he: string; domain: string; level: string; usage_example?: string };
+export type LearningLanguage = "en" | "yi";
 export type LessonPlan = {
+  language?: LearningLanguage;
   level: "beginner" | "intermediate" | "fluent";
   conversation_mode: "guided" | "conversation" | "roleplay";
   correction_policy: "on_request" | "after_answer" | "after_activity";
@@ -29,6 +31,8 @@ export type LessonPlan = {
 const bankDomains: Record<string, string> = { core: "everyday", travel: "travel", work: "career", business: "business", school: "school" };
 const cefrLevels: Record<string, LessonPlan["level"]> = { A1: "beginner", A2: "beginner", B1: "intermediate", B2: "fluent" };
 const targetId = (domain: string, text: string) => domain + "." + text.replace(/ /g, "-");
+const yiddishPrefix = "yi.";
+const targetLanguage = (id: string): LearningLanguage => id.startsWith(yiddishPrefix) ? "yi" : "en";
 const starterTargets: LearningTarget[] = Object.entries(syllabus).flatMap(([domain, words]) => words.map(([text, meaning_he, level, usage_example]) => ({
   id: targetId(domain, text), text, meaning_he, domain, level, usage_example,
 })));
@@ -131,9 +135,10 @@ function order(stats: Map<string, Row>, pool: LearningTarget[], count: number, l
   return pool.map((target, index) => ({ target, index, distance: level && target.level in rank ? Math.abs(rank[level] - rank[target.level]) : 0, score: stats.get(target.id)?.score ?? 50 })).sort((a, b) => a.distance - b.distance || a.score - b.score || a.index - b.index).slice(0, count).map(r => r.target);
 }
 export class LearningStore {
-  constructor(private db: D1Database) {}
+  constructor(private db: D1Database, private language: LearningLanguage = "en") {}
 
   async begin(customerId: string, callId: string, plan: LessonPlan) {
+    if ((plan.language ?? "en") !== this.language || [...plan.vocabulary, ...plan.grammar].some(t => targetLanguage(t.id) !== this.language)) throw new Error("Wrong lesson language");
     await this.db.batch([
       this.db.prepare("INSERT OR IGNORE INTO learning_lessons VALUES (?,?,?,?)").bind(customerId, callId, JSON.stringify(plan), new Date().toISOString()),
       ...(["vocabulary", "grammar"] as const).flatMap(kind => plan[kind].map(t => this.db.prepare("INSERT INTO learning_targets VALUES (?,?,?,?) ON CONFLICT(customer_id,kind,target_id) DO UPDATE SET body=excluded.body").bind(customerId, kind, t.id, JSON.stringify(t)))),
@@ -143,13 +148,19 @@ export class LearningStore {
   async record(customerId: string, callId: string, input: unknown): Promise<boolean> {
     const lesson = await this.db.prepare("SELECT plan_json FROM learning_lessons WHERE customer_id=? AND call_id=?").bind(customerId, callId).first<{ plan_json: string }>();
     if (!lesson) return false;
-    const batch = validateLearningBatch(input, JSON.parse(lesson.plan_json));
+    const plan: LessonPlan = JSON.parse(lesson.plan_json);
+    if ((plan.language ?? "en") !== this.language) return false;
+    const batch = validateLearningBatch(input, plan);
     if (!batch) return false;
     const statements = [
       this.db.prepare("INSERT OR IGNORE INTO learning_batches(customer_id,call_id,activity_id,created_at) VALUES (?,?,?,?)").bind(customerId, callId, batch.activity_id, new Date().toISOString()),
       this.db.prepare("DELETE FROM learning_results WHERE customer_id=? AND call_id=? AND activity_id=?").bind(customerId, callId, batch.activity_id),
       ...batch.vocabulary.map(v => this.db.prepare("INSERT INTO learning_results VALUES (?,?,?,?,?,?)").bind(customerId, callId, batch.activity_id, "vocabulary", v.word_id, v.score)),
       ...batch.grammar.map(v => this.db.prepare("INSERT INTO learning_results VALUES (?,?,?,?,?,?)").bind(customerId, callId, batch.activity_id, "grammar", v.skill_id, v.score)),
+      ...(this.language === "yi" ? [this.db.prepare(`DELETE FROM learning_results
+        WHERE customer_id=? AND call_id=? AND activity_id='practice-1' AND kind='vocabulary' AND target_id IN (
+          SELECT target_id FROM learning_results WHERE customer_id=? AND call_id=? AND activity_id='closing-quiz' AND kind='vocabulary'
+        )`).bind(customerId, callId, customerId, callId)] : []),
     ];
     await this.db.batch(statements);
     return true;
@@ -166,7 +177,8 @@ export class LearningStore {
     ), exposures AS (SELECT e.target_id,SUM(e.count) AS exposures,MAX(CASE WHEN e.count>0 THEN l.created_at END) AS last_exposed
       FROM learning_exposures e JOIN learning_lessons l USING(customer_id,call_id) WHERE e.customer_id=? GROUP BY e.target_id)
     SELECT t.kind,t.target_id,t.body,s.score,COALESCE(s.attempts,0) AS attempts,COALESCE(s.independent_calls,0) AS independent_calls,s.last_practiced,e.last_exposed,COALESCE(e.exposures,0) AS exposures
-    FROM learning_targets t LEFT JOIN scores s USING(kind,target_id) LEFT JOIN exposures e ON t.target_id=e.target_id AND t.kind='vocabulary' WHERE t.customer_id=?`).bind(customerId, customerId, customerId).all<Row>()).results;
+    FROM learning_targets t LEFT JOIN scores s USING(kind,target_id) LEFT JOIN exposures e ON t.target_id=e.target_id AND t.kind='vocabulary'
+    WHERE t.customer_id=? AND (SUBSTR(t.target_id,1,3) = 'yi.') = ?`).bind(customerId, customerId, customerId, Number(this.language === "yi")).all<Row>()).results;
   }
 
   async select(customerId: string, pool: LearningTarget[], count: number, level?: LessonPlan["level"]) {
@@ -231,10 +243,11 @@ export class LearningStore {
   }
 
   async exposures(customerId: string, callId: string, targets: LearningTarget[], text: string) {
-    if (!targets.length) return;
-    await this.db.batch(targets.map(t => {
+    const scoped = targets.filter(t => targetLanguage(t.id) === this.language);
+    if (!scoped.length) return;
+    await this.db.batch(scoped.map(t => {
       const escaped = t.text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+");
-      const count = [...text.matchAll(new RegExp("(?<![a-z])" + escaped + "(?![a-z])", "gi"))].length;
+      const count = this.language === "yi" ? countYiddish(text, t.text) : [...text.matchAll(new RegExp("(?<![a-z])" + escaped + "(?![a-z])", "gi"))].length;
       return this.db.prepare("INSERT INTO learning_exposures VALUES (?,?,?,?) ON CONFLICT(customer_id,call_id,target_id) DO UPDATE SET count=excluded.count").bind(customerId, callId, t.id, count);
     }));
   }
@@ -242,7 +255,9 @@ export class LearningStore {
   async report(customerId: string, pool: LearningTarget[] = vocabularyCatalog) {
     const rows = await this.stats(customerId);
     const known = new Map(rows.map(r => [r.kind + ":" + r.target_id, r]));
-    const targets = new Map<string, LearningTarget & { kind: string }>([...pool.map(t => ["vocabulary:" + t.id, { kind: "vocabulary", ...t }] as const), ...grammarCatalog.map(t => ["grammar:" + t.id, { kind: "grammar", ...t }] as const)]);
+    pool = pool.filter(t => targetLanguage(t.id) === this.language);
+    const grammar = this.language === "en" ? grammarCatalog : [];
+    const targets = new Map<string, LearningTarget & { kind: string }>([...pool.map(t => ["vocabulary:" + t.id, { kind: "vocabulary", ...t }] as const), ...grammar.map(t => ["grammar:" + t.id, { kind: "grammar", ...t }] as const)]);
     for (const r of rows) if (!targets.has(r.kind + ":" + r.target_id)) targets.set(r.kind + ":" + r.target_id, { kind: r.kind, ...JSON.parse(r.body) });
     const items = [...targets.entries()].map(([key, target]) => {
       const r = known.get(key);
@@ -268,7 +283,7 @@ export class LearningStore {
     });
     const latest = await this.db.prepare(`SELECT l.call_id,l.created_at,l.plan_json,
       (SELECT COUNT(*) FROM learning_results r WHERE r.customer_id=l.customer_id AND r.call_id=l.call_id) AS result_count
-      FROM learning_lessons l WHERE l.customer_id=? ORDER BY l.created_at DESC,l.rowid DESC LIMIT 1`).bind(customerId).first<{ call_id: string; created_at: string; plan_json: string; result_count: number }>();
+      FROM learning_lessons l WHERE l.customer_id=? AND COALESCE(json_extract(l.plan_json,'$.language'),'en')=? ORDER BY l.created_at DESC,l.rowid DESC LIMIT 1`).bind(customerId, this.language).first<{ call_id: string; created_at: string; plan_json: string; result_count: number }>();
     const plan: LessonPlan | null = latest ? JSON.parse(latest.plan_json) : null;
     const last_lesson = latest && plan ? {
       call_id: latest.call_id, created_at: latest.created_at, result_count: latest.result_count,
@@ -279,6 +294,13 @@ export class LearningStore {
   }
 
   async history(customerId: string, kind: string, targetId: string) {
+    if (targetLanguage(targetId) !== this.language) return [];
     return (await this.db.prepare(`SELECT r.score,r.call_id,r.activity_id,b.created_at FROM learning_results r JOIN learning_batches b USING(customer_id,call_id,activity_id) WHERE r.customer_id=? AND r.kind=? AND r.target_id=? ORDER BY b.id DESC LIMIT 20`).bind(customerId, kind, targetId).all()).results;
   }
+}
+
+export function countYiddish(text: string, target: string) {
+  const words = (s: string) => s.normalize("NFKD").replace(/\p{M}+/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+  const source = words(text), wanted = words(target);
+  return wanted.length ? source.filter((_, i) => wanted.every((word, j) => source[i + j] === word)).length : 0;
 }

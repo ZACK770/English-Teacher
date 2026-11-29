@@ -2,6 +2,7 @@ import { b64decode, b64encode, concat, FRAME_BYTES, meanSquare, upsample8kTo16k,
 import { normalizedYiddishWav, pcm24kTelephoneFrames, yiddishPcm } from './yiddish-wav';
 import { googleStandardVoices, synthesizeGoogleStandard } from './pbx-pilot-google';
 import { parseStartFrame } from './technoline';
+import { startYiddishLesson, type YiddishLesson } from './yiddish-lesson';
 import type { Env, PilotInterruption } from './env';
 import { resolveTurnTuning, TurnTuningSchema, type TurnTuning } from './turn-tuning';
 import { ChannelBargeIn } from './channel-turn-control';
@@ -80,10 +81,10 @@ async function transcribeTurn(env:Env,pcm:Uint8Array,signal:AbortSignal,mode:Stt
 }
 export const DEFAULT_CHANNEL_PROMPT='You are a calm Hasidic Yiddish language teacher on SpeakCall for a Hebrew-speaking learner. Teach only everyday Yiddish, one short question or example at a time. Use short Hebrew explanations when helpful, and natural Hasidic Yiddish for practice. Do not discuss news, politics, dating, movies, ideological or unrelated topics. Redirect to language practice. Never claim progress you did not observe. Write only the words to be spoken, no markdown. Keep replies under 35 words.';
 type Message={role:'system'|'user'|'assistant';content:string};
-async function teach(env:Env,messages:Message[],signal:AbortSignal,config:Config) {
-  const response=await fetch('https://openrouter.ai/api/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.PBX_PILOT_OPENROUTER_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:config.model||YIDDISH_MODEL,max_tokens:120,...((config.model||YIDDISH_MODEL)===YIDDISH_MODEL?{reasoning:{effort:'none'}}:{}),messages:[{role:'system',content:config.prompt||DEFAULT_CHANNEL_PROMPT},...messages.slice(-12)]}),signal});
+async function teach(env:Env,messages:Message[],signal:AbortSignal,config:Config,lesson?:YiddishLesson) {
+  const response=await fetch('https://openrouter.ai/api/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+env.PBX_PILOT_OPENROUTER_KEY,'Content-Type':'application/json'},body:JSON.stringify({model:config.model||YIDDISH_MODEL,max_tokens:lesson?256:120,...((config.model||YIDDISH_MODEL)===YIDDISH_MODEL?{reasoning:{effort:'none'}}:{}),messages:[{role:'system',content:lesson?[config.prompt||DEFAULT_CHANNEL_PROMPT,lesson.instruction].join('\n\n'):config.prompt||DEFAULT_CHANNEL_PROMPT},...messages.slice(-12)]}),signal});
   if(!response.ok) throw new Error('model_failed');
-  const result=await response.json<{choices?:{message?:{content?:string}}[];usage?:{prompt_tokens?:number;completion_tokens?:number;cost?:number}}>();const text=result.choices?.[0]?.message?.content?.trim().slice(0,600);if(!text)throw new Error('empty_model');return {text,usage:result.usage};
+  const result=await response.json<{choices?:{message?:{content?:string}}[];usage?:{prompt_tokens?:number;completion_tokens?:number;cost?:number}}>();const text=result.choices?.[0]?.message?.content?.trim().slice(0,lesson?2400:600);if(!text)throw new Error('empty_model');return {text,usage:result.usage};
 }
 type ChannelEvent={atMs:number;name:string;detail?:string};
 type ChannelTranscript={atMs:number;direction:'input'|'output';text:string};
@@ -102,7 +103,7 @@ export class YiddishChannel {
   private liveCall:ChannelCall|null=null;
   private lastCall:ChannelCall|null=null;
   private diagnosticAudio=new Map<string,{pcm:Uint8Array;expiresAt:number}>();
-  constructor(private state:DurableObjectState,private env:Env){}
+  constructor(private state:DurableObjectState,private env:Env & { ADMIN_DB?: D1Database }){}
   async fetch(request:Request):Promise<Response>{
     const path=new URL(request.url).pathname;
     if(path==='/registry') {
@@ -183,12 +184,14 @@ export class YiddishChannel {
     let started=false,closed=false,busy=false,ownsCall=false,parts:Uint8Array[]=[],preRoll:Uint8Array[]=[],silence=0,spoken=0,turns=0,startedAt=0,firstAudioMs:number|null=null,outcome='caller_disconnected';let livePhase:LivePhase='connecting',phaseAtMs=0;
     let playback:{controller:AbortController;interrupted:boolean;gate:ChannelBargeIn;candidate:Uint8Array[];candidateSpoken:number}|null=null;
     const abort=new AbortController();const history:Message[]=[];const callId=crypto.randomUUID();
+    let lessonPending:Promise<YiddishLesson|undefined>|undefined;
+    let lastHeardPrompt='';
     const snapshot=():ChannelCall=>({id:callId,startedAt:new Date(startedAt).toISOString(),durationSeconds:Math.round((Date.now()-startedAt)/1000),firstAudioMs,outcome,voice:settings.voice,speech:settings.speech,model:settings.model,turns,livePhase,phaseAtMs,diagnostics:diagnostics.map(copyTurn),compareStt:settings.compareStt,timings:timings.map(t=>({...t})),capture:settings.capture,transcript:[...transcript],events:[...events],metrics:{...metrics},tuning:settings.tuning,endpointMs:settings.endpointMs,interruption:settings.interruption,stt:sttMode});
     const update=()=>{if(started&&!closed)this.liveCall=snapshot();};
     const phase=(value:LivePhase)=>{livePhase=value;phaseAtMs=started?Date.now()-startedAt:0;update();};
     const event=(name:string,detail?:string)=>{if(!started||closed)return;events.push({atMs:Date.now()-startedAt,name,...(detail?{detail}:{})});if(events.length>200)events.shift();update();};
     const recordText=(direction:'input'|'output',text:string)=>{if(settings.capture){transcript.push({atMs:Date.now()-startedAt,direction,text:text.slice(0,1000)});if(transcript.length>60)transcript.shift();}update();};
-    const finish=()=>{if(closed)return;if(ownsCall){for(const d of diagnostics){if(!['complete','interrupted','no_speech','failed'].includes(d.phase))d.phase='interrupted';if(d.shadow?.status==='pending')d.shadow.status='cancelled';}phase('ended');event('call_ended',outcome);}closed=true;abort.abort();playback?.controller.abort();clearTimeout(startTimer);clearTimeout(limitTimer);if(ownsCall){this.active=false;const record=snapshot();this.lastCall=record;this.liveCall=null;this.state.waitUntil(this.state.storage.transaction(async tx=>{const calls=await tx.get<ChannelCall[]>('call_history')??[];await tx.put('call_history',[record,...calls].slice(0,30));}).catch(()=>{}));}try{socket.close(1000,'Call ended');}catch{}};
+    const finish=()=>{if(closed)return;if(ownsCall){for(const d of diagnostics){if(!['complete','interrupted','no_speech','failed'].includes(d.phase))d.phase='interrupted';if(d.shadow?.status==='pending')d.shadow.status='cancelled';}phase('ended');event('call_ended',outcome);}closed=true;abort.abort();playback?.controller.abort();clearTimeout(startTimer);clearTimeout(limitTimer);if(ownsCall){this.active=false;const record=snapshot();this.lastCall=record;this.liveCall=null;this.state.waitUntil(this.state.storage.transaction(async tx=>{const calls=await tx.get<ChannelCall[]>('call_history')??[];await tx.put('call_history',[record,...calls].slice(0,30));}).catch(()=>{}));if(lessonPending)this.state.waitUntil(lessonPending.then(lesson=>lesson?.finish()).catch(()=>{}));}try{socket.close(1000,'Call ended');}catch{}};
     const startTimer=setTimeout(finish,5000),limitTimer=setTimeout(()=>{outcome='time_limit';try{socket.send(JSON.stringify({type:'hangup'}));}finally{finish();}},300000);
     const speak=async(text:string,onFirst?:()=>void)=>{
       const current={controller:new AbortController(),interrupted:false,gate:new ChannelBargeIn(settings.interruption,settings.tuning),candidate:[] as Uint8Array[],candidateSpoken:0};playback=current;
@@ -211,19 +214,26 @@ export class YiddishChannel {
       if(settings.diagnosticAudio&&settings.capture){const key=callId+':'+d.number;this.diagnosticAudio.set(key,{pcm:pcm.slice(),expiresAt:Date.now()+600000});while(this.diagnosticAudio.size>3)this.diagnosticAudio.delete(this.diagnosticAudio.keys().next().value!);}
       phase('transcribing');event('transcription_started',sttMode);
       if(settings.compareStt){const provider=sttMode==='yiddish-tools'?'gemini':'yiddish-tools';d.shadow={provider,status:'pending'};update();const at=Date.now();const task=transcribeTurn(callEnv,pcm,AbortSignal.any([abort.signal,AbortSignal.timeout(30000)]),provider).then(text=>{if(closed)return;d.shadow={provider,status:'complete',ms:Date.now()-at,...(settings.capture?{text:text.slice(0,1000)}:{})};if(provider==='yiddish-tools')metrics.estimatedSttUsd+=Math.ceil(pcm.length/16000/60*10)*0.001;event('shadow_stt_finished',provider+' / '+d.shadow.ms+' ms');}).catch(error=>{if(closed)return;d.shadow={provider,status:'failed',ms:Date.now()-at,error:safeDiagnosticError(error)};update();});this.state.waitUntil(task);}
-      const say=async(text:string)=>{d.phase='synthesizing';setDiagnosticText(d,'ttsText',text,settings.capture);const at=Date.now();phase('synthesizing');const spoken=await speak(text,()=>{metric.ttsFirstMs=Date.now()-at;metric.totalMs=Date.now()-start;d.ttsFirstMs=metric.ttsFirstMs;d.totalMs=metric.totalMs;d.phase='speaking';phase('speaking');event('reply_audio_started',metric.totalMs+' ms');});if(closed)return;d.framesSent=spoken.frames;d.phase=spoken.interrupted?'interrupted':'complete';event('reply_audio_finished',spoken.frames+' frames');};
+      const say=async(text:string)=>{d.phase='synthesizing';setDiagnosticText(d,'ttsText',text,settings.capture);const at=Date.now();phase('synthesizing');const spoken=await speak(text,()=>{metric.ttsFirstMs=Date.now()-at;metric.totalMs=Date.now()-start;d.ttsFirstMs=metric.ttsFirstMs;d.totalMs=metric.totalMs;d.phase='speaking';phase('speaking');event('reply_audio_started',metric.totalMs+' ms');});if(closed)return;d.framesSent=spoken.frames;d.phase=spoken.interrupted?'interrupted':'complete';event('reply_audio_finished',spoken.frames+' frames');return !spoken.interrupted;};
       try{
         let text:string;try{text=await transcribeTurn(callEnv,pcm,abort.signal,sttMode);}catch(error){if(sttMode==='yiddish-tools'||abort.signal.aborted||!callEnv.YIDDISH_TOOLS_API_KEY||(error instanceof Error&&/^(gemini_stt|openrouter_stt)_402/.test(error.message)))throw error;metric.stt='yiddish-tools';d.sttProvider=metric.stt;event('stt_fallback','Yiddish Tools');text=await transcribeTurn(callEnv,pcm,abort.signal,'yiddish-tools');}
         if(closed)return;metric.sttMs=Date.now()-start;d.sttMs=metric.sttMs;setDiagnosticText(d,'sttText',text,settings.capture);if(metric.stt==='yiddish-tools')metrics.estimatedSttUsd+=Math.ceil(pcm.length/16000/60*10)*0.001;event('transcription_finished',metric.sttMs+' ms');
         if(!text){d.phase='no_speech';update();await say('זאָג עס נאָך אַ מאָל, ביטע.');if(!closed)d.phase='no_speech';return;}
-        recordText('input',text);history.push({role:'user',content:text});const modelAt=Date.now();d.phase='thinking';phase('thinking');const reply=await teach(callEnv,history,AbortSignal.any([abort.signal,AbortSignal.timeout(15000)]),config);if(closed)return;metric.modelMs=Date.now()-modelAt;d.modelMs=metric.modelMs;setDiagnosticText(d,'modelText',reply.text,settings.capture);metrics.inputTokens+=reply.usage?.prompt_tokens||0;metrics.outputTokens+=reply.usage?.completion_tokens||0;if(typeof reply.usage?.cost==='number')metrics.modelUsd=(metrics.modelUsd??0)+reply.usage.cost;event('model_finished',metric.modelMs+' ms');history.push({role:'assistant',content:reply.text});await say(reply.text);
+        recordText('input',text);history.push({role:'user',content:text});const lesson=await lessonPending;if(closed)return;
+        const modelAt=Date.now();d.phase='thinking';phase('thinking');const reply=await teach(callEnv,history,AbortSignal.any([abort.signal,AbortSignal.timeout(15000)]),config,lesson);if(closed)return;metric.modelMs=Date.now()-modelAt;d.modelMs=metric.modelMs;
+        const speech=lesson?await lesson.respond(reply.text,text,lastHeardPrompt):reply.text;if(closed)return;
+        setDiagnosticText(d,'modelText',speech,settings.capture);metrics.inputTokens+=reply.usage?.prompt_tokens||0;metrics.outputTokens+=reply.usage?.completion_tokens||0;if(typeof reply.usage?.cost==='number')metrics.modelUsd=(metrics.modelUsd??0)+reply.usage.cost;event('model_finished',metric.modelMs+' ms');
+        if(await say(speech)){lastHeardPrompt=speech;lesson?.heard(speech);}else lastHeardPrompt='';
+        history.push({role:'assistant',content:speech});
       }catch(error){if(!closed){d.phase='failed';d.error=safeDiagnosticError(error);update();await fail(error);}}finally{busy=false;if(!closed)phase('listening');}
     };
     const captureFrame=(frame:Uint8Array,loud:boolean)=>{if(!parts.length&&!loud){preRoll.push(frame);if(preRoll.length>10)preRoll.shift();return;}if(loud){if(!parts.length){parts=preRoll;preRoll=[];}spoken+=20;silence=0;}else if(parts.length)silence+=20;if(loud||parts.length)parts.push(frame);if(!busy&&parts.length&&(silence>=settings.endpointMs||parts.length>=600)){const captured=concat(parts),voicedMs=spoken;parts=[];const valid=spoken>=160;spoken=0;silence=0;if(valid){if(++turns>25){outcome='turn_limit';finish();return;}event('learner_turn_ended');this.state.waitUntil(handle(captured,voicedMs));}}};
     socket.addEventListener('close',finish);socket.addEventListener('error',finish);
     socket.addEventListener('message',eventMessage=>{
       if(closed)return;
-      if(!started){if(typeof eventMessage.data!=='string'){finish();return;}try{parseStartFrame(eventMessage.data,token);}catch{finish();return;}if(this.active){finish();return;}this.active=true;this.diagnosticAudio.clear();ownsCall=true;started=true;startedAt=Date.now();clearTimeout(startTimer);busy=true;phase('greeting');event('call_started',settings.voice+' / '+settings.model);this.state.waitUntil(speak(settings.greeting).then(()=>this.state.storage.delete('last_error')).catch(error=>fail(error)).finally(()=>{busy=false;if(!closed)phase('listening');}));return;}
+      if(!started){if(typeof eventMessage.data!=='string'){finish();return;}let start:ReturnType<typeof parseStartFrame>;try{start=parseStartFrame(eventMessage.data,token);}catch{finish();return;}if(this.active){finish();return;}this.active=true;this.diagnosticAudio.clear();ownsCall=true;started=true;startedAt=Date.now();clearTimeout(startTimer);busy=true;phase('greeting');event('call_started',settings.voice+' / '+settings.model);
+        if(id==='yiddish'&&this.env.ADMIN_DB)lessonPending=startYiddishLesson(this.env.ADMIN_DB,start.caller,callId).catch(()=>{event('learning_unavailable');return undefined;});
+        this.state.waitUntil(speak(settings.greeting).then(()=>this.state.storage.delete('last_error')).catch(error=>fail(error)).finally(()=>{busy=false;if(!closed)phase('listening');}));return;}
       if(typeof eventMessage.data==='string'){try{if(['stop','hangup','end'].includes(JSON.parse(eventMessage.data).type))finish();}catch{}return;}
       if(!(eventMessage.data instanceof ArrayBuffer)||eventMessage.data.byteLength!==FRAME_BYTES)return;
       const frame=new Uint8Array(eventMessage.data),energy=meanSquare(frame);const loud=energy>550**2;

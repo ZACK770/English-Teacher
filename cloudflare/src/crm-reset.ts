@@ -2,6 +2,7 @@
 import { visiblePhone } from "./phone";
 import { drainRecordingDeletions } from "./recordings";
 import { BusinessStore } from "./business";
+import { yiddishMaterialsKind, yiddishPreferencesKey } from "./yiddish-lesson";
 
 type Row = Record<string, any>;
 type Removal = { table: string; where: string; args: unknown[] };
@@ -130,12 +131,12 @@ async function performReset(request: Request, env: Env, person: Row, actor?: { r
   remove("ivr_voicemails", "customer_id=? OR caller_key IN (SELECT value FROM json_each(?))", id, hashJson);
   remove("analytics_attribution", "reference IN (SELECT reference FROM analytics_events WHERE customer_id=? AND reference IS NOT NULL) OR reference=? OR reference IN (SELECT value FROM json_each(?))", id, id, orders);
   remove("analytics_events", "customer_id=?", id);
-  remove("console_settings", `id=? OR id IN (SELECT 'ivr:'||value FROM json_each(?)) OR id IN (SELECT 'ivr:payments:'||value FROM json_each(?))
+  remove("console_settings", `id IN (?,?) OR id IN (SELECT 'ivr:'||value FROM json_each(?)) OR id IN (SELECT 'ivr:payments:'||value FROM json_each(?))
     OR ((id LIKE 'portal-auth:%' OR id LIKE 'portal-email:%' OR id LIKE 'voice-ticket:%') AND
-      (json_extract(body,'$.customerId')=? OR json_extract(body,'$.linkCustomer')=? OR json_extract(body,'$.phone') IN (SELECT value FROM json_each(?)) OR (?<>'' AND json_extract(body,'$.email')=?)))`, "ivr:preferences:" + id, calls, calls, id, id, phoneJson, person.email || "", person.email || "");
-  remove("console_records", `(kind IN ('customers','learner-phone-links') AND id=?) OR kind IN (?,?)
+      (json_extract(body,'$.customerId')=? OR json_extract(body,'$.linkCustomer')=? OR json_extract(body,'$.phone') IN (SELECT value FROM json_each(?)) OR (?<>'' AND json_extract(body,'$.email')=?)))`, "ivr:preferences:" + id, "ivr:" + yiddishPreferencesKey(id), calls, calls, id, id, phoneJson, person.email || "", person.email || "");
+  remove("console_records", `(kind IN ('customers','learner-phone-links') AND id=?) OR kind IN (?,?,?)
     OR (kind IN ('enrollments','ivr-events','ad-entries','sales-followups','learner-phone-links') AND json_extract(body,'$.customer_id')=?)
-    OR (kind='learner-phone-links' AND (id IN (SELECT value FROM json_each(?)) OR json_extract(body,'$.phone') IN (SELECT value FROM json_each(?))))`, id, "learner-teachers:" + id, "learner-materials:" + id, id, linkIds, phoneJson);
+    OR (kind='learner-phone-links' AND (id IN (SELECT value FROM json_each(?)) OR json_extract(body,'$.phone') IN (SELECT value FROM json_each(?))))`, id, "learner-teachers:" + id, "learner-materials:" + id, yiddishMaterialsKind(id), id, linkIds, phoneJson);
   remove("customer_phones", "customer_id=?", id);
   remove("customers", "id=?", id);
 
@@ -171,4 +172,3 @@ async function performReset(request: Request, env: Env, person: Row, actor?: { r
   removals.forEach((r, i) => { deleted[r.table] = (deleted[r.table] || 0) + Number(result[1 + detach.length + i].meta.changes || 0); });
   return Response.json({ id, deleted, r2_objects: r2Objects }, { headers: { "Cache-Control": "no-store" } });
 }
-

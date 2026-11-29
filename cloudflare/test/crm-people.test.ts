@@ -6,6 +6,7 @@ import { type Env } from "../src/env";
 import { deriveStatus, INACTIVE_DAYS, SHORT_SESSION_SECONDS } from "../src/crm-people";
 import worker from "../src/index";
 import { BusinessStore } from "../src/business";
+import { yiddishMaterialsKind, yiddishPreferencesKey } from "../src/yiddish-lesson";
 import { ProgressStore } from "../src/progress";
 import { startAdEntry } from "../src/ad-entry";
 import { sha256Hex } from "../src/env";
@@ -711,9 +712,13 @@ describe("CRM customer reset", () => {
   });
   it("deletes the full linked history in FK-safe order and makes the phone a fresh caller", async () => {
     customer("other", "0507654321");
+    const b = new BusinessStore(env.DB);
+    insert("console_records", { kind: yiddishMaterialsKind("other"), id: "other-list", body: '{"name":"other"}', created_at: now, updated_at: now });
+    await b.saveContext(yiddishPreferencesKey("other"), { material_id: "other-list" });
     const baseline = Object.fromEntries((sql.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map(({ name }) => [name, (sql.prepare(`SELECT COUNT(*) AS n FROM ${name}`).get() as any).n]));
     customer(); session(); planAndSubscription();
-    const b = new BusinessStore(env.DB);
+    insert("console_records", { kind: yiddishMaterialsKind("person1"), id: "old-list", body: "{}", created_at: now, updated_at: now });
+    await b.saveContext(yiddishPreferencesKey("person1"), { material_id: "old-list" });
     await b.savePreference("person1", { plan: { level: "beginner" }, intro_school_seen: true, email: "yael@example.test" });
     await b.savePreference("other", { intro_school_seen: true });
     const phoneHash = await sha256Hex("0501234567");
@@ -772,6 +777,10 @@ describe("CRM customer reset", () => {
     expect(audit.entity_id).toBe("person1"); expect(JSON.parse(audit.action)).toMatchObject({ action: "crm_customer_reset", actor: "bearer", counts: result.deleted });
     expect(audit.action).not.toContain("0501234567");
     expect(await b.setting("economics")).toEqual({ usd_ils: 4 });
+    expect(await b.list(yiddishMaterialsKind("person1"))).toEqual([]);
+    expect(await b.loadContext(yiddishPreferencesKey("person1"))).toEqual({});
+    expect(await b.record(yiddishMaterialsKind("other"), "other-list")).toEqual({ name: "other" });
+    expect(await b.loadContext(yiddishPreferencesKey("other"))).toEqual({ material_id: "other-list" });
     expect(await b.loadContext("preferences:other")).toEqual({ intro_school_seen: true });
     expect(sql.prepare("SELECT used FROM api_quota").get()).toMatchObject({ used: 10 });
     const freshId = await b.identifyCall("+972501234567", "fresh-call", "ivr");
