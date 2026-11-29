@@ -79,14 +79,20 @@ export function successSceneInstruction(plan: LessonPlan): string {
     goal: u.goal, focus: u.targetIds.map(id => byId.get(id)),
   }));
   if (!units.length) return "";
+  const hasReview = plan.review_vocabulary_ids?.some(id => byId.has(id));
   return [
     "SUCCESS-ORIENTED TEACHING (presentation only; keep all assigned targets, assessment and learner preferences unchanged):",
     "Use these connected mini-goals as a flexible guide, not a script: " + JSON.stringify(units) + ".",
-    "Start practice with one appealing achievable ability in Hebrew (what the learner will be able to do), optionally demonstrate a short English utterance and welcome not understanding it yet. No guaranteed mastery.",
+    hasReview
+      ? "Start practice with the cold recall above, without giving the English answer. State the concrete mini-goal in Hebrew on the first turn after cold recall, before teaching new words."
+      : "State the concrete mini-goal in Hebrew on the first practice turn, before any English example or exercise.",
+    'Name one appealing, achievable action from the mini-goal (e.g. "נתרגל איך להזמין קפה בנימוס"), not a generic announcement like "נתרגל שיחה". Then you may demonstrate a short English utterance and welcome not understanding it yet. No guaranteed mastery.',
     plan.level === "beginner"
       ? "For unfamiliar language, teach meaning and model a usable sentence frame first. Then invite one tiny completion or substitution, then an unaided retrieval and a short purposeful exchange. Never require inventing a scenario or free sentence before the learner has the language; skip scaffolding when already demonstrated."
       : "Use a compelling real conversation goal; model unfamiliar expressions only as needed, then invite independent, level-appropriate use. Avoid basic drills when the learner can converse.",
     "If the existing lesson coach gives a local hint, use it to choose the next small step within the current goal. Keep each turn short. Give specific truthful encouragement that names what the learner actually accomplished; distinguish copying, supported practice and independent use. After success, respond in character as a real conversation partner, then connect it to the next target. If stuck, change the task rather than cycling praise or demands.",
+    'Praise only by naming what the learner actually said and what it accomplished. Never give standalone generic praise like "כל הכבוד", "מצוין", or "great", and do not praise mere repetition.',
+    "Never score immediate repetition of a model utterance, even if correct. Keep assessment tool calls, tool syntax and scores out of spoken text.",
     "Use familiar ungraded support words freely. Do not squeeze unrelated targets into one story; move naturally to another mini-goal. Cover the remaining assigned targets as time permits, without claiming unattempted words were learned. Preserve the selected closing activity, correction timing, restricted-content rules, and immediate stop requests.",
   ].join("\n");
 }

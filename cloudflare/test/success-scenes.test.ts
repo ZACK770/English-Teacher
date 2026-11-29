@@ -32,6 +32,11 @@ describe("curriculum-preserving success scenes", () => {
     const p = plan([target("coffee"),target("water")]);
     const text = lessonInstruction(p,true);
     expect(text).toContain("order a drink politely");
+    expect(text).toContain("State the concrete mini-goal in Hebrew on the first practice turn, before any English example or exercise.");
+    expect(text).toContain("Praise only by naming what the learner actually said and what it accomplished.");
+    expect(text).toContain("do not praise mere repetition");
+    expect(text).toContain("Never score immediate repetition of a model utterance, even if correct.");
+    expect(text).toContain("Keep assessment tool calls, tool syntax and scores out of spoken text.");
     expect(text).toContain("Never require inventing a scenario");
     expect(text).toContain("CLOSING: a brief direct quiz");
     expect(text).toContain("During the activity");
@@ -39,5 +44,12 @@ describe("curriculum-preserving success scenes", () => {
     expect(lessonInstruction(p,false)).not.toContain("SUCCESS-ORIENTED");
     expect(successSceneInstruction({...p,language:"yi"})).toBe("");
     expect(successSceneInstruction(plan([]))).toBe("");
+  });
+  it("puts cold recall before the concrete goal when review is assigned", () => {
+    const p = { ...plan([target("coffee"), target("water")]), review_vocabulary_ids: ["coffee"] };
+    const text = lessonInstruction(p, true);
+    expect(text).toContain('REVIEW FROM PRIOR LESSONS (IDs, not proof of mastery): ["coffee"]');
+    expect(text).toContain("Start practice with the cold recall above, without giving the English answer. State the concrete mini-goal in Hebrew on the first turn after cold recall");
+    expect(text).not.toContain("on the first practice turn, before any English example or exercise");
   });
 });
