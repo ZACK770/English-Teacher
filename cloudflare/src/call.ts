@@ -153,6 +153,7 @@ export class CallSession {
     server.accept();
     this.browserTrial = true;
     let session: TutorSession | undefined;
+    let incoming = Promise.resolve();
     let starting = false;
     let closed = false;
     const finish = () => { if (!closed) { closed = true; this.browserTrial = false; } };
@@ -161,7 +162,12 @@ export class CallSession {
     server.addEventListener("message", event => {
       if (closed) return;
       if (session) {
-        if (typeof event.data === "string" || event.data instanceof ArrayBuffer) session.receive(event.data);
+        const active = session;
+        incoming = incoming.then(async () => {
+          const data: unknown = event.data;
+          if (typeof data === "string" || data instanceof ArrayBuffer) active.receive(data);
+          else if (data instanceof Blob) active.receive(await data.arrayBuffer());
+        }).catch(() => active.stop("invalid_audio_frame"));
         return;
       }
       if (starting) return;
