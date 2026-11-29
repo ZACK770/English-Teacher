@@ -375,7 +375,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   }
   withRecordedAudio(result, s.publicBaseUrl);
   const inputs = Object.fromEntries(Object.entries(p).filter(([key]) => key.startsWith("isaac") || key === "FILEID_isaacMessage").map(([key, value]) => [key, value.slice(0, 200)]));
-  await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, input: inputs, output: result, finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
+  await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, extension: path, input: inputs, output: result, finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
     .catch(() => console.warn("Technoline IVR event could not be saved"));
   return result;
 }

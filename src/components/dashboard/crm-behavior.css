@@ -10,3 +10,45 @@
 .crm-behavior-axis, .crm-behavior-bars li div { display: flex; justify-content: space-between; }
 .crm-behavior-bars { list-style: none; padding: 0; display: grid; gap: .65rem; }
 .crm-behavior-bars svg { display: block; width: 100%; height: .55rem; border-radius: 1rem; }
+.crm-behavior { --analytics-ink: #163c36; --analytics-muted: #4c645e; --analytics-edge: #dce8e3; }
+.crm-analytics-hero { color: #fff; background: linear-gradient(115deg, #193b5b, #10574e 65%, #083f39); padding: clamp(1.25rem, 4vw, 2.4rem); border-radius: 1rem; }
+.crm-analytics-hero .crm-eyebrow { color: #a1e2d5; margin-bottom: .5rem; }
+.crm-analytics-hero h1 { color: inherit; margin: 0 0 .4rem; font-size: clamp(1.7rem, 4vw, 2.5rem); line-height: 1.25; }
+.crm-analytics-hero p { margin: 0; color: #e0f1ee; }
+.crm-behavior-filters { background: #fff; border: 1px solid var(--analytics-edge); border-radius: .75rem; padding: .85rem 1rem; }
+.crm-behavior-filters label { flex: 1 1 8rem; min-width: 0; font-weight: 650; font-size: .9rem; }
+.crm-behavior-filters input, .crm-behavior-filters select { width: 100%; min-width: 0; min-height: 2.45rem; font-weight: 400; }
+.crm-behavior-filters button { min-height: 2.45rem; }
+.crm-analytics-scope { margin: -.45rem .25rem 0; font-size: .85rem; }
+.crm-analytics-nav { display: flex; flex-wrap: wrap; gap: .4rem; border-bottom: 1px solid var(--analytics-edge); padding-bottom: .5rem; }
+.crm-analytics-nav button { border-radius: .55rem; padding: .45rem .85rem; color: var(--analytics-ink); font-weight: 650; }
+.crm-analytics-nav button[aria-pressed="true"] { color: #064b42; background: #dbf2e9; }
+.crm-analytics-nav button:focus-visible, .crm-analytics-nav button:hover { outline: 2px solid #198273; outline-offset: 2px; }
+.crm-behavior-kpis { grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+.crm-behavior-kpis div { box-shadow: 0 2px 4px #15352c09; border-top: 3px solid #2d9d8b; padding: .85rem; }
+.crm-behavior-kpis strong { color: var(--analytics-ink); font-variant-numeric: tabular-nums; }
+.crm-behavior-kpis small, .crm-analytics-insight small { color: var(--analytics-muted); }
+.crm-analytics-insight { display: flex; align-items: baseline; flex-wrap: wrap; gap: .7rem 1.8rem; border-radius: .75rem; background: #e9f5f0; border: 1px solid #c8e5d8; padding: .85rem 1rem; }
+.crm-analytics-insight h2 { font-size: 1.12rem; font-weight: 750; margin: 0; }
+.crm-analytics-insight ul { margin: 0; padding-inline-start: 1.1rem; }
+.crm-behavior .crm-analytics-grid { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
+.crm-behavior .crm-panel-title { font-size: 1.05rem; font-weight: 750; }
+.crm-behavior-legend { display: flex; gap: .85rem; color: #06796a; font-size: .85rem; }
+.crm-behavior-legend span + span { color: #5345ab; }
+.crm-heat-scroll { overflow-x: auto; }
+.crm-heat { width: 100%; min-width: 23rem; border-spacing: .13rem; border-collapse: separate; table-layout: fixed; }
+.crm-heat caption { caption-side: bottom; text-align: right; margin-top: .35rem; font-size: .8rem; }
+.crm-behavior .crm-heat th, .crm-behavior .crm-heat td { min-width: 0; padding: 0; height: .8rem; font-size: .65rem; text-align: center; border: 0; }
+.crm-behavior .crm-heat td { background-color: #edf3f1; border-radius: .16rem; }
+.crm-behavior meter { display: block; width: 100%; min-width: 4rem; height: .7rem; accent-color: #147c6d; }
+.crm-web-report { display: grid; gap: .85rem; }
+.crm-ivr-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .65rem; }
+.crm-ivr-totals div { display: grid; align-content: start; padding: .65rem; background: #eaf5f2; border-radius: .55rem; }
+.crm-ivr-totals strong { font-size: 1.2rem; color: var(--analytics-ink); }
+.crm-ivr-paths, .crm-ivr-paths ol { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.crm-ivr-paths > li { display: flex; align-items: center; justify-content: space-between; gap: .65rem; border-bottom: 1px solid var(--analytics-edge); padding: .45rem 0; }
+.crm-ivr-paths ol { display: flex; flex-wrap: wrap; gap: .3rem; }
+.crm-ivr-paths ol li { display: flex; align-items: center; gap: .3rem; }
+.crm-ivr-paths ol b { border-radius: .35rem; background: #edf6f2; padding: .18rem .45rem; }
+.crm-ivr-paths > li > strong { white-space: nowrap; }
+@media (max-width: 850px) { .crm-behavior .crm-analytics-grid { grid-template-columns: minmax(0, 1fr); } }

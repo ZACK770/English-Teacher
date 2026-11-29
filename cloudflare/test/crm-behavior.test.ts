@@ -3,7 +3,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { URL as FileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import type { crmBehavior } from "../src/crm-behavior";
 import type { Env } from "../src/env";
+
+type UnifiedReport = Extract<Awaited<ReturnType<typeof crmBehavior>>, { heatmap: number[][] }>;
 
 let sql: DatabaseSync, env: Env;
 const at = "2026-06-15T10:00:00.000Z", later = "2026-06-15T11:00:00.000Z";
@@ -74,6 +77,29 @@ it("requires admin and rejects invalid and oversized filter values", async () =>
   expect((await get("&campaign=" + "x".repeat(201))).status).toBe(422);
   expect((await worker.fetch(new Request("https://speakool.net/v1/admin/crm/analytics?report=behavior&start=2026-01-01&end=2026-06-15",
     { headers: { Authorization: "Bearer test-crm-behavior" } }), env)).status).toBe(422);
+});
+
+it("compares equal periods and summarizes measured phone activity without counting QA or hangups", async () => {
+  customer("learner"); customer("qa", "qa-test");
+  lesson("a", "learner", "phone"); lesson("prior", "learner", "phone", "2026-06-13T10:00:00.000Z");
+  const event = sql.prepare("INSERT INTO console_records VALUES (?,?,?,?,?)");
+  const ivr = (id: string, call: string, route: string, time: string, extra = {}) =>
+    event.run("ivr-events", id, JSON.stringify({ call_id: call, customer_id: "learner", route, ...extra }), time, time);
+  ivr("a-main", "a", "main", at, { input: { isaacMain: "3" }, extension: "/" });
+  ivr("a-sales", "a", "sales", later, { extension: "/3" });
+  ivr("a-end", "a", "sales", later, { finished: true });
+  ivr("b-main", "b", "main", later);
+  ivr("qa", "q", "sales", later, { customer_id: "qa" });
+  event.run("ad-entries", "ad", JSON.stringify({ call_id: "a", customer_id: "learner", campaign: "radio", new_caller: false }), at, at);
+  const report = await (await get("&detail=unified")).json() as UnifiedReport;
+  expect(report.previous).toMatchObject({ start: "2026-06-12", end: "2026-06-13", totals: { calls: 1 }, phone: { calls: 1 } });
+  expect(report.heatmap[1][13]).toBe(1);
+  expect(report.ivr).toMatchObject({ calls: 2, packages: 1, repeatCallers: 1, repeatAdCallers: 1,
+    choices: [{ label: "main:isaacMain:3", count: 1 }] });
+  expect(report.ivr.paths).toContainEqual({ label: "main → sales", count: 1 });
+  expect(report.ivr.extensions).toContainEqual({ label: "", count: 1 });
+  const web = await (await get("&detail=unified&channel=web")).json() as UnifiedReport;
+  expect(web.ivr).toMatchObject({ calls: 0, repeatCallbacks: null });
 });
 
 it("retains routed phone traffic and later payments under the recorded campaign", async () => {

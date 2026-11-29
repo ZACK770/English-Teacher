@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { Megaphone } from 'lucide-react';
-import { portalRequest } from '../portal/portalApi';
 
 type CampaignRow = { campaign: string; calls: number; new_callers: number; returning_callers: number; lessons_booked: number; emails: number; payment_links: number };
 type Followup = { id: string; type: string; campaign: string; customer_id: string; phone?: string; at: string; scheduled_at?: string; plan_id?: string; channel?: string; email?: string; link?: string; day?: string; part_of_day?: string };
@@ -19,33 +18,33 @@ export function followupText(f: Followup) {
   return `לשלוח קישור תשלום (${f.channel === 'sms' ? 'SMS' : 'מייל'}) למסלול ${f.plan_id}: ${f.link}`;
 }
 
-export const AdCampaignsPanel: React.FC = () => {
+export const AdCampaignsPanel: React.FC<{ request: <T>(path: string, init?: RequestInit) => Promise<T> }> = ({ request }) => {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    let live = true;
-    portalRequest<Report>('/v1/admin/ad-campaigns', '')
-      .then(r => { if (live) { setReport(r); setError(''); } })
-      .catch(() => { if (live) setError('לא הצלחנו לטעון את נתוני הפרסומות. יש לבדוק את מפתח הניהול.'); });
-    return () => { live = false; };
-  }, []);
+    const controller = new AbortController();
+    request<Report>('/v1/admin/ad-campaigns', { signal: controller.signal })
+      .then(r => { if (!controller.signal.aborted) { setReport(r); setError(''); } })
+      .catch(() => { if (!controller.signal.aborted) setError('לא הצלחנו לטעון את נתוני הפרסומות.'); });
+    return () => controller.abort();
+  }, [request]);
 
   return (
-    <section className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+    <section className="crm-web-report">
       <h2 className="text-lg font-black text-[#172b35] flex items-center gap-2"><Megaphone className="w-5 h-5 text-[#137c69]" />מתקשרים מפרסומת (הקישו 1)</h2>
-      {error && <p className="text-sm text-red-700">{error}</p>}
+      {error ? <p role="alert">{error}</p> : !report && <p role="status">טוענים נתונים…</p>}
       {report && (report.campaigns.length === 0
         ? <p className="text-sm text-slate-500">עדיין אין שיחות מפרסומת.</p>
         : (
-          <table className="w-full text-sm text-right">
+          <div className="crm-table-scroll"><table className="w-full text-sm text-right">
             <thead className="text-slate-500"><tr><th>קמפיין</th><th>שיחות</th><th>חדשים</th><th>חוזרים</th><th>שיעורים שנקבעו</th><th>מיילים</th><th>בקשות קישור תשלום</th></tr></thead>
             <tbody>
               {report.campaigns.map(r => (
                 <tr key={r.campaign} className="border-t border-slate-100"><td className="font-bold">{r.campaign}</td><td>{r.calls}</td><td>{r.new_callers}</td><td>{r.returning_callers}</td><td>{r.lessons_booked}</td><td>{r.emails}</td><td>{r.payment_links}</td></tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         ))}
       {report && report.followups.length > 0 && (
         <div className="space-y-2">

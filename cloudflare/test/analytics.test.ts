@@ -33,6 +33,14 @@ const request = (path: string, body?: unknown, headers: Record<string, string> =
 }), env);
 
 describe("analytics ingestion and funnel", () => {
+  it("filters the web funnel by measured first-touch source and campaign", async () => {
+    await conversion(env, "purchase", attribution, "purchase-a", "real", 100);
+    await conversion(env, "purchase", { ...attribution, first_touch: { ...attribution.first_touch, utm_source: "newsletter", utm_campaign: "winter" } }, "purchase-b", "real", 60);
+    const headers = { Authorization: "Bearer analytics-admin-test" };
+    const response = await request("/v1/admin/analytics?source=newsletter&campaign=winter", undefined, headers);
+    expect(await response.json()).toMatchObject({ rows: [{ utm_source: "newsletter", utm_campaign: "winter", revenue: 60 }] });
+    expect((await request("/v1/admin/analytics?source=" + "s".repeat(201), undefined, headers)).status).toBe(422);
+  });
   it("excludes QA conversions and their linked anonymous visitor from the funnel", async () => {
     const at = new Date().toISOString();
     sql.prepare("INSERT INTO customers(id,source,created_at,updated_at) VALUES ('qa','qa-test',?,?)").run(at, at);

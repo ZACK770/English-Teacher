@@ -53,6 +53,20 @@ describe("CRM teacher settings and trial reset", () => {
   });
 });
 
+it.each(["analytics", "site", "ads", "returning"])("opens %s in the unified analytics workspace without duplicate navigation", view => {
+  const params = Object.getOwnPropertyDescriptor(location, "search");
+  Object.defineProperty(location, "search", { configurable: true, value: "?view=" + view });
+  try {
+    const page = renderToStaticMarkup(createElement(CrmPage));
+    expect(page).toContain("אנליטיקה ופעילות");
+    expect(page).toContain('href="/dashboard/crm?view=analytics" aria-current="page"');
+    for (const duplicate of ["site", "ads", "returning"]) expect(page).not.toContain('href="/dashboard/crm?view=' + duplicate + '"');
+  } finally {
+    if (params) Object.defineProperty(location, "search", params);
+    else delete location.search;
+  }
+});
+
 describe("CRM physical call grouping", () => {
   it("groups multiple suffixed bot sessions with their IVR/ad call under a single heading", () => {
     const html = renderJourney([

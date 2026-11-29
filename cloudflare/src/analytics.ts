@@ -90,7 +90,9 @@ export async function analyticsSummary(request: Request, env: Env) {
   const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v => !isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v);
   const start = query.get("start") || new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
   const end = query.get("end") || new Date().toISOString().slice(0, 10);
+  const source = query.get("source") ?? "", campaign = query.get("campaign") ?? "";
   if (!date.safeParse(start).success || !date.safeParse(end).success || start > end || Date.parse(end) - Date.parse(start) > 366 * 86400000) throw new HttpError(422, "Invalid date range (maximum 366 days)");
+  if (source.length > 200 || campaign.length > 200) throw new HttpError(422, "Invalid source or campaign");
   const rows = (await env.DB.prepare(`WITH attributed AS (
     SELECT e.*,COALESCE(e.customer_id,(SELECT customer_id FROM payment_orders WHERE id=e.order_id),
       (SELECT customer_id FROM payment_orders WHERE id=e.reference)) AS owner_id
@@ -105,10 +107,12 @@ export async function analyticsSummary(request: Request, env: Env) {
     COUNT(DISTINCT CASE WHEN origin='server' AND event='purchase' THEN reference END) AS purchases,
     COALESCE(SUM(CASE WHEN origin='server' AND event='purchase' THEN value ELSE 0 END),0) AS revenue
     FROM attributed e WHERE ts>=? AND ts<?
+    AND (?='' OR COALESCE(NULLIF(json_extract(first_touch,'$.utm_source'),''),'direct')=?)
+    AND (?='' OR COALESCE(NULLIF(json_extract(first_touch,'$.utm_campaign'),''),NULLIF(json_extract(first_touch,'$.campaign'),''),'(none)')=?)
     AND NOT ${qaCustomerSql("e.owner_id")}
     AND (e.owner_id IS NOT NULL OR e.visitor_id NOT IN (SELECT visitor_id FROM attributed identified WHERE ${qaCustomerSql("identified.owner_id")}))
     GROUP BY 1,2 ORDER BY visitors DESC LIMIT 500`)
-    .bind(start + "T00:00:00.000Z", new Date(Date.parse(end) + 86400000).toISOString()).all<Record<string, string | number>>()).results;
+    .bind(start + "T00:00:00.000Z", new Date(Date.parse(end) + 86400000).toISOString(), source, source, campaign, campaign).all<Record<string, string | number>>()).results;
   return Response.json({ start, end, currency: "ILS", rows: rows.map(r => ({ ...r,
     lead_rate: Number(r.leads) / Number(r.visitors), signup_rate: Number(r.signups) / Number(r.visitors),
     checkout_rate: Number(r.checkouts) / Number(r.visitors), purchase_rate: Number(r.purchases) / Number(r.visitors),

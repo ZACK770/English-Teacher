@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { LayoutDashboard, Users, Phone, Wallet, AudioLines, BookOpen, BarChart3, Megaphone, MessageSquare, ListChecks, Search, Menu, ChevronLeft, Activity, SlidersHorizontal } from 'lucide-react';
+import { LayoutDashboard, Users, Phone, Wallet, AudioLines, BookOpen, BarChart3, MessageSquare, ListChecks, Search, Menu, ChevronLeft } from 'lucide-react';
 
 const groups = [
   { name: 'סביבת עבודה', items: [['today','לטיפול היום',LayoutDashboard],['people','לקוחות',Users],['active-calls','שיחות פעילות',Phone],['messages','הודעות ושירות',MessageSquare],['payments','תשלומים והוראות קבע',Wallet]] },
-  { name: 'הוראה וקול', items: [['teachers','תבניות מורה',BookOpen],['voice-lab','מעבדת הקול',AudioLines],['returning','תרגול והתמדה',Activity],['call-reviews','סקירת שיחות',ListChecks]] },
-  { name: 'ניהול וצמיחה', items: [['ads','פרסומות ומעקב',Megaphone],['analytics','פעילות בית הספר',BarChart3],['costs','עלויות ותובנות',Wallet],['site','אנליטיקת אתר',SlidersHorizontal]] },
+  { name: 'הוראה וקול', items: [['teachers','תבניות מורה',BookOpen],['voice-lab','מעבדת הקול',AudioLines],['call-reviews','סקירת שיחות',ListChecks]] },
+  { name: 'ניהול וצמיחה', items: [['analytics','אנליטיקה ופעילות',BarChart3],['costs','עלויות ותובנות',Wallet]] },
 ] as const;
 export const workspaceTitles = Object.fromEntries(groups.flatMap(group => group.items.map(([key,label]) => [key,label])));
 
