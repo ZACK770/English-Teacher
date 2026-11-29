@@ -10,6 +10,10 @@ describe("natural spoken Hebrew", () => {
     expect(spokenHebrewText("מרים, תודה.")).toBe("מִרְיָם, תודה.");
     expect(spokenHebrewText("הוא מרים כוס.")).toBe("הוא מרים כוס.");
   });
+  it("removes paired Markdown emphasis before speech without removing the words", () => {
+    expect(spokenHebrewText("Try **competency** and __job title__.")).toBe("Try competency and job title.");
+    expect(spokenHebrewText("2 * 3 = 6")).toBe("2 * 3 = 6");
+  });
   it("does not change English lesson content, URLs or unrelated slash punctuation", () => {
     const text = "Say he/she, and visit https://example.com/a/b. 1/2.";
     expect(spokenHebrewText(text)).toBe(text);

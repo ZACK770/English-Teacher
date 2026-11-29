@@ -39,6 +39,9 @@ describe("curriculum-preserving success scenes", () => {
     expect(text).toContain("do not praise mere repetition");
     expect(text).toContain("The scene itself is the strongest praise");
     expect(text).toContain("Keep praise to a few words");
+    expect(text).toContain("usually under 25 spoken words");
+    expect(text).toContain("Let the learner speak more than you");
+    expect(text).toContain("Deepen the exchange before naturally bringing in the next assigned target");
     expect(text).toContain("Never score immediate repetition of a model utterance, even if correct.");
     expect(text).toContain("Keep assessment tool calls, tool syntax and scores out of spoken text.");
     expect(text).toContain("Never require inventing a scenario");
