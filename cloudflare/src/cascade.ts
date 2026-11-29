@@ -153,7 +153,7 @@ export class CascadeLive {
     private readonly config: CascadeConfig,
     setup: Setup,
     private readonly request: typeof fetch = (input, init) => globalThis.fetch(input, init),
-    private readonly coach?: TranscriptCoach,
+    private coach?: TranscriptCoach,
     private readonly tutorPlaybackDrained: () => boolean = () => true,
     private readonly semantic?: { model: string; mode: "shadow" | "active" },
     private readonly fallback?: CascadeFallback,
@@ -371,6 +371,11 @@ export class CascadeLive {
   }
 
   startGreeting(text: string) { this.prompt(text); }
+  restoreConversation(previous: CascadeLive) {
+    this.history.push(...previous.history);
+    this.context.push(...previous.context);
+    this.coach = previous.coach;
+  }
   addContext(text: string) { this.context.push(text); }
   prompt(text: string) { this.launch(text); }
   updateCoachDelivery(plan: Pick<LessonPlan, "level" | "conversation_mode" | "correction_policy">) { this.coach?.updateDelivery(plan); }
