@@ -4,9 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "node ../scripts/deploy-worker.mjs",
     "typecheck": "tsc --noEmit",
-    "build:check": "wrangler deploy --dry-run --assets ../app/static --outdir .wrangler/build",
+    "build:check": "node ../scripts/deploy-worker.mjs --build-check",
     "test": "vitest run"
   },
   "devDependencies": {

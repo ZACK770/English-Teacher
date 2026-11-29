@@ -1,5 +1,23 @@
 # פריסה ב־Render
 
+## Production Worker deployment
+
+In the [english-engine Workers Builds settings](https://dash.cloudflare.com/da53b4cd888030bba791621ea1a39f8c/workers/services/view/english-engine/production/settings),
+set the root directory to the repository root, the build command to `npm run build`,
+the production branch to `cloudflare-engine`, and the production deploy command to
+`npm run deploy`. Make sure the build environment exposes `CLOUDFLARE_API_TOKEN`
+with access to read english-engine versions/deployments and deploy it. Direct Wrangler
+deploy commands are rejected by the Wrangler build hook. For a local dry run, use
+`npm run deploy -- --dry-run`; it uploads nothing and does not require a token.
+
+The deploy script records the Git SHA on the uploaded Worker version and blocks
+production deployment unless every live SHA is an ancestor of the checked-out
+revision. For the first deployment from a verified untagged version only, set
+`ENGLISH_ENGINE_BOOTSTRAP_VERSION` to that exact live version ID in the **build**
+environment, then remove it after the tagged deploy. Do not use this for normal
+deploys. If another deployment changes the live version first, the old ID does
+not authorize the new version.
+
 ## מגבלות Gemini ב־SpeakCall (Cloudflare)
 
 Worker secrets: `GEMINI_API_KEY` is the default Gemini key. Optionally set

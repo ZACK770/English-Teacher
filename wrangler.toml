@@ -5,6 +5,10 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 keep_vars = true
 
+[build]
+command = "node scripts/deploy-worker.mjs --require-wrapper"
+cwd = "."
+
 [vars]
 SALES_OFFER_EXTENSION_ID = "14341"
 SALES_OFFER_MODE = "on"
