@@ -11,6 +11,7 @@ import { adultControls, controlsFromSettings, type TutorControls } from "./contr
 import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
 import { GeminiLive, type ToolCall } from "./gemini";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "./cascade";
+import { googleFallbackSpeech, whisperTurn } from "./cascade-fallback";
 import { coachMode, TranscriptCoach } from "./lesson-coach";
 import { pilotLog } from "./pbx-pilot-log";
 import { geminiKeyForCall, hasPaidReceipt } from "./gemini-key";
@@ -835,7 +836,16 @@ export class TutorSession {
     const model = this.env.LESSON_COACH_SEMANTIC_MODEL?.trim();
     const semantic = coach && this.controls?.store_transcripts && semanticMode && model
       ? { model, mode: mode === "active" ? semanticMode : "shadow" as const } : undefined;
-    return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic);
+    const ai = this.env.AI;
+    const fallback = this.env.PBX_CASCADE_PILOT === "1" ? undefined : {
+      transcribe: ai ? (pcm: Uint8Array, signal: AbortSignal) => whisperTurn(ai, pcm, signal) : undefined,
+      speak: this.env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON
+        ? (text: string, signal: AbortSignal) => googleFallbackSpeech(this.env, text, signal, this.cascadeConfig?.speed) : undefined,
+      report: (provider: string, reason: string) => {
+        void this.latency("cascade_speech_recovery", { provider, reason }).catch(() => {});
+      },
+    };
+    return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback);
   }
 
   private async reconnectGemini(preservePlayback = false) {

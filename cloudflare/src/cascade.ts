@@ -2,7 +2,7 @@ import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
 import { b64decode, concat, meanSquare } from "./audio";
 import { synthesizeGoogleStandard } from "./pbx-pilot-google";
 import type { PilotInterruption } from "./env";
-import { AsyncQueue } from "./async";
+import { AsyncQueue, sleep } from "./async";
 import type { GeminiEvent, ToolCall } from "./gemini";
 import type { TranscriptCoach, CoachDecision } from "./lesson-coach";
 import type { LessonPlan } from "./learning";
@@ -36,6 +36,11 @@ type Setup = {
   };
 };
 type GeneratedTool = { id: string; type: "function"; function: { name: string; arguments: string } };
+type CascadeFallback = {
+  transcribe?: (pcm: Uint8Array, signal: AbortSignal) => Promise<string>;
+  speak?: (text: string, signal: AbortSignal) => Promise<Uint8Array>;
+  report: (provider: "soniox" | "inworld" | "whisper", reason: string) => void;
+};
 
 // Acoustic evidence alone needs sustained sound; recognized speech may interrupt sooner.
 const RECOGNIZED_SPEECH_SECONDS = 0.09;
@@ -45,6 +50,7 @@ const STT_URL = "https://stt-rt.soniox.com/transcribe-websocket";
 const LLM_URL = "https://openrouter.ai/api/v1/chat/completions";
 const SPEECH_URL = "https://api.inworld.ai/tts/v1/voice:stream";
 const RATE_LIMIT_NOTICE = "יש עומס רגעי. אפשר לנסות שוב בעוד רגע.";
+const TRANSCRIPTION_NOTICE = "לא הצלחתי לשמוע. אפשר לחזור על מה שאמרת?";
 
 async function* lines(response: Response): AsyncGenerator<string> {
   if (!response.body) throw new Error("empty_body");
@@ -107,6 +113,7 @@ export class CascadeLive {
   private closed = false;
   private closureReason?: string;
   private learnerText = "";
+  private learnerEndMs = 0;
   private speechFrames = 0;
   private audioUntil = 0;
   private learnerActive = false;
@@ -114,6 +121,19 @@ export class CascadeLive {
   private lastLoud = 0;
   private holdOutputForInterrupt = false;
   private candidateSuppressed = false;
+  private readonly lifetime = new AbortController();
+  private sonioxRetried = false;
+  private audioBackup: Uint8Array[] = [];
+  private backupBytes = 0;
+  private sonioxAudioBytes = 0;
+  private whisper = false;
+  private whisperFrames: Uint8Array[] = [];
+  private whisperBytes = 0;
+  private whisperSpeechBytes = 0;
+  private whisperSilenceBytes = 0;
+  private whisperPending = 0;
+  private whisperQueue = Promise.resolve();
+  private googleFallback = false;
 
   private get adaptive() {
     return this.config.interruption === "adaptive" || this.config.interruption === "adaptive_clear";
@@ -136,29 +156,43 @@ export class CascadeLive {
     private readonly coach?: TranscriptCoach,
     private readonly tutorPlaybackDrained: () => boolean = () => true,
     private readonly semantic?: { model: string; mode: "shadow" | "active" },
+    private readonly fallback?: CascadeFallback,
   ) {
     this.setup = setup.setup ?? {};
     this.tuning = resolveTurnTuning(config.tuning);
   }
 
   async connect(timeoutMs = 10000) {
+    try {
+      await this.connectSoniox(this.fallback?.transcribe ? Math.min(timeoutMs, 2000) : timeoutMs);
+    } catch (error) {
+      if (!this.fallback?.transcribe) throw error;
+      await this.recoverSoniox(error instanceof Error ? error.message : "upgrade_failed");
+    }
+  }
+
+  private async connectSoniox(timeoutMs: number) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     const response = await this.request(STT_URL, {
       headers: { Upgrade: "websocket", Authorization: "Bearer " + this.config.sonioxKey },
-      signal: controller.signal,
+      signal: AbortSignal.any([controller.signal, this.lifetime.signal]),
     }).finally(() => clearTimeout(timeout));
     const socket = response.webSocket;
-    if (!socket) throw new Error("Cascade Soniox upgrade failed: " + response.status);
-    if (this.closed) return;
+    if (!socket) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error("soniox_upgrade_" + response.status);
+    }
+    if (this.closed) { socket.accept(); socket.close(1000, "done"); return; }
     this.socket = socket;
+    this.sonioxAudioBytes = 0;
     socket.accept();
     socket.addEventListener("message", (event) => {
-      if (typeof event.data !== "string" || this.closed) return;
-      try { this.transcription(JSON.parse(event.data)); } catch { this.close("soniox_invalid_message"); }
+      if (typeof event.data !== "string" || this.closed || this.socket !== socket) return;
+      try { this.transcription(JSON.parse(event.data)); } catch { void this.recoverSoniox("soniox_invalid_message"); }
     });
-    socket.addEventListener("close", () => this.close("soniox_socket_closed"));
-    socket.addEventListener("error", () => this.close("soniox_socket_error"));
+    socket.addEventListener("close", () => { if (this.socket === socket) void this.recoverSoniox("soniox_socket_closed"); });
+    socket.addEventListener("error", () => { if (this.socket === socket) void this.recoverSoniox("soniox_socket_error"); });
     const languages = this.config.languages ?? this.setup.inputAudioTranscription?.languageCodes
       ?.map((language) => language.toLowerCase().split("-")[0])
       .filter((language) => /^[a-z]{2}$/.test(language));
@@ -172,13 +206,148 @@ export class CascadeLive {
     }));
   }
 
+  private detachSoniox() {
+    const socket = this.socket;
+    this.socket = null;
+    try { socket?.close(1000, "done"); } catch { /* already closed */ }
+  }
+
+  private async recoverSoniox(reason: string) {
+    if (this.closed) return;
+    if (!this.fallback?.transcribe) { this.close(reason); return; }
+    const safeReason = /^soniox_[a-z0-9_]{1,64}$/.test(reason) ? reason : "soniox_connect_failed";
+    this.fallback.report("soniox", safeReason);
+    this.detachSoniox();
+    this.learnerText = "";
+    this.learnerEndMs = 0;
+    if (!this.sonioxRetried) {
+      this.sonioxRetried = true;
+      try {
+        await sleep(350, this.lifetime.signal);
+        await this.connectSoniox(2000);
+        for (const frame of this.audioBackup) this.sendSonioxAudio(frame);
+        return;
+      } catch (error) {
+        this.detachSoniox();
+        if (!this.closed) {
+          const code = error instanceof Error && /^soniox_upgrade_\d{3}$/.test(error.message) ? error.message : "soniox_retry_failed";
+          this.fallback.report("soniox", code);
+        }
+      }
+    }
+    if (this.closed || this.whisper) return;
+    this.whisper = true;
+    this.fallback.report("soniox", "soniox_switched_to_whisper");
+    for (const frame of this.clearAudioBackup()) this.captureWhisper(frame);
+  }
+
+  private clearAudioBackup() {
+    const frames = this.audioBackup;
+    this.audioBackup = [];
+    this.backupBytes = 0;
+    return frames;
+  }
+
+  private pruneAudioBackup(endMs: number) {
+    const consumed = Math.min(this.sonioxAudioBytes, Math.floor(endMs * 16) * 2);
+    let remove = consumed - (this.sonioxAudioBytes - this.backupBytes);
+    while (remove > 0 && this.audioBackup.length) {
+      const head = this.audioBackup[0];
+      if (remove < head.byteLength) {
+        this.audioBackup[0] = head.subarray(remove);
+        this.backupBytes -= remove;
+        break;
+      }
+      this.audioBackup.shift();
+      this.backupBytes -= head.byteLength;
+      remove -= head.byteLength;
+    }
+  }
+
+  private sendSonioxAudio(pcm: Uint8Array) {
+    if (!this.socket) return;
+    this.socket.send(pcm);
+    this.sonioxAudioBytes += pcm.byteLength;
+  }
+
+  private captureWhisper(pcm: Uint8Array) {
+    if (meanSquare(pcm) > this.tuning.energyThreshold ** 2) {
+      this.whisperSpeechBytes += pcm.byteLength;
+      this.whisperSilenceBytes = 0;
+      if (!this.learnerActive) {
+        this.learnerActive = true;
+        this.events.push({ type: "voice_activity", activity: "start", offset_ms: null });
+      }
+    } else if (!this.whisperBytes) return;
+    else this.whisperSilenceBytes += pcm.byteLength;
+    this.whisperFrames.push(pcm);
+    this.whisperBytes += pcm.byteLength;
+    const endpoint = Math.max(500, Math.min(1500,
+      this.config.endpointMs ?? this.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs ?? 600));
+    if (this.whisperSilenceBytes < endpoint * 32 && this.whisperBytes < 32000 * 12) return;
+    const audio = this.whisperFrames;
+    const speechBytes = this.whisperSpeechBytes;
+    this.whisperFrames = [];
+    this.whisperBytes = this.whisperSpeechBytes = this.whisperSilenceBytes = 0;
+    this.learnerActive = false;
+    this.events.push({ type: "voice_activity", activity: "end", offset_ms: null });
+    if (speechBytes < 3200 || this.whisperPending >= 2) return;
+    this.whisperPending++;
+    this.whisperQueue = this.whisperQueue.then(async () => {
+      if (this.closed) return;
+      const pcm = concat(audio);
+      const started = Date.now();
+      for (let attempt = 0; attempt < 2 && !this.closed; attempt++) {
+        try {
+          const utterance = await this.fallback!.transcribe!(pcm, this.lifetime.signal);
+          if (this.closed) return;
+          if (utterance) this.hear(utterance);
+          return;
+        } catch {
+          if (this.closed) return;
+          this.fallback!.report("whisper", "whisper_turn_failed");
+        }
+      }
+      if (!this.closed) await this.askToRepeat(started);
+    }).finally(() => { this.whisperPending--; });
+  }
+
+  private async askToRepeat(since: number) {
+    if (this.generation || Date.now() < this.audioUntil) this.interrupt();
+    const generation = new AbortController();
+    this.generation = generation;
+    this.events.push({ type: "cascade_unavailable", since });
+    try {
+      await this.speak(TRANSCRIPTION_NOTICE, generation.signal, true);
+      if (!generation.signal.aborted) this.events.push({ type: "turn_complete" });
+    } catch {
+      if (!generation.signal.aborted) this.close("whisper_notice_failed");
+    } finally {
+      if (this.generation === generation) this.generation = null;
+    }
+  }
+
+  private hear(utterance: string) {
+    this.events.push({ type: "transcript", role: "learner", text: utterance, finished: true });
+    this.launch(utterance, true);
+  }
+
   next(): Promise<GeminiEvent> {
     return this.events.next().then((event) => event ?? { type: "closed", ...(this.closureReason ? { reason: this.closureReason } : {}) });
   }
 
   sendAudio(pcm: Uint8Array) {
-    if (!this.socket || this.closed || !pcm.byteLength) return;
-    this.socket.send(pcm);
+    if (this.closed || !pcm.byteLength) return;
+    if (this.whisper) this.captureWhisper(pcm);
+    else {
+      if (this.fallback?.transcribe) {
+        this.audioBackup.push(pcm);
+        this.backupBytes += pcm.byteLength;
+        while (this.backupBytes > 32000 * 12 && this.audioBackup.length) this.backupBytes -= this.audioBackup.shift()!.byteLength;
+      }
+      if (!this.socket) return;
+      try { this.sendSonioxAudio(pcm); } catch { void this.recoverSoniox("soniox_socket_error"); }
+    }
     const sampleSeconds = pcm.byteLength / 32000;
     if (this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
         (this.generation || Date.now() < this.audioUntil)) {
@@ -216,10 +385,9 @@ export class CascadeLive {
     if (this.closed) return;
     this.closureReason = reason;
     this.closed = true;
+    this.lifetime.abort();
     this.generation?.abort();
-    const socket = this.socket;
-    this.socket = null;
-    try { socket?.close(1000, "done"); } catch { /* already closed */ }
+    this.detachSoniox();
     this.events.end();
   }
 
@@ -237,11 +405,11 @@ export class CascadeLive {
     this.events.push({ type: "interrupted", pause_ms: pauseMs });
   }
 
-  private transcription(event: { error_code?: number; error_type?: string; tokens?: { text?: string; is_final?: boolean }[] }) {
+  private transcription(event: { error_code?: number; error_type?: string; tokens?: { text?: string; is_final?: boolean; end_ms?: number }[] }) {
     if (event.error_code || event.error_type) {
       const code = event.error_type || String(event.error_code);
       console.warn("Teacher pilot Soniox", /^[a-z0-9_]{1,64}$/.test(code) ? code : "provider_error");
-      this.close("soniox_provider_error");
+      void this.recoverSoniox(this.fallback?.transcribe && /^[a-z0-9_]{1,64}$/.test(code) ? "soniox_" + code : "soniox_provider_error");
       return;
     }
     let partial = "";
@@ -262,11 +430,15 @@ export class CascadeLive {
         const utterance = this.learnerText.trim();
         this.learnerText = "";
         this.learnerActive = false;
+        if (this.learnerEndMs > 0) this.pruneAudioBackup(this.learnerEndMs);
+        this.learnerEndMs = 0;
         if (!utterance) continue;
         this.events.push({ type: "voice_activity", activity: "end", offset_ms: null });
-        this.events.push({ type: "transcript", role: "learner", text: utterance, finished: true });
-        this.launch(utterance, true);
-      } else if (token.is_final) this.learnerText += text;
+        this.hear(utterance);
+      } else if (token.is_final) {
+        this.learnerText += text;
+        if (text && Number.isFinite(token.end_ms)) this.learnerEndMs = Math.max(this.learnerEndMs, token.end_ms!);
+      }
       else partial += text;
     }
     if (partial) this.events.push({ type: "interim_transcript", text: this.learnerText + partial });
@@ -504,7 +676,10 @@ export class CascadeLive {
   }
 
   private async speak(text: string, signal: AbortSignal, notice = false) {
-    const emitAudio = (pcm24k: Uint8Array) => this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
+    const emitAudio = (pcm24k: Uint8Array) => {
+      this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
+      this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
+    };
     if (this.config.googleKey) {
       const pcm24k = await synthesizeGoogleStandard(
         this.request, this.config.googleKey, this.config.voice, text,
@@ -512,27 +687,69 @@ export class CascadeLive {
       );
       if (signal.aborted) return;
       this.events.push({ type: "usage", usage: { cascade_tts_usd: Array.from(text).length * 4 / 1_000_000 } });
-      this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
       emitAudio(pcm24k);
       return;
     }
-    const response = await this.request(SPEECH_URL, {
-      method: "POST", signal, headers: { Authorization: "Basic " + this.config.inworldKey, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text, voiceId: this.config.voice, modelId: "inworld-tts-2-flash",
-        audioConfig: { audioEncoding: "PCM", sampleRateHertz: 24000, speakingRate: this.config.speed },
-      }),
-    });
-    if (!response.ok) throw new Error("inworld_" + response.status);
-    this.events.push({ type: "usage", usage: { cascade_tts_usd: text.length * 15 / 1_000_000 } });
-    for await (const line of lines(response)) {
-      if (!line || signal.aborted) continue;
-      const event = JSON.parse(line);
-      if (event.error || event.result?.error) throw new Error("inworld_stream");
-      if (!event.result?.audioContent) continue;
-      const pcm24k = b64decode(event.result.audioContent);
-      this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
-      emitAudio(pcm24k);
+    const backup = this.fallback?.speak;
+    if (!this.googleFallback) {
+      for (let attempt = 0; ; attempt++) {
+        let played = false;
+        let retryDelay = 350;
+        const firstAudio = new AbortController();
+        const timeout = backup ? setTimeout(() => firstAudio.abort(), 4000) : undefined;
+        try {
+          const requestSignal = backup ? AbortSignal.any([signal, firstAudio.signal]) : signal;
+          const response = await this.request(SPEECH_URL, {
+            method: "POST", signal: requestSignal, headers: { Authorization: "Basic " + this.config.inworldKey, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text, voiceId: this.config.voice, modelId: "inworld-tts-2-flash",
+              audioConfig: { audioEncoding: "PCM", sampleRateHertz: 24000, speakingRate: this.config.speed },
+            }),
+          });
+          if (!response.ok) {
+            const retryAfter = response.headers.get("Retry-After");
+            if (retryAfter) retryDelay = Math.max(retryDelay,
+              /^\d+(\.\d+)?$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now() || 0);
+            void response.body?.cancel().catch(() => {});
+            throw new Error("inworld_" + response.status);
+          }
+          this.events.push({ type: "usage", usage: { cascade_tts_usd: text.length * 15 / 1_000_000 } });
+          for await (const line of lines(response)) {
+            if (signal.aborted) return;
+            if (!line) continue;
+            const event = JSON.parse(line);
+            if (event.error || event.result?.error) throw new Error("inworld_stream");
+            if (!event.result?.audioContent) continue;
+            const pcm24k = b64decode(event.result.audioContent);
+            if (!pcm24k.length || pcm24k.length % 2) throw new Error("inworld_stream");
+            clearTimeout(timeout);
+            played = true;
+            emitAudio(pcm24k);
+          }
+          if (!played && backup) throw new Error("inworld_empty");
+          return;
+        } catch (error) {
+          clearTimeout(timeout);
+          if (signal.aborted) return;
+          if (!backup) throw error;
+          const reason = error instanceof Error && /^inworld_(?:\d{3}|stream|empty)$/.test(error.message) ? error.message : "inworld_request_failed";
+          this.fallback?.report("inworld", reason);
+          if (!played && attempt === 0 && retryDelay <= 500) {
+            await sleep(retryDelay, signal);
+            continue;
+          }
+          this.googleFallback = true;
+          this.fallback?.report("inworld", "inworld_switched_to_google");
+          if (played) return;
+          break;
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
     }
+    const pcm24k = await backup!(text, signal);
+    if (signal.aborted) return;
+    this.events.push({ type: "usage", usage: { cascade_tts_usd: Array.from(text).length * 4 / 1_000_000 } });
+    emitAudio(pcm24k);
   }
 }
