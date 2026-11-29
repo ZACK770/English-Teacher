@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { CrmAiCostDetails, CrmCallMix } from "../../src/components/dashboard/CrmCallMix";
 
 vi.mock("lucide-react", () => Object.fromEntries(["LayoutDashboard","Users","Phone","Wallet","AudioLines","BookOpen","BarChart3","Megaphone","MessageSquare","ListChecks","Search","Menu","ChevronLeft","Activity","SlidersHorizontal"].map(name=>[name,()=>null])));
 
@@ -16,6 +17,24 @@ beforeAll(async () => {
 afterAll(() => vi.unstubAllGlobals());
 const step = (id, kind, call_id) => ({ id, kind, call_id, at: "2026-11-19T10:00:00Z", label: id });
 const renderJourney = steps => renderToStaticMarkup(createElement(Journey, { steps }));
+
+describe("CRM voice mix and costs", () => {
+  it("shows the known providers and reveals available component costs without treating missing costs as zero", () => {
+    const call = { engine: "cascade", tts_provider: "inworld", ai_cost_usd: 0.009,
+      cost_basis: "cascade_llm_reported_audio_estimated",
+      ai_cost_breakdown_usd: { stt_estimated_usd: 0.003, llm_reported_usd: null, tts_estimated_usd: 0.006 } };
+    const mix = renderToStaticMarkup(createElement(CrmCallMix, { call }));
+    for (const label of ["Cascade", "Soniox", "OpenRouter", "Inworld"]) expect(mix).toContain(label);
+    const cost = renderToStaticMarkup(createElement(CrmAiCostDetails, { call }));
+    expect(cost).toContain("<summary>פירוט עלות AI</summary>");
+    expect(cost).toContain("$0.00900");
+    expect(cost).toContain("$0.00300");
+    expect(cost).toContain("$0.00600");
+    expect(cost).toContain("לא דווח");
+    expect(renderToStaticMarkup(createElement(CrmCallMix, { call: { engine: "gemini_live" } }))).toContain("Gemini Live");
+    expect(renderToStaticMarkup(createElement(CrmAiCostDetails, { call: { cost_basis: "none" } }))).not.toContain("<details>");
+  });
+});
 
 describe("CRM teacher settings and trial reset", () => {
   it("links the teacher section from CRM and renders Hebrew RTL controls", () => {
