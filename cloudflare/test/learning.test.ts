@@ -73,20 +73,29 @@ describe("beginner Yiddish curriculum", () => {
   });
 
   it("keeps the final quiz score for a target already scored in practice", async () => {
-    const target = yiddishVocabulary[0];
+    const [target, practiceOnly] = yiddishVocabulary;
     const yiddish = new LearningStore(db as unknown as D1Database, "yi");
-    const active: LessonPlan = { ...plan, language: "yi", closing_activity: "quiz", vocabulary: [target] };
+    const active: LessonPlan = { ...plan, language: "yi", closing_activity: "quiz", vocabulary: [target, practiceOnly] };
+    for (const [i, score] of [100, 100, 50].entries()) {
+      const callId = `prior-${i}`;
+      await yiddish.begin("alice", callId, active);
+      await yiddish.record("alice", callId, { activity_id: "practice-1", vocabulary: [{ word_id: target.id, score }] });
+    }
+    expect((await yiddish.report("alice", active.vocabulary)).items.find(item => item.id === target.id)?.mastered).toBe(true);
     await yiddish.begin("alice", "quiz", active);
     const lesson = new YiddishLesson(yiddish, "alice", "quiz", active);
-    const respond = (activity_id: string, score: number) => lesson.respond(
-      JSON.stringify({ speech: "זייער גוט!", assessment: { activity_id, word_id: target.id, score, evidence: target.text } }),
-      target.text, "איך מברכים בבוקר?");
+    const respond = (activity_id: string, score: number, word = target) => lesson.respond(
+      JSON.stringify({ speech: "זייער גוט!", assessment: { activity_id, word_id: word.id, score, evidence: word.text } }),
+      word.text, "איך מברכים בבוקר?");
     await respond("practice-1", 50);
     await respond("closing-quiz", 0);
     await respond("closing-quiz", 100);
-    expect(await yiddish.history("alice", "vocabulary", target.id)).toMatchObject([
-      { activity_id: "closing-quiz", score: 100 }, { activity_id: "practice-1", score: 50 },
+    await respond("practice-1", 50, practiceOnly);
+    expect((await yiddish.history("alice", "vocabulary", target.id)).filter(row => row.call_id === "quiz")).toMatchObject([
+      { activity_id: "closing-quiz", score: 100 },
     ]);
+    expect(await yiddish.history("alice", "vocabulary", practiceOnly.id)).toMatchObject([{ activity_id: "practice-1", score: 50 }]);
+    expect((await yiddish.report("alice", active.vocabulary)).items.find(item => item.id === target.id)?.mastered).toBe(true);
   });
 });
 

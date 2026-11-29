@@ -157,6 +157,10 @@ export class LearningStore {
       this.db.prepare("DELETE FROM learning_results WHERE customer_id=? AND call_id=? AND activity_id=?").bind(customerId, callId, batch.activity_id),
       ...batch.vocabulary.map(v => this.db.prepare("INSERT INTO learning_results VALUES (?,?,?,?,?,?)").bind(customerId, callId, batch.activity_id, "vocabulary", v.word_id, v.score)),
       ...batch.grammar.map(v => this.db.prepare("INSERT INTO learning_results VALUES (?,?,?,?,?,?)").bind(customerId, callId, batch.activity_id, "grammar", v.skill_id, v.score)),
+      ...(this.language === "yi" ? [this.db.prepare(`DELETE FROM learning_results
+        WHERE customer_id=? AND call_id=? AND activity_id='practice-1' AND kind='vocabulary' AND target_id IN (
+          SELECT target_id FROM learning_results WHERE customer_id=? AND call_id=? AND activity_id='closing-quiz' AND kind='vocabulary'
+        )`).bind(customerId, callId, customerId, callId)] : []),
     ];
     await this.db.batch(statements);
     return true;
