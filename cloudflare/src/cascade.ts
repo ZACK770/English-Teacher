@@ -50,6 +50,7 @@ const STT_URL = "https://stt-rt.soniox.com/transcribe-websocket";
 const LLM_URL = "https://openrouter.ai/api/v1/chat/completions";
 const SPEECH_URL = "https://api.inworld.ai/tts/v1/voice:stream";
 const RATE_LIMIT_NOTICE = "יש עומס רגעי. אפשר לנסות שוב בעוד רגע.";
+const TRANSCRIPTION_NOTICE = "לא הצלחתי לשמוע. אפשר לחזור על מה שאמרת?";
 
 async function* lines(response: Response): AsyncGenerator<string> {
   if (!response.body) throw new Error("empty_body");
@@ -268,13 +269,38 @@ export class CascadeLive {
     this.whisperPending++;
     this.whisperQueue = this.whisperQueue.then(async () => {
       if (this.closed) return;
-      try {
-        const utterance = await this.fallback!.transcribe!(concat(audio), this.lifetime.signal);
-        if (utterance && !this.closed) this.hear(utterance);
-      } catch {
-        if (!this.closed) this.fallback!.report("whisper", "whisper_turn_failed");
+      const pcm = concat(audio);
+      const started = Date.now();
+      for (let attempt = 0; attempt < 2 && !this.closed; attempt++) {
+        try {
+          const utterance = await this.fallback!.transcribe!(pcm, this.lifetime.signal);
+          if (this.closed) return;
+          if (utterance) {
+            this.hear(utterance);
+            return;
+          }
+        } catch {
+          if (this.closed) return;
+          this.fallback!.report("whisper", "whisper_turn_failed");
+        }
       }
+      if (!this.closed) await this.askToRepeat(started);
     }).finally(() => { this.whisperPending--; });
+  }
+
+  private async askToRepeat(since: number) {
+    if (this.generation || Date.now() < this.audioUntil) this.interrupt();
+    const generation = new AbortController();
+    this.generation = generation;
+    this.events.push({ type: "cascade_unavailable", since });
+    try {
+      await this.speak(TRANSCRIPTION_NOTICE, generation.signal, true);
+      if (!generation.signal.aborted) this.events.push({ type: "turn_complete" });
+    } catch {
+      if (!generation.signal.aborted) this.close("whisper_notice_failed");
+    } finally {
+      if (this.generation === generation) this.generation = null;
+    }
   }
 
   private hear(utterance: string) {

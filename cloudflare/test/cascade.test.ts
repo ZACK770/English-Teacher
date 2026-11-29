@@ -144,6 +144,41 @@ describe("isolated Technoline cascade", () => {
     }
   });
 
+  it.each(["recovers", "fails again"])("retries a failed Whisper turn and handles when it %s", async outcome => {
+    vi.useFakeTimers();
+    const transcribe = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error("timeout"));
+    if (outcome === "recovers") transcribe.mockResolvedValueOnce("Good morning");
+    else transcribe.mockRejectedValueOnce(new Error("unavailable"));
+    const request = vi.fn(async (url: string) => {
+      if (url.startsWith("https://stt-rt")) return new Response(null, { status: 429 });
+      if (url.startsWith("https://api.inworld")) return new Response(JSON.stringify({ result: { audioContent: "AQACAA==" } }));
+      return sse({ choices: [{ delta: { content: "Nice work." } }] });
+    });
+    const engine = new CascadeLive(config, {}, request as typeof fetch, undefined, undefined, undefined, { transcribe, report: vi.fn() });
+    try {
+      const connect = engine.connect();
+      await vi.advanceTimersByTimeAsync(350);
+      await connect;
+      engine.sendAudio(new Uint8Array(new Int16Array(3200).fill(3000).buffer));
+      engine.sendAudio(new Uint8Array(19200));
+      expect(await engine.next()).toMatchObject({ type: "voice_activity", activity: "start" });
+      expect(await engine.next()).toMatchObject({ type: "voice_activity", activity: "end" });
+      if (outcome === "recovers") {
+        expect(await engine.next()).toMatchObject({ type: "transcript", role: "learner", text: "Good morning" });
+      } else {
+        expect(await engine.next()).toMatchObject({ type: "cascade_unavailable" });
+        expect(await engine.next()).toMatchObject({ type: "usage" });
+        expect(await engine.next()).toMatchObject({ type: "audio", notice: true });
+        expect(await engine.next()).toMatchObject({ type: "turn_complete" });
+        expect(request.mock.calls.some(([url]) => url.startsWith("https://openrouter"))).toBe(false);
+      }
+      expect(transcribe).toHaveBeenCalledTimes(2);
+    } finally {
+      engine.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("retries a refused Inworld request, then speaks via Google for the rest of the same call", async () => {
     vi.useFakeTimers();
     const request = vi.fn(async (url: string) => url.startsWith("https://api.inworld")
