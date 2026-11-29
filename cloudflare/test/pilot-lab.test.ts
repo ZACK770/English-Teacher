@@ -43,6 +43,29 @@ describe("pilot voice lab", () => {
     expect(all).toHaveBeenCalledOnce();
   });
 
+  it("ignores the retained Google key only when Google is not selected", async () => {
+    const page = await pilot.fetch(new Request(base + "?embedded=1"), environment());
+    const html = await page.text();
+    const script = html.slice(html.indexOf("const $ ="), html.indexOf("function measurementText"));
+    const active = { model: "qwen/test", voice: "Amos", speech: "inworld", capture: true,
+      interruption: "adaptive", speed: 1, tuning: { energyThreshold: 1200, minSoundMs: 500, resumeSilenceMs: 420 } };
+    const fields: Record<string, string> = { ...Object.fromEntries(Object.entries(active).map(([key, value]) => [key, String(value)])),
+      ...Object.fromEntries(Object.entries(active.tuning).map(([key, value]) => [key, String(value)])),
+      endpoint: "", temperature: "", languages: "", "phone-google-key": "retained-trial-key" };
+    const document = { getElementById: (id: string) => ({ value: fields[id], checked: active.capture }) };
+    const changed = new Function("document", "version", script + "return draftChanged();");
+    expect(changed(document, { active })).toBe(false);
+    fields.speed = "1.2";
+    expect(changed(document, { active })).toBe(true);
+    fields.speed = "1";
+    fields.speech = "google";
+    fields.voice = "he-IL-Standard-B";
+    const google = { ...active, speech: fields.speech, voice: fields.voice };
+    expect(changed(document, { active: google })).toBe(true);
+    fields["phone-google-key"] = "";
+    expect(changed(document, { active: google })).toBe(false);
+  });
+
   it("routes extension 888 without an Inworld key and checks the selected speech provider in the call object", async () => {
     const env = { ...environment(), TEST_TEACHER_CHANNEL_ID: "pilot",
       PBX_PILOT_SONIOX_KEY: "stt", PBX_PILOT_OPENROUTER_KEY: "llm" };

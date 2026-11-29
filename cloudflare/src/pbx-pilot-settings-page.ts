@@ -150,7 +150,7 @@ function readDraft() {
 }
 function draftChanged() {
   const draft = readDraft(), active = version.active;
-  return $('phone-google-key').value.trim() !== '' ||
+  return (draft.speech === 'google' && $('phone-google-key').value.trim() !== '') ||
     ['model','voice','speech','interruption','capture','speed'].some(key => draft[key] !== active[key]) ||
     draft.endpointMs !== (active.endpointMs ?? null) || draft.temperature !== (active.temperature ?? null) ||
     JSON.stringify(draft.languages) !== JSON.stringify(active.languages ?? []) || tuningChanged();
