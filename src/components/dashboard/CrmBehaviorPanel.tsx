@@ -110,8 +110,8 @@ function PhoneActivity({ ivr }: { ivr: Report['ivr'] }) {
       ] as const).map(([label, n]) => <div key={label}><strong>{n === null ? 'לא נמדד במסנן' : num.format(n)}</strong><span>{label}</span></div>)}</div>
       <p className="crm-muted">כניסה לתפריט חבילות אינה מעידה שהמתקשר שמע מחיר. אותות חזרה נספרים בנפרד ועשויים לחפוף. חזרה מפרסומת כוללת גם סיווג ״מתקשר חוזר״ שתועד בזמן החיוג.</p>
     </Panel>
-    <Panel title="מפת מסלולי טלפון">
-      <p className="crm-muted">מסלולים נפוצים לפי סדר התפריטים שנמדד בטווח (עד 8 צעדים; תפריט שחזר ברצף מוצג פעם אחת). הסוף הוא הצעד האחרון שתועד, לא בהכרח נקודת ניתוק.</p>
+    <Panel title="מפת מסלולי טלפון · הצעד האחרון שתועד">
+      <p className="crm-muted">מוצגים עד 8 צעדים ראשונים שתועדו בטווח; תפריט שחזר ברצף מוצג פעם אחת. סוף המסלול המוצג אינו מציין נקודת ניתוק.</p>
       {ivr.paths.length ? <ol className="crm-ivr-paths">{ivr.paths.map(path => <li key={path.label}>
         <ol>{path.label.split(' → ').map((route, i) => <li key={i}>{i > 0 && <span aria-hidden="true">←</span>}<b>{routeLabel(route)}</b></li>)}</ol>
         <strong>{num.format(path.count)} שיחות</strong>
