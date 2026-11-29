@@ -427,6 +427,20 @@ describe("isolated Technoline cascade", () => {
       engine.close();
     }
   });
+  it("uses the backup when the primary response body fails to read", async () => {
+    const primary = new Response(new ReadableStream({ start(controller) { controller.error(new Error("stream failed")); } }));
+    const { engine, requests } = fixture(false, false, undefined, 0, undefined, primary);
+    await engine.connect();
+    try {
+      engine.startGreeting("Hello");
+      expect(await engine.next()).toMatchObject({ type: "tool_call" });
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter")).map(({ body }) => body.model)).toEqual([
+        "mock", "openai/gpt-4.1-mini",
+      ]);
+    } finally {
+      engine.close();
+    }
+  });
   it("starts the fallback while the primary 429 body is still pending", async () => {
     vi.useFakeTimers();
     const cancel = vi.fn();

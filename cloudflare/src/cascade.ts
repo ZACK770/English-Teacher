@@ -551,8 +551,8 @@ export class CascadeLive {
       let providerError = false;
       try {
         const response = attempt === "fallback" && this.fallback?.reply ? await this.fallback.reply(input, signal) : await openRouter();
+        providerError = true;
         if (!response.ok) {
-          providerError = true;
           if (response.status === 429) {
             void this.reportRateLimit(response, attempt);
           } else void response.body?.cancel().catch(() => {});
@@ -562,7 +562,6 @@ export class CascadeLive {
           if (!line.startsWith("data:") || line === "data: [DONE]") continue;
           const event = JSON.parse(line.slice(5).trim());
           if (event.error) {
-            providerError = true;
             const rateLimited = event.error.code === 429 || event.error.metadata?.error_type === "rate_limit_exceeded";
             if (rateLimited) this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported: !!(event.provider || event.error.metadata?.provider_name) });
             throw new Error("openrouter_stream");
