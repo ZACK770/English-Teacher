@@ -115,6 +115,7 @@ export class TranscriptCoach {
   private readonly uncertainOccurrences = new Set<string>();
   private readonly evidence = new Map<string, Set<"repeated" | "independent_word">>();
   private readonly immediateImitations = new Set<string>();
+  private readonly supportedRecall = new Set<string>();
   constructor(private plan: LessonPlan, readonly mode: CoachDecision["mode"], private guardImitation = mode === "imitation") {}
 
   /** Only completed tutor text is eligible; a partial/aborted reply cannot be assessed. */
@@ -148,7 +149,7 @@ export class TranscriptCoach {
     const finish = (outcome: Outcome, action: Action = "none", instruction?: string): CoachDecision => {
       // A target in an unclassified learner turn may be valid independent speech.
       // Never let a conservative observer's abstention disqualify it.
-      if (outcome === "unknown" || (this.guardImitation && outcome === "assisted_word")) for (const word of this.plan.vocabulary) {
+      if (outcome === "unknown") for (const word of this.plan.vocabulary) {
         if (contains(text,word.text)) this.uncertainOccurrences.add(word.id);
       }
       if (genderedPrompt && outcome !== "service_request") {
@@ -253,6 +254,7 @@ export class TranscriptCoach {
       this.unsuccessful = 0;
       if (this.tutorTurn - (this.lastSupplied.get(target.id) ?? -100) <= 1) {
         this.record(target.id, "repeated");
+        this.supportedRecall.add(target.id);
         return finish("assisted_word", "independent_use",
           "Correct word, but it was supplied in the immediately preceding tutor turn. Treat it as supported practice; seek an independent use later. Do not claim mastery.");
       }
@@ -289,6 +291,6 @@ export class TranscriptCoach {
     return this.repetitionOnlyTargets().filter(id => !this.uncertainOccurrences.has(id));
   }
   knownImitationOnlyTargets(): string[] {
-    return this.knownAssistedOnlyTargets().filter(id => this.immediateImitations.has(id));
+    return this.knownAssistedOnlyTargets().filter(id => this.immediateImitations.has(id) && !this.supportedRecall.has(id));
   }
 }
