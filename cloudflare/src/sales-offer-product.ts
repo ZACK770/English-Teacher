@@ -29,6 +29,15 @@ export const SALES_OFFER_TERMS_TEXT = salesOfferTerms(20,59);
 export const SALES_OFFER_BUYERS_SQL = "SELECT DISTINCT customer_id FROM payment_orders WHERE package_id='school-offer-week' AND state='paid'";
 export const SALES_OFFER_CAP_SQL = `(SELECT COUNT(*) FROM (${SALES_OFFER_BUYERS_SQL}))<100`;
 export const isSalesOfferPackage = (id: string) => id === SALES_OFFER_PACKAGE;
+export const testPaymentOrderSql = (order: string) => `(
+  COALESCE(json_extract(${order}.snapshot,'$.test_payment'),0)=1
+  OR (${order}.package_id='${SALES_OFFER_PACKAGE}' AND EXISTS (
+    SELECT 1 FROM console_records offer WHERE offer.kind='sales-offers'
+      AND json_extract(offer.body,'$.test')=1
+      AND json_extract(offer.body,'$.call_id')=${order}.call_id
+      AND json_extract(offer.body,'$.customer_id')=${order}.customer_id
+  ))
+)`;
 export const phoneFirstPrice = (id: string, pkg: { price_ils: number; first_month_price_ils?: number }) =>
   isSalesOfferPackage(id) ? pkg.first_month_price_ils ?? 20 : pkg.price_ils;
 
@@ -40,6 +49,7 @@ export async function boundSalesOffer(b: BusinessStore, callId: string, customer
   const offer = await b.record("sales-offers", context.offer_call);
   if (!offer || offer.customer_id !== customerId || offer.call_id !== callId || offer.status !== "accepted" || offer.expires_at <= nowIso()) return false;
   const phone = visiblePhone(String(offer.phone ?? ""));
-  return !!phone && (env.SALES_OFFER_MODE === "on" || env.SALES_OFFER_MODE === "allowlist" &&
-    (env.SALES_OFFER_ALLOWLIST ?? "").split(",").some(p => visiblePhone(p.trim()) === phone));
+  if (!phone || !(env.SALES_OFFER_MODE === "on" || env.SALES_OFFER_MODE === "allowlist" &&
+    (env.SALES_OFFER_ALLOWLIST ?? "").split(",").some(p => visiblePhone(p.trim()) === phone))) return false;
+  return { test: offer.test === true };
 }

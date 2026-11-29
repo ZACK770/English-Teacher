@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { type Env, HttpError, sha256Hex } from "./env";
 import { qaCustomerSql } from "./qa-customers";
+import { testPaymentOrderSql } from "./sales-offer-product";
 
 const short = z.string().max(200);
 const path = z.string().max(500).regex(/^\/[^?#]*$/);
@@ -110,6 +111,14 @@ export async function analyticsSummary(request: Request, env: Env) {
     AND (?='' OR COALESCE(NULLIF(json_extract(first_touch,'$.utm_source'),''),'direct')=?)
     AND (?='' OR COALESCE(NULLIF(json_extract(first_touch,'$.utm_campaign'),''),NULLIF(json_extract(first_touch,'$.campaign'),''),'(none)')=?)
     AND NOT ${qaCustomerSql("e.owner_id")}
+    AND (e.event NOT IN ('begin_checkout','purchase') OR NOT EXISTS(
+      SELECT 1 FROM payment_orders o
+      WHERE o.id=COALESCE(e.order_id, CASE WHEN e.event='begin_checkout' THEN e.reference ELSE (
+        SELECT COALESCE((SELECT paid.id FROM payment_orders paid WHERE paid.receipt_id=r.id LIMIT 1),
+          (SELECT s.first_order_id FROM standing_orders s WHERE s.entitlement_id=r.subscription_id LIMIT 1))
+        FROM sales_receipts r WHERE r.id=e.reference
+      ) END) AND ${testPaymentOrderSql("o")}
+    ))
     AND (e.owner_id IS NOT NULL OR e.visitor_id NOT IN (SELECT visitor_id FROM attributed identified WHERE ${qaCustomerSql("identified.owner_id")}))
     GROUP BY 1,2 ORDER BY visitors DESC LIMIT 500`)
     .bind(start + "T00:00:00.000Z", new Date(Date.parse(end) + 86400000).toISOString(), source, source, campaign, campaign).all<Record<string, string | number>>()).results;

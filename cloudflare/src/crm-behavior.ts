@@ -1,5 +1,6 @@
 import { HttpError } from "./env";
 import { qaCustomerSql } from "./qa-customers";
+import { testPaymentOrderSql } from "./sales-offer-product";
 
 const DAY = 86400000;
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -43,12 +44,13 @@ const behaviorEvents = `WITH
     FROM orders o LEFT JOIN ad_entries a ON a.call_id=o.call_id AND a.customer_id=o.customer_id, bounds
     WHERE o.created_at>=start AND o.created_at<end AND json_extract(o.snapshot,'$.product')='school'
       AND o.channel IN ('phone','web') AND o.state IN ('issued','awaiting_settlement','paid','failed')
+      AND NOT ${testPaymentOrderSql("o")}
     UNION ALL SELECT v.customer_id,v.created_at,'payment',COALESCE(o.channel,'unknown'),
       COALESCE(a.campaign,json_extract(o.touch,'$.utm_campaign'),json_extract(o.touch,'$.campaign')),
       json_extract(o.touch,'$.utm_source'),0,v.amount_ils
     FROM verified v LEFT JOIN orders o ON o.id=COALESCE(v.paid_order,v.first_order)
     LEFT JOIN ad_entries a ON a.call_id=o.call_id AND a.customer_id=v.customer_id
-    WHERE v.paid_order IS NOT NULL OR v.renewal
+    WHERE (v.paid_order IS NOT NULL OR v.renewal) AND (o.id IS NULL OR NOT ${testPaymentOrderSql("o")})
   ),
   labeled AS (
     SELECT r.customer_id,r.at,r.kind,r.seconds,r.revenue,

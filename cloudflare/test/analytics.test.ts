@@ -33,6 +33,21 @@ const request = (path: string, body?: unknown, headers: Record<string, string> =
 }), env);
 
 describe("analytics ingestion and funnel", () => {
+  it("excludes attributed test checkout and purchase events without dropping real ILS 20 revenue", async () => {
+    const at = new Date().toISOString();
+    const order = sql.prepare("INSERT INTO payment_orders(id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at) VALUES (?,?,?,'school-offer-week','{}',2000,0,'paid',?,?)");
+    order.run("trial-order", "trial-call", "customer", at, at);
+    order.run("real-order", "real-call", "customer", at, at);
+    sql.prepare("INSERT INTO console_records VALUES ('sales-offers','trial',?,?,?)")
+      .run(JSON.stringify({ customer_id: "customer", call_id: "trial-call", test: true }), at, at);
+    await conversion(env, "begin_checkout", attribution, "trial-order", "customer");
+    await conversion(env, "purchase", attribution, "trial-receipt", "customer", 20, "trial-order");
+    await conversion(env, "purchase", attribution, "real-receipt", "customer", 20, "real-order");
+    const headers = { Authorization: "Bearer analytics-admin-test" };
+    expect(await (await request("/v1/admin/analytics", undefined, headers)).json()).toMatchObject({
+      rows: [{ checkouts: 0, purchases: 1, revenue: 20 }],
+    });
+  });
   it("filters the web funnel by measured first-touch source and campaign", async () => {
     await conversion(env, "purchase", attribution, "purchase-a", "real", 100);
     await conversion(env, "purchase", { ...attribution, first_touch: { ...attribution.first_touch, utm_source: "newsletter", utm_campaign: "winter" } }, "purchase-b", "real", 60);

@@ -113,6 +113,21 @@ it("retains routed phone traffic and later payments under the recorded campaign"
   });
 });
 
+it("does not count marked test offer checkouts or payments, but includes a real ILS 20 sale", async () => {
+  for (const id of ["legacy", "marked", "real"]) {
+    customer(id); lesson(id, id, "phone"); payment(id, id, id, "phone", "txn-" + id);
+  }
+  sql.exec("UPDATE sales_receipts SET amount_ils=20; UPDATE payment_orders SET package_id='school-offer-week'");
+  sql.exec("UPDATE payment_orders SET snapshot=json_set(snapshot,'$.test_payment',json('true')) WHERE id='marked'");
+  const offer = sql.prepare("INSERT INTO console_records VALUES ('sales-offers',?,?,?,?)");
+  offer.run("legacy-test", JSON.stringify({ customer_id: "legacy", call_id: "legacy", test: true }), at, at);
+  offer.run("unrelated-test", JSON.stringify({ customer_id: "real", call_id: "another-call", test: true }), at, at);
+  const body = await (await get("&detail=unified")).json();
+  expect(body).toMatchObject({ totals: { checkouts: 1, buyers: 1, revenue: 20 },
+    funnel: { lesson: 3, checkout: 1, payment: 1 },
+    channels: [{ channel: "phone", checkouts: 1, buyers: 1, revenue: 20 }, { channel: "web" }, { channel: "unknown" }] });
+});
+
 it("excludes unissued selections, handoffs and imported standing orders from checkout counts", async () => {
   const order = sql.prepare(`INSERT INTO payment_orders(id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at,channel)
     VALUES (?,?,?,'p','{"product":"school"}',5000,0,?,?,?,?)`);
