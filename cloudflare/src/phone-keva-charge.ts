@@ -3,6 +3,7 @@ import { type Env, nowIso, paymentsConfigured } from "./env";
 import { activatePaidKeva, verifyKevaForActivation, type VerifiedPhoneCharge } from "./keva-sync";
 import { manageKeva, providerDay } from "./nedarim";
 import { agorot, PaymentStore } from "./payments";
+import { notifyPhonePaymentRefusal } from "./payment-refusal-voice";
 import { addMonths } from "./subscriptions";
 import { isSalesOfferPackage } from "./sales-offer-product";
 
@@ -80,17 +81,21 @@ export async function completePhoneKevaFirstCharge(env: Env, orderId: string): P
       KevaId: kevaId, Amount: String(enrollment.amount_agorot / 100), Currency: "1", Tashloumim: "1", Tashlumim: "1",
       JoinToKevaId: "Join", Groupe: group, AjaxId: "dibura-first-" + orderId }));
     if (result?.Status === "Error") {
-      await setState("declined");
       await env.DB.prepare("UPDATE payment_orders SET state='failed',updated_at=? WHERE id=? AND state='awaiting_settlement'")
         .bind(nowIso(), orderId).run();
       await issue("phone_keva_declined", "הכרטיס לא אושר והמנוי לא נפתח.");
       await env.DB.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution=? WHERE order_id=? AND kind='phone_keva_charge_unknown' AND status='open'")
         .bind(nowIso(), "החיוב סורב.", orderId).run();
+      let deleted = false;
       try {
         if ((await manageKeva(env, { Action: "DeleteKeva", KevaId: kevaId })).trim() !== "OK") throw new Error("Delete failed");
+        deleted = true;
       } catch {
         await issue("phone_keva_delete_failed", "החיוב סורב אך מחיקת הוראת הקבע לא אושרה. נדרשת בדיקה בנדרים פלוס לפני ניסיון נוסף.");
       }
+      await setState("declined");
+      if (deleted && !str(result.TransactionId)) await notifyPhonePaymentRefusal(env, orderId, str(result.ErrorCode) === "125")
+        .catch(() => console.warn("Payment refusal voice dispatch failed"));
       return "declined";
     }
     const transactionId = str(result?.TransactionId ?? result?.ID), confirmation = str(result?.Confirmation);

@@ -72,6 +72,14 @@ async function hook(data: Record<string, unknown>, signed = true) {
 }
 const counts = () => ["subscriptions", "sales_receipts", "standing_orders"].map(table => db.sql.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n);
 const providerForms = () => vi.mocked(fetch).mock.calls.map(([, init]) => new URLSearchParams(String(init!.body)));
+function mockRefusalVoice() {
+  env.TLIVR_SYSTEM_API_KEY = "test-pbx-key";
+  const provider = fetch;
+  const dial = vi.fn(async (_body: unknown) => Response.json({ status: "OK", errorCode: 0, campaignId: "1234" }));
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => String(url) === "https://api.tlivr.com/campaignApi.php"
+    ? dial(JSON.parse(String(init.body))) : provider(url, init));
+  return dial;
+}
 function immediateProvider(category: string, amount = "59", options: { charge?: unknown; update?: unknown; deletion?: string; network?: string } = {}) {
   provider(category, amount);
   rows[0].Success = "0";
@@ -110,6 +118,66 @@ beforeEach(async () => {
   }));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); db.sql.close(); });
+
+describe("voice callback for a confirmed phone card refusal", () => {
+  it("ignores ambiguous PBX errors and dials once when a verified refusal is delivered twice", async () => {
+    const { category } = await issue();
+    const dial = mockRefusalVoice();
+    await respond({ isaacPayStatus: "ERROR" });
+    expect(dial).not.toHaveBeenCalled();
+    const event = { MosadNumber: "7019554", Groupe: category, Status: "Error", KevaId: "54321", Message: "מספר כרטיס אשראי שגוי (125)" };
+    await expect(hook(event, false)).rejects.toThrow();
+    await Promise.all([hook(event), hook(event)]);
+    expect(dial).toHaveBeenCalledTimes(1);
+    expect(dial).toHaveBeenCalledWith(expect.objectContaining({
+      action: "campaignRun", phones: ["0500000001"], dialRetries: 1, externalID: expect.stringMatching(/^payment-refusal-/),
+      audioText: expect.stringContaining("מספר כרטיס האשראי שהוקש לא היה תקין"),
+    }));
+    expect(dial.mock.calls[0][0]).toMatchObject({ audioText: expect.stringContaining("בתפריט הראשי הקישו שלוש") });
+    expect(db.sql.prepare("SELECT json_extract(body,'$.campaign_id') AS campaign FROM console_records WHERE kind='phone-payment-refusal-voice'").get())
+      .toMatchObject({ campaign: "1234" });
+  });
+
+  it.each(["paid", "charged", "unknown", "old", "qa"] as const)("does not call when the order is %s", async (mode) => {
+    const { category } = await issue();
+    const { id } = (await store.orderForCall("phone-hk"))!;
+    if (mode === "charged" || mode === "unknown") {
+      const transaction = mode === "charged" ? "987654" : null;
+      db.sql.prepare("INSERT INTO phone_keva_first_charges(order_id,keva_id,state,created_at,transaction_id) VALUES (?,?,'unknown',?,?)")
+        .run(id, "54321", new Date().toISOString(), transaction);
+      await store.issueForData({ Groupe: category }, "phone_keva_charge_unknown", "Unknown outcome");
+    }
+    if (mode === "old") vi.setSystemTime(new Date(Date.now() + 2 * 60 * 60 * 1000));
+    if (mode === "qa") db.sql.exec("UPDATE customers SET source='qa-test'");
+    if (mode === "paid") db.sql.prepare("UPDATE payment_orders SET state='paid',transaction_id='987654' WHERE id=?").run(id);
+    const dial = mockRefusalVoice();
+    await hook({ MosadNumber: "7019554", Groupe: category, Status: "Error", Message: "מספר כרטיס אשראי שגוי (125)" });
+    expect(dial).not.toHaveBeenCalled();
+  });
+
+  it("recovers a missed refusal from the authenticated error report without redialing on a later webhook", async () => {
+    const { category } = await issue();
+    const event = { ID: "42", Groupe: category, KevaId: "54321", Error: "הכרטיס לא אושר" };
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      const form = init.body as URLSearchParams;
+      expect(form.get("ApiPassword")).toBe("test-key");
+      return Response.json(form.get("Action") === "GetErrorLogsJson" ? [event] : []);
+    }));
+    const dial = mockRefusalVoice();
+    expect(await store.reconcile(env)).toMatchObject({ GetErrorLogsJson: { received: 1, matched: 1 } });
+    await hook({ MosadNumber: "7019554", Groupe: category, KevaId: "54321", Status: "Error", Message: event.Error });
+    expect(dial).toHaveBeenCalledTimes(1);
+    expect(dial.mock.calls[0][0]).toMatchObject({ audioText: expect.stringContaining("התשלום בכרטיס לא אושר") });
+  });
+
+  it.each([true, false])("calls after a direct decline only when failed enrollment cleanup succeeds (%s)", async (deleted) => {
+    const { category } = await issue();
+    immediateProvider(String(category), "59", { charge: { Status: "Error", ErrorCode: "125" }, deletion: deleted ? "OK" : "ERROR" });
+    const dial = mockRefusalVoice();
+    await respond({ isaacPayStatus: "OK", CONFIRM_isaacPayStatus: "54321" });
+    expect(dial).toHaveBeenCalledTimes(deleted ? 1 : 0);
+  });
+});
 
 async function selectOffer() {
   env.SALES_OFFER_MODE = "allowlist";

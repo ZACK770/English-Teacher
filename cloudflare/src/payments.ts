@@ -6,6 +6,7 @@ import { providerTime } from "./nedarim";
 import { reconcilePhoneKeva } from "./keva-sync";
 import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge } from "./phone-keva-charge";
 import { visiblePhone } from "./phone";
+import { notifyPhonePaymentRefusal } from "./payment-refusal-voice";
 import { boundSalesOffer, isSalesOfferPackage, phoneFirstPrice, recordedOfferMenu, salesOfferTerms } from "./sales-offer-product";
 import { subscriptionCancellationResponse } from "./subscription-cancel";
 import { canPurchaseAutomatically } from "../../src/pricing";
@@ -86,14 +87,26 @@ export class PaymentStore {
     return true;
   }
 
-  async refusal(data: Record<string, any>, mosadId: string) {
-    if (String(data.MosadNumber ?? "") !== mosadId) throw new Error("Wrong institution");
-    if (String(data.Status ?? "").toLowerCase() !== "error") throw new Error("Invalid refusal");
-    if (!["", "0", "undefined", "null"].includes(String(data.KevaId ?? ""))) return new CheckoutStore(this.business).kevaRefused(data);
-    if (!(await this.issueForData(data, "refusal", data.Message ?? "החיוב סורב"))) return { ignored: true };
+  async recordOrderRefusal(data: Record<string, any>, env?: Env) {
+    const message = data.Message ?? "החיוב סורב";
+    if (!(await this.issueForData(data, "refusal", message))) return { ignored: true };
     const orderId = String(data.Groupe).slice(PREFIX.length);
     await this.db.prepare("UPDATE payment_orders SET state='failed',updated_at=? WHERE id=? AND state IN ('issued','awaiting_settlement')").bind(nowIso(), orderId).run();
+    if (env && ["", "0", "undefined", "null"].includes(String(data.TransactionId ?? ""))) {
+      const wrongNumber = /מספר כרטיס אשראי שגוי|מספר כרטיס האשראי שגוי/.test(safeMessage(message));
+      await notifyPhonePaymentRefusal(env, orderId, wrongNumber).catch(() => console.warn("Payment refusal voice dispatch failed"));
+    }
     return { recorded: true };
+  }
+
+  async refusal(data: Record<string, any>, mosadId: string, env?: Env) {
+    if (String(data.MosadNumber ?? "") !== mosadId) throw new Error("Wrong institution");
+    if (String(data.Status ?? "").toLowerCase() !== "error") throw new Error("Invalid refusal");
+    const orderId = /^dibura-([0-9a-f]{32})$/.exec(String(data.Groupe ?? ""))?.[1];
+    if (orderId && await this.db.prepare(`SELECT 1 FROM phone_keva_enrollments e JOIN payment_orders o ON o.id=e.order_id
+      WHERE o.id=? AND o.state<>'paid'`).bind(orderId).first()) return this.recordOrderRefusal(data, env);
+    if (!["", "0", "undefined", "null"].includes(String(data.KevaId ?? ""))) return new CheckoutStore(this.business).kevaRefused(data);
+    return this.recordOrderRefusal(data, env);
   }
 
   async resolveIssue(issueId: string, note: string) {
@@ -142,7 +155,7 @@ export class PaymentStore {
           if (action === "GetErrorLogsJson") {
             event.Status = "Error";
             event.Message = row.Error ?? "החיוב סורב";
-            result = await this.refusal(event, mosad);
+            result = await this.refusal(event, mosad, env);
           } else {
             try {
               const settled = await this.settle(event, mosad);
@@ -567,15 +580,13 @@ export async function handleWebhook(request: Request, env: Env): Promise<Record<
     if (phoneEnrollment && pendingPhone && pendingPhone.state !== "paid") {
       if (!paymentsConfigured(env)) return { ignored: true };
       if (String(data.Status ?? "").toLowerCase() === "error") {
-        await store.issueForData(data, "refusal", data.Message ?? "החיוב סורב");
-        await env.DB.prepare("UPDATE payment_orders SET state='failed',updated_at=? WHERE id=? AND state IN ('issued','awaiting_settlement')")
-          .bind(nowIso(), phoneEnrollment[1]).run();
+        await store.recordOrderRefusal(data, env);
       } else {
         await reconcilePhoneKeva(env, phoneEnrollment[1], keva ? String(data.KevaId) : undefined);
       }
       return { recorded: true };
     }
-    if (String(data.Status ?? "").toLowerCase() === "error") return await store.refusal(data, mosadId);
+    if (String(data.Status ?? "").toLowerCase() === "error") return await store.refusal(data, mosadId, env);
     if (keva && !data.TransactionId && phoneEnrollment && pendingPhone?.state === "paid" &&
       await env.DB.prepare("SELECT 1 FROM standing_orders WHERE first_order_id=? AND keva_id=?")
         .bind(phoneEnrollment[1], String(data.KevaId)).first()) return { recorded: true };
