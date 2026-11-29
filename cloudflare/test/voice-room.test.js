@@ -178,6 +178,17 @@ describe("voice socket closure", () => {
     expect(render()).toContain("החיבור לשיחה נסגר לפני שהמורה התחיל לדבר");
     expect(render()).toContain("לנסות שוב");
   });
+  it("shows a retryable error when reconnection fails after audible lesson audio", async () => {
+    const socket = await connect();
+    socket.onmessage({ data: new Int16Array(160).fill(500).buffer });
+    socket.onmessage({ data: JSON.stringify({ type: "hangup", reason: "gemini_reconnect_exhausted" }) });
+    socket.onclose({ code: 1000, reason: "session ended", wasClean: true });
+    const room = render();
+    expect(room).toContain('role="alert"');
+    expect(room).toContain("החיבור לשיחה נקטע");
+    expect(room).toContain("לנסות שוב");
+    expect(room).not.toContain("עוד שיחה קטנה");
+  });
   it("preserves a real server access rejection instead of replacing it with the generic error", async () => {
     const socket = await connect();
     socket.onmessage({ data: JSON.stringify({ type: "hangup", reason: "access_blocked" }) });

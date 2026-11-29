@@ -319,14 +319,13 @@ describe("isolated Technoline cascade", () => {
       engine.startGreeting("Hello");
       const output = collectRateLimits(engine);
       expect(await output.next()).toMatchObject({ type: "cascade_unavailable", since: expect.any(Number) });
-      expect(await output.next()).toMatchObject({ type: "usage" });
       expect(await output.next()).toMatchObject({ type: "audio", notice: true });
       expect(await output.next()).toMatchObject({ type: "turn_complete" });
       expect(await output.rateLimits(2)).toEqual(expect.arrayContaining([
         { type: "cascade_rate_limited", attempt: "primary", upstreamReported: false },
         { type: "cascade_rate_limited", attempt: "fallback", upstreamReported: true },
       ]));
-      expect(requests.find(({ url }) => url.startsWith("https://api.inworld"))?.body.text).toContain("עומס");
+      expect(requests.some(({ url }) => url.startsWith("https://api.inworld"))).toBe(false);
       engine.prompt("Try again");
       const next = await engine.next();
       expect((next.type === "interrupted" ? await engine.next() : next).type).toBe("tool_call");
@@ -347,7 +346,6 @@ describe("isolated Technoline cascade", () => {
       engine.startGreeting("Hello");
       const output = collectRateLimits(engine);
       expect(await output.next()).toMatchObject({ type: "cascade_unavailable" });
-      expect(await output.next()).toMatchObject({ type: "usage" });
       expect(await output.next()).toMatchObject({ type: "audio", notice: true });
       expect(await output.next()).toMatchObject({ type: "turn_complete" });
       expect(await output.rateLimits(1)).toMatchObject([{ type: "cascade_rate_limited", attempt: "primary" }]);
