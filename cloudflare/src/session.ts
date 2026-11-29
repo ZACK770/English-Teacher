@@ -57,6 +57,7 @@ export class TutorSession {
   private geminiFailure = "";
   private failureStarted: number | null = null;
   private failureGapMs = 0;
+  private cascadeUnavailable = false;
   private finalMessage: string | null = null;
   private controls: TutorControls | null = null;
   private artifact: PromptArtifact | null = null;
@@ -663,6 +664,9 @@ export class TutorSession {
       }
       if (event.type === "cascade_rate_limited") {
         await this.latency("cascade_openrouter_429", { attempt: event.attempt, upstream_reported: event.upstreamReported }).catch(() => {});
+      } else if (event.type === "cascade_unavailable") {
+        this.cascadeUnavailable = true;
+        this.failureStarted ??= event.since;
       } else if (event.type === "lesson_coach") {
         await this.latency("lesson_coach_turn", event.details).catch(() => {});
       } else if (event.type === "lesson_coach_semantic") {
@@ -674,6 +678,11 @@ export class TutorSession {
       } else if (event.type === "audio") {
         this.safety?.tutorAudio(event.pcm24k);
         if (this.safetyMuted) continue;
+        if (this.cascadeUnavailable && this.failureStarted !== null && event.pcm24k.byteLength && !event.notice) {
+          this.failureGapMs += Date.now() - this.failureStarted;
+          this.failureStarted = null;
+          this.cascadeUnavailable = false;
+        }
         if (event.pcm24k.byteLength) this.tutorAudioReceived = true;
         if (this.pendingEmail?.phase === "readback") this.pendingEmail.audio ||= event.pcm24k.byteLength > 0;
         if (!this.firstAudio) { this.firstAudio = true; await this.latency("first_gemini_audio", { tutor_turn: this.meter.tutorTurns + 1 }); }
@@ -833,8 +842,10 @@ export class TutorSession {
         await replacement.connect(5000);
         if (this.abort.signal.aborted) { replacement.close(); return; }
         if (!handle) replacement.startGreeting("Continue the interrupted lesson without repeating the greeting. Recent conversation: " + JSON.stringify(this.meter.transcript.slice(-20)));
-        this.failureGapMs += Date.now() - this.failureStarted!;
-        this.failureStarted = null;
+        if (!this.cascadeUnavailable) {
+          this.failureGapMs += Date.now() - this.failureStarted!;
+          this.failureStarted = null;
+        }
         this.lastGeminiError = "";
         this.lastHuman = Date.now();
         await this.progress.logDiagnostic(this.profileId, this.callId, "gemini_reconnected", { attempt, resumed: !!handle }).catch(() => {});

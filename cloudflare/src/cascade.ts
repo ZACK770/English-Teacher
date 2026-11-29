@@ -357,6 +357,7 @@ export class CascadeLive {
       });
       let response = await reply(model);
       if (response.status === 429) {
+        const since = Date.now();
         if (model === this.config.model) {
           await this.reportRateLimit(response, "primary");
           if (signal.aborted) return;
@@ -368,7 +369,8 @@ export class CascadeLive {
           else void response.body?.cancel().catch(() => {});
           if (signal.aborted) return;
           if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
-          await this.speak(RATE_LIMIT_NOTICE, signal);
+          this.events.push({ type: "cascade_unavailable", since });
+          await this.speak(RATE_LIMIT_NOTICE, signal, true);
           if (!signal.aborted) this.events.push({ type: "turn_complete" });
           return;
         }
@@ -459,7 +461,8 @@ export class CascadeLive {
     });
   }
 
-  private async speak(text: string, signal: AbortSignal) {
+  private async speak(text: string, signal: AbortSignal, notice = false) {
+    const emitAudio = (pcm24k: Uint8Array) => this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     if (this.config.googleKey) {
       const pcm24k = await synthesizeGoogleStandard(
         this.request, this.config.googleKey, this.config.voice, text,
@@ -468,7 +471,7 @@ export class CascadeLive {
       if (signal.aborted) return;
       this.events.push({ type: "usage", usage: { cascade_tts_usd: Array.from(text).length * 4 / 1_000_000 } });
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
-      this.events.push({ type: "audio", pcm24k });
+      emitAudio(pcm24k);
       return;
     }
     const response = await this.request(SPEECH_URL, {
@@ -487,7 +490,7 @@ export class CascadeLive {
       if (!event.result?.audioContent) continue;
       const pcm24k = b64decode(event.result.audioContent);
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
-      this.events.push({ type: "audio", pcm24k });
+      emitAudio(pcm24k);
     }
   }
 }

@@ -104,8 +104,9 @@ describe("isolated Technoline cascade", () => {
       engine.startGreeting("Hello");
       expect(await engine.next()).toMatchObject({ type: "cascade_rate_limited", attempt: "primary", upstreamReported: false });
       expect(await engine.next()).toMatchObject({ type: "cascade_rate_limited", attempt: "fallback" });
+      expect(await engine.next()).toMatchObject({ type: "cascade_unavailable", since: expect.any(Number) });
       expect(await engine.next()).toMatchObject({ type: "usage" });
-      expect(await engine.next()).toMatchObject({ type: "audio" });
+      expect(await engine.next()).toMatchObject({ type: "audio", notice: true });
       expect(await engine.next()).toMatchObject({ type: "turn_complete" });
       expect(requests.find(({ url }) => url.startsWith("https://api.inworld"))?.body.text).toContain("עומס");
       engine.prompt("Try again");
