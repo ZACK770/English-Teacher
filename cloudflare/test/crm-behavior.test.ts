@@ -68,3 +68,25 @@ it("requires admin and rejects invalid and oversized filter values", async () =>
   expect((await worker.fetch(new Request("https://speakool.net/v1/admin/crm/analytics?report=behavior&start=2026-01-01&end=2026-06-15",
     { headers: { Authorization: "Bearer test-crm-behavior" } }), env)).status).toBe(422);
 });
+
+it("retains routed phone traffic and later payments under the recorded campaign", async () => {
+  customer("learner"); lesson("root~01234567", "learner", "phone");
+  const prior = "2026-06-13T10:00:00.000Z";
+  sql.prepare("INSERT INTO console_records VALUES ('ad-entries','ad',?,?,?)")
+    .run(JSON.stringify({ call_id: "root", customer_id: "learner", campaign: "radio" }), prior, prior);
+  payment("verified", "learner", "root", "phone", "txn");
+  expect(await (await get("&campaign=radio")).json()).toMatchObject({
+    totals: { calls: 1, checkouts: 1, revenue: 50 }, funnel: { lesson: 1, checkout: 1, payment: 1 },
+  });
+});
+
+it("excludes unissued selections, handoffs and imported standing orders from checkout counts", async () => {
+  const order = sql.prepare(`INSERT INTO payment_orders(id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at,channel)
+    VALUES (?,?,?,'p','{"product":"school"}',5000,0,?,?,?,?)`);
+  for (const [id, state, channel] of [["selected", "selected", "phone"], ["cancelled", "cancelled", "phone"], ["handoff", "handoff", "phone"],
+    ["import", "paid", "nedarim"], ["issued", "issued", "phone"], ["failed", "failed", "web"]]) {
+    customer(id); lesson(id, id, "phone");
+    order.run(id, id, id, state, later, later, channel);
+  }
+  expect(await (await get()).json()).toMatchObject({ totals: { checkouts: 2 }, funnel: { lesson: 6, checkout: 2 } });
+});
