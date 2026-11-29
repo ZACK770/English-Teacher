@@ -121,10 +121,15 @@ it.each(["portal", "other teacher", "other destination"])("does not promise a pa
   if (mode === "portal") tutor.portal = { customerId: "customer", teacherId: "teacher" };
   if (mode === "other destination") tutor.returnPath = "/2";
   tutor.allowanceMs = 30000;
-  tutor.meteredAt = Date.now() - tutor.allowanceMs;
+  tutor.meteredAt = Date.now() - tutor.allowanceMs + (mode === "portal" ? 1000 : 0);
   const running = tutor.watchdog().catch(() => {});
+  if (mode === "portal") {
+    expect(tutor.ai.prompt).toHaveBeenCalledExactlyOnceWith(expect.not.stringContaining("נעבור לתפריט"));
+    tutor.stopForAllowance();
+  } else {
+    expect(tutor.ai.prompt).not.toHaveBeenCalled();
+  }
   await running;
-  expect(tutor.ai.prompt).not.toHaveBeenCalled();
   expect(tutor.returnPath).toBe(mode === "other destination" ? "/2" : null);
 });
 
