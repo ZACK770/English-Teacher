@@ -184,6 +184,42 @@ describe("pilot voice lab", () => {
     expect(await (await update({rollback:true})).json()).toMatchObject({active:{tuning}});
   });
 
+  it("checks the reviewed mix and rolls back only the previous school voice snapshot", async () => {
+    const values = new Map<string, unknown>();
+    const storage = {
+      get: async (key: string) => values.get(key),
+      put: async (key: string, value: unknown) => { values.set(key, value); },
+      delete: async (key: string) => { values.delete(key); },
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(storage),
+    };
+    const env = { ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin", PBX_PILOT_SONIOX_KEY: "stt",
+      PBX_PILOT_OPENROUTER_KEY: "llm", PBX_PILOT_INWORLD_KEY: "tts" };
+    const session = new CallSession({ storage } as unknown as DurableObjectState, env);
+    const settings = (body?: object) => session.fetch(new Request(origin + "/v1/admin/pilot/settings", {
+      headers: { Authorization: "Bearer test-admin" },
+      ...(body ? { method: "PUT", body: JSON.stringify(body) } : {}),
+    }));
+    const first = { model: "qwen/first", voice: "Amos", speed: 1.25, capture: false, base_prompt: "do not copy" };
+    const second = { model: "qwen/second", voice: "Amos", speed: 0.9 };
+    expect((await settings({ production: "rollback" })).status).toBe(409);
+    await settings(first);
+    expect((await settings({ production: "cascade", expectedMix: second })).status).toBe(409);
+    const published = await (await settings({ production: "cascade", expectedMix: first })).json();
+    expect(published).toMatchObject({ productionEffective: { model: first.model, speed: first.speed }, productionCanRollback: true });
+    expect(JSON.stringify(published)).not.toMatch(/do not copy|capture|sonioxKey|openrouterKey|inworldKey/);
+    await settings(second);
+    await settings({ production: "cascade", expectedMix: second });
+    await settings({ production: "cascade", expectedMix: second });
+    expect(await (await settings({ production: "rollback" })).json()).toMatchObject({ production: { model: first.model, speed: first.speed } });
+    expect(await (await settings()).json()).toMatchObject({ active: { model: second.model, speed: second.speed, capture: false } });
+    env.PBX_PILOT_INWORLD_KEY = "";
+    expect(await (await settings()).json()).toMatchObject({ production: { model: first.model }, productionEffective: null });
+    env.PBX_PILOT_INWORLD_KEY = "tts";
+    await settings({ production: "gemini" });
+    expect(await (await settings()).json()).toMatchObject({ production: null, productionCanRollback: true });
+    expect(await (await settings({ production: "rollback" })).json()).toMatchObject({ production: { model: first.model } });
+  });
+
   it("measures the entire call even when the event feed is paginated", async () => {
     const sql = new DatabaseSync(":memory:");
     sql.exec(`CREATE TABLE latency_events(id INTEGER PRIMARY KEY,call_id TEXT,profile_id TEXT,created_at TEXT,event_name TEXT,since_call_start_ms INTEGER,details_json TEXT);

@@ -90,8 +90,16 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <section>
 <h2>מורה בשלוחה 1</h2>
 <p id="school-status" class="status" role="status"></p>
+<p class="status">ההחלה מוגבלת לכניסה הראשית לבית הספר, לא למורה אישי מסוים. הנחיות ותלמידים נשארים ללא שינוי.</p>
+<details><summary>תמהיל מבוקש מול תמהיל צפוי בחיוג הבא</summary><dl>
+<dt>טיוטה מבוקשת</dt><dd id="school-draft" dir="auto"></dd>
+<dt>תמהיל שפורסם</dt><dd id="school-requested" dir="auto"></dd>
+<dt>תמהיל צפוי בפועל</dt><dd id="school-effective" dir="auto"></dd>
+</dl>
+<p class="status">זמינות הספקים נבדקת לפי החיבורים המוגדרים, לא באמצעות חיוג. שיחה שלא עוברת במסלול הראשי, או שלא מצליחה לטעון את התמהיל, משתמשת בברירת המחדל שלה.</p></details>
 <button id="school-promote" disabled>החל את התמהיל השמור על שלוחה 1</button>
 <button id="school-gemini" class="secondary" disabled>חזור ל־Gemini Live</button>
+<button id="school-rollback" class="secondary" disabled>שחזר את התמהיל הקודם בשלוחה 1</button>
 </section>
 <section>
 <h2>בדיקה בדפדפן</h2>
@@ -173,7 +181,10 @@ function configurationText(row) {
   let settings; try { settings = JSON.parse(row?.details_json || '{}'); } catch { return 'הגדרות השיחה אינן זמינות'; }
   if (!settings.tuning) return 'המחוונים לא תועדו בשיחה זו';
   return 'בשיחה זו: סף ' + settings.tuning.energyThreshold + ' · צליל רציף ' + settings.tuning.minSoundMs +
-    ' ms · חזרה אחרי ' + settings.tuning.resumeSilenceMs + ' ms · סוף תור ' + settings.endpoint_ms + ' ms';
+    ' ms · חזרה אחרי ' + settings.tuning.resumeSilenceMs + ' ms · סוף תור ' + settings.endpoint_ms + ' ms' +
+    (settings.speed == null ? '' : ' · מהירות ' + settings.speed) +
+    (settings.temperature == null ? '' : ' · טמפרטורה ' + settings.temperature) +
+    (settings.language_hints?.length ? ' · שפות ' + settings.language_hints.join(', ') : '');
 }
 let currentMeasurements, comparisonMeasurements, comparisonConfiguration;
 let catalog, version, lastSummary, comparisonSummary, selectedCall = '', lastEvent = 0, lastTurn = 0, captureEnabled, polling = false, authorized = false;
@@ -203,16 +214,30 @@ function phoneVoices(selected) {
   $('phone-google').hidden = speech !== 'google';
   $('phone-google-key').placeholder = version.googleConfigured ? 'מפתח כבר שמור · השאר ריק כדי להשתמש בו' : 'הדבק פעם אחת את מפתח Google Cloud';
 }
-function showProduction() {
-  const { production } = version;
-  write('school-status', production ? 'תמהיל פעיל בשלוחה 1 · ' + production.model + ' / ' + production.voice : 'Gemini Live פעיל בשלוחה 1');
+function mixText(mix) {
+  const tuning = mix.tuning ?? tuningDefaults;
+  return [
+    'Soniox + OpenRouter + ' + (mix.speech === 'google' ? 'Google Standard' : 'Inworld'),
+    mix.model + ' / ' + mix.voice, 'מהירות ' + mix.speed,
+    'טמפרטורה ' + (mix.temperature ?? 'מהתבנית / ספק'),
+    'רמזי שפה ' + (mix.languages?.length ? mix.languages.join(', ') : 'מהתבנית / עברית ואנגלית'),
+    'קטיעה ' + mix.interruption, 'סוף תור ' + (mix.endpointMs ? mix.endpointMs + ' ms' : 'מהתבנית'),
+    'כוונון ' + [tuning.energyThreshold, tuning.minSoundMs, tuning.resumeSilenceMs].join(' / '),
+  ].join(' · ');
+}
+function showSchool() {
+  const { production, productionEffective, productionCanRollback } = version;
+  const gemini = 'Gemini Live · מודל מהתבנית, קול אישי או ברירת מחדל; מהירות שמע אינה נתמכת';
+  write('school-draft', mixText(readDraft()));
+  write('school-requested', production ? mixText(production) : gemini);
+  write('school-effective', productionEffective ? mixText(productionEffective) : gemini + (production ? ' · חסר חיבור לספק בתמהיל שפורסם' : ''));
+  write('school-status', production ? (productionEffective ? 'תמהיל Cascade מוגדר לשלוחה 1.' : 'התמהיל שפורסם אינו זמין; המסלול יחזור ל־Gemini Live.') : 'Gemini Live מוגדר לשלוחה 1.');
   $('school-promote').disabled = false;
   $('school-gemini').disabled = !production;
+  $('school-rollback').disabled = !productionCanRollback;
 }
 function applySettings(result) {
-  const production = 'production' in result ? result.production : version?.production;
-  version = {...result, production};
-  showProduction();
+  version = {...version, ...result};
   options('model', catalog.models, result.active.model);
   $('speech').value = result.active.speech || 'inworld';
   phoneVoices(result.active.voice);
@@ -225,6 +250,7 @@ function applySettings(result) {
   setTuning(result.active.tuning); enableTuning();
   for (const id of ['model','speech','voice','interruption','endpoint','speed','temperature','languages','capture','save','export','trial-toggle']) $(id).disabled = false;
   $('rollback').disabled = !result.previous;
+  showSchool();
 }
 async function save(rollback) {
   $('save').disabled = $('rollback').disabled = true;
@@ -429,16 +455,18 @@ ${browserTrialScript}
 $('trial-toggle').onclick = toggleTrial;
 async function school(mode) {
   if (mode === 'cascade' && draftChanged()) { write('school-status','שמרו את הטיוטה ל־888 לפני החלה על שלוחה 1.'); return; }
-  $('school-promote').disabled = $('school-gemini').disabled = true;
+  const action = mode === 'cascade' ? 'להחיל את התמהיל השמור ל־888' : mode === 'rollback' ? 'לשחזר את התמהיל הקודם' : 'לחזור ל־Gemini Live';
+  const details = mode === 'cascade' ? String.fromCharCode(10) + mixText(version.active) : '';
+  if (!confirm('האם ' + action + ' בכניסה הראשית של שלוחה 1? השינוי יחול מהחיוג הבא.' + details)) return;
+  $('school-promote').disabled = $('school-gemini').disabled = $('school-rollback').disabled = true;
   try {
-    const {production} = await api('settings', 'PUT', {production:mode});
-    version.production = production;
-    showProduction();
+    const result = await api('settings', 'PUT', {production:mode, expectedMix:mode === 'cascade' ? version.active : undefined});
+    Object.assign(version, mode === 'gemini' ? await api('settings') : result);
+    showSchool();
     write('school-status', $('school-status').textContent + ' · מהחיוג הבא');
   } catch (error) {
+    showSchool();
     write('school-status', error.message);
-    $('school-promote').disabled = false;
-    $('school-gemini').disabled = !version.production;
   }
 }
 for (const key of tuningKeys) $(key).oninput = () => showTuningValue(key);
@@ -446,6 +474,10 @@ $('interruption').onchange = enableTuning;
 $('reset-tuning').onclick = () => { setTuning(tuningDefaults); write('settings-status','הערכים המומלצים הוצגו. לחץ שמור לחיוג הבא כדי להחיל.'); };
 $('school-promote').onclick = () => school('cascade');
 $('school-gemini').onclick = () => school('gemini');
+$('school-rollback').onclick = () => school('rollback');
+for (const id of ['model','speech','voice','speed','temperature','languages','interruption','endpoint', ...tuningKeys]) {
+  $(id).addEventListener('input', () => { if (version) write('school-draft', mixText(readDraft())); });
+}
 $('save').onclick = () => save(false);
 $('rollback').onclick = () => save(true);
 $('calls').onchange = refresh;
