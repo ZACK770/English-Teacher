@@ -20,8 +20,7 @@ export async function notifyPhonePaymentRefusal(env: Env, orderId: string, wrong
       AND coalesce(e.phone,c.primary_phone)<>?5
       AND NOT EXISTS (SELECT 1 FROM standing_orders s WHERE s.first_order_id=o.id)
       AND NOT EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=o.id
-        AND (f.state IN ('checking','charging','charged','skipped') OR f.transaction_id IS NOT NULL
-          OR (f.state='unknown' AND EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=o.id AND i.kind='phone_keva_charge_unknown'))))
+        AND (f.state<>'declined' OR f.transaction_id IS NOT NULL))
       AND NOT EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=o.id AND i.kind='phone_keva_delete_failed')
       AND NOT EXISTS (SELECT 1 FROM payment_orders later WHERE later.customer_id=o.customer_id
         AND later.id<>o.id AND later.created_at>=o.created_at AND later.state<>'cancelled')

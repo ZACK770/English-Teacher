@@ -157,6 +157,10 @@ describe("voice callback for a confirmed phone card refusal", () => {
     const dial = mockRefusalVoice();
     await hook({ MosadNumber: "7019554", Groupe: category, Status: "Error", Message: "מספר כרטיס אשראי שגוי (125)" });
     expect(dial).not.toHaveBeenCalled();
+    if (mode === "unknown") {
+      expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+      await expect(store.create("duplicate", "c1", "school-step")).rejects.toThrow();
+    }
   });
 
   it("recovers a missed refusal from the authenticated error report without redialing on a later webhook", async () => {

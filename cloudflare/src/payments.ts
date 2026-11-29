@@ -91,7 +91,9 @@ export class PaymentStore {
     const message = data.Message ?? "החיוב סורב";
     if (!(await this.issueForData(data, "refusal", message))) return { ignored: true };
     const orderId = String(data.Groupe).slice(PREFIX.length);
-    await this.db.prepare("UPDATE payment_orders SET state='failed',updated_at=? WHERE id=? AND state IN ('issued','awaiting_settlement')").bind(nowIso(), orderId).run();
+    await this.db.prepare(`UPDATE payment_orders SET state='failed',updated_at=? WHERE id=? AND state IN ('issued','awaiting_settlement')
+      AND NOT EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')`)
+      .bind(nowIso(), orderId).run();
     if (env && ["", "0", "undefined", "null"].includes(String(data.TransactionId ?? ""))) {
       const wrongNumber = /מספר כרטיס אשראי שגוי|מספר כרטיס האשראי שגוי/.test(safeMessage(message));
       await notifyPhonePaymentRefusal(env, orderId, wrongNumber).catch(() => console.warn("Payment refusal voice dispatch failed"));
@@ -302,7 +304,9 @@ export class PaymentStore {
     return this.db.prepare(`SELECT 1 FROM standing_orders WHERE customer_id=? AND state IN ('pending','active','past_due')
       UNION ALL SELECT 1 FROM subscriptions WHERE customer_id=? AND status IN ('active','paused','past_due')
       UNION ALL SELECT 1 FROM payment_orders WHERE customer_id=? AND channel='phone' AND json_extract(snapshot,'$.billing')='monthly'
-      AND state IN ('selected','issued','awaiting_settlement')`)
+      AND (state IN ('selected','issued','awaiting_settlement') OR (state='failed' AND (
+        EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')
+        OR EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=payment_orders.id AND i.kind='phone_keva_delete_failed'))))`)
       .bind(customerId, customerId, customerId).first();
   }
 
