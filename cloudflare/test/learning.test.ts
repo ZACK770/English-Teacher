@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { URL as FileURL } from "node:url";
 import { countYiddish, LearningStore, grammarCatalog, materialTargets, validateLearningBatch, vocabularyCatalog, vocabularyDomains, type LessonPlan } from "../src/learning";
 import { yiddishUnits, yiddishVocabulary } from "../src/vocabulary/yiddish";
+import { YiddishLesson } from "../src/yiddish-lesson";
 import { syllabus } from "../src/syllabus";
 import { VOCABULARY_BANKS } from "../src/vocabulary/index";
 import { BusinessStore } from "../src/business";
@@ -56,6 +57,19 @@ describe("beginner Yiddish curriculum", () => {
   it("counts complete Hebrew-script words and phrases despite spelling marks", () => {
     expect(countYiddish("אַ דאַנק! א דאנק, אַ דאַנקע; א very דאנק", "אַ דאַנק")).toBe(2);
     expect(countYiddish("ווי גייט עס?", "ווי גייט עס?")).toBe(1);
+  });
+
+  it("credits an inflected verb in independent recall, but not after a verb-form hint", async () => {
+    const target = yiddishVocabulary.find(word => word.id === "yi.food.trinken")!;
+    const yiddish = new LearningStore(db as unknown as D1Database, "yi");
+    const active: LessonPlan = { ...plan, language: "yi", vocabulary: [target] };
+    await yiddish.begin("alice", "verb", active);
+    const lesson = new YiddishLesson(yiddish, "alice", "verb", active);
+    const response = JSON.stringify({ speech: "זייער גוט!", assessment: { word_id: target.id, score: 100, evidence: "איך טרינק" } });
+    await lesson.respond(response, "איך טרינק", "זאָג ׳איך טרינק׳");
+    expect(await yiddish.history("alice", "vocabulary", target.id)).toEqual([]);
+    await lesson.respond(response, "איך טרינק", "וואס טוסטו ווען דו ביסט דאָרשטיק?");
+    expect(await yiddish.history("alice", "vocabulary", target.id)).toMatchObject([{ score: 100 }]);
   });
 });
 

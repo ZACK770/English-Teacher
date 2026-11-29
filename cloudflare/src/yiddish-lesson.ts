@@ -56,6 +56,14 @@ const replySchema = z.object({
   }).nullable().optional(),
 });
 
+function hasTargetForm(text: string, target: string) {
+  if (countYiddish(text, target)) return true;
+  const unpointed = (value: string) => value.normalize("NFKD").replace(/\p{M}+/gu, "");
+  const stem = /^(\p{Script=Hebrew}{3,}?)(?:ען|ן)$/u.exec(unpointed(target))?.[1];
+  return !!stem && (unpointed(text).match(/[\p{L}\p{N}]+/gu) ?? []).some(word =>
+    word.startsWith(stem) && /^(?:סט|ט|ען|ן|ע)?$/u.test(word.slice(stem.length)));
+}
+
 export class YiddishLesson {
   private results = new Map<string, number>();
   private spoken: string[] = [];
@@ -83,7 +91,7 @@ export class YiddishLesson {
     const { speech, assessment } = parsed.data;
     if (!assessment || !previousPrompt || this.results.has(assessment.word_id) || !learnerAnswer.includes(assessment.evidence)) return speech;
     const target = this.plan.vocabulary.find(t => t.id === assessment.word_id);
-    if (!target || (assessment.score === 100 && (!countYiddish(assessment.evidence, target.text) || countYiddish(previousPrompt, target.text)))) return speech;
+    if (!target || (assessment.score === 100 && (!hasTargetForm(assessment.evidence, target.text) || hasTargetForm(previousPrompt, target.text)))) return speech;
     const next = new Map(this.results).set(target.id, assessment.score);
     const batch = validateLearningBatch({ activity_id: "practice-1", vocabulary: [...next].map(([word_id, score]) => ({ word_id, score })) }, this.plan);
     if (batch && await this.store.record(this.customerId, this.callId, batch).catch(() => false)) this.results = next;
