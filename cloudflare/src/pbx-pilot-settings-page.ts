@@ -92,7 +92,7 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <select id="coach" disabled><option value="off">כבוי</option><option value="shadow">צל: רק רושם מה היה עושה</option><option value="active">פעיל: שולח הנחיות למורה</option></select>
 <label for="semantic">המנהל הסמנטי (מודל נוסף, עד 700ms השהיה במצב פעיל)</label>
 <select id="semantic" disabled><option value="off">כבוי</option><option value="shadow">צל: רק רושם מה היה עושה</option><option value="active">פעיל: שולח הנחיות למורה</option></select>
-<p class="status">המנהל הסמנטי פועל רק כשהמאמן פעיל ותמלול השיחות מופעל.</p>
+<p class="status">המנהל הסמנטי פועל רק כשהמאמן פעיל, וכשהתלמיד אישר שמירת תמלולים בהגדרות הפרטיות שלו.</p>
 <div class="line"><button id="save" disabled>שמור לחיוג הבא</button><button class="secondary" id="rollback" disabled>חזור לגרסה הקודמת</button></div>
 <div id="settings-status" class="status" role="status"></div>
 <button class="secondary" id="export" disabled>יצא תמהיל שמור לשלוחה 1</button>
