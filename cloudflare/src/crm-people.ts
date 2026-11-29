@@ -32,24 +32,27 @@ async function load(env: Env) {
   // Fixed-size set of batched reads; transcripts are deliberately excluded.
   const queries = [
     "SELECT * FROM customers",
-    "SELECT * FROM console_records WHERE kind IN ('customers','ivr-events','ad-entries','sales-followups','learner-phone-links')",
+    "SELECT * FROM console_records WHERE kind IN ('customers','ivr-events','ad-entries','sales-followups','sales-offers','learner-phone-links')",
     `SELECT s.call_id,s.student_id,s.started_at,s.ended_at,s.duration_seconds,s.summary_he,s.success_he,s.next_step_he,
       s.input_text_tokens,s.input_audio_tokens,s.output_text_tokens,s.output_audio_tokens,s.thoughts_tokens,
       s.estimated_cost_usd,s.cost_basis,s.model,
       (s.transcript_json IS NOT NULL AND s.transcript_json <> 'null' AND s.transcript_json <> '[]') AS has_transcript,
       EXISTS(SELECT 1 FROM call_recordings r WHERE r.call_id=s.call_id) AS recording,
       c.bot_id,c.channel FROM sessions s LEFT JOIN call_customers c ON c.call_id=s.call_id`,
-    `SELECT r.*, (r.payment_reversed_at IS NULL AND (EXISTS(SELECT 1 FROM payment_orders o WHERE o.receipt_id=r.id
+    `SELECT r.*, COALESCE(
+      (SELECT o.channel FROM payment_orders o WHERE o.receipt_id=r.id AND o.state='paid' AND trim(COALESCE(o.transaction_id,''))<>'' LIMIT 1),
+      (SELECT o.channel FROM standing_orders so JOIN payment_orders o ON o.id=so.first_order_id WHERE so.entitlement_id=r.subscription_id ORDER BY so.created_at LIMIT 1)
+      ) AS channel, (r.payment_reversed_at IS NULL AND (EXISTS(SELECT 1 FROM payment_orders o WHERE o.receipt_id=r.id
       AND o.state='paid' AND trim(COALESCE(o.transaction_id,''))<>'') OR EXISTS (
         SELECT 1 FROM subscription_renewals n WHERE n.subscription_id=r.subscription_id
         AND r.reference='subscription:'||n.subscription_id||':'||n.period_start
         AND n.reference GLOB 'nedarim-keva:*:*'))) AS verified_payment
       FROM sales_receipts r WHERE r.product='school'`,
     "SELECT s.*,p.product,p.name AS plan_name FROM subscriptions s LEFT JOIN plans p ON p.id=s.plan_id WHERE p.product='school' OR p.product IS NULL ORDER BY s.created_at,s.id",
-    "SELECT * FROM callback_requests",
+    `SELECT c.*, EXISTS(SELECT 1 FROM analytics_attribution a WHERE a.kind='generate_lead' AND a.reference=c.id) AS web_attribution FROM callback_requests c`,
     "SELECT * FROM ivr_voicemails",
     "SELECT id,label,role FROM bots",
-    "SELECT customer_id,first_touch,ts,event,path FROM analytics_events WHERE customer_id IS NOT NULL ORDER BY ts",
+    "SELECT id,customer_id,first_touch,ts,event,path FROM analytics_events WHERE customer_id IS NOT NULL ORDER BY ts",
     "SELECT * FROM customer_phones",
     `SELECT r.*,s.customer_id FROM subscription_renewals r JOIN subscriptions s ON s.id=r.subscription_id`,
     `SELECT m.*,s.customer_id AS owner_id FROM subscription_members m JOIN subscriptions s ON s.id=m.subscription_id`,
@@ -90,7 +93,7 @@ async function load(env: Env) {
     const body = parse(r.body);
     if (r.kind === "customers") people.set(r.id, { ...people.get(r.id), ...body, id: r.id, created_at: people.get(r.id)?.created_at || r.created_at });
     else if (r.kind === "learner-phone-links") aliases.set(phoneKey(body.phone), body.customer_id);
-    else events.push({ ...body, id: r.id, kind: r.kind, at: body.at || r.created_at });
+    else events.push({ ...body, id: r.id, kind: r.kind, at: r.kind === "sales-offers" ? r.created_at : body.at || r.created_at });
   }
   for (const p of phones) { aliases.set(phoneKey(p.phone), p.customer_id); const person = people.get(p.customer_id); if (person && !person.phone) person.phone = p.phone; }
   for (const row of preferences) {
@@ -110,7 +113,10 @@ async function load(env: Env) {
   return { practice, activePackages, familySubscriptions, people, economics, bots: new Map(bots.map(b => [b.id, b.label])), sessions: group(sessions, "student_id"), receipts: group(receipts, "customer_id"), subscriptions: group(subscriptions, "customer_id"), callbacks: group(callbacks, "customer_id"), callbacksById: new Map(callbacks.map(c => [c.id, c])), voicemails: group(voicemails, "customer_id"), events: group(events, "customer_id"), analytics: group(analytics, "customer_id"), paymentOrders: group(paymentOrders, "customer_id"), allPaymentOrders: group(results[19].results, "customer_id"), cardPaymentAvailable };
 }
 type Data = Awaited<ReturnType<typeof load>>;
-const schoolEvents = (data: Data, id: string) => (data.events.get(id) || []).filter(e => !(e.kind === "ivr-events" && ["translator", "start-translation", "languages"].includes(e.route)));
+const schoolEvents = (data: Data, id: string) => (data.events.get(id) || []).filter(e => {
+  if (e.kind === "sales-offers") return !e.test && Date.parse(e.at) >= Date.parse(data.people.get(id)?.created_at);
+  return !(e.kind === "ivr-events" && ["translator", "start-translation", "languages"].includes(e.route));
+});
 function personDetails(data: Data, p: Row) {
   const sessions = (data.sessions.get(p.id) || []).sort((a, b) => a.started_at.localeCompare(b.started_at));
   const events = schoolEvents(data, p.id).sort((a, b) => stamp(a).localeCompare(stamp(b)));
@@ -159,23 +165,38 @@ function costCall(data: Data, s: Row) {
 function journey(data: Data, id: string) {
   const rows: Row[] = [];
   const add = (kind: string, row: Row, label: string, at = stamp(row), details: Row = {}) => rows.push({ id: kind + ":" + (row.id || row.call_id), kind, at, call_id: row.call_id || null, label, ...details });
+  const channel = (v: unknown) => v === "phone" || v === "web" ? v : "unknown";
   for (const e of schoolEvents(data, id)) {
-    if (e.kind === "ivr-events") add(e.kind, e, ROUTE_LABELS[e.route] || "תפריט נוסף", stamp(e), { route: e.route, input: e.input || {}, destination: e.output?.goTo || null });
-    if (e.kind === "ad-entries") add(e.kind, e, "כניסה מפרסומת", stamp(e), { campaign: e.campaign });
-    if (e.kind === "sales-followups") add(e.kind, e, ({ lesson: "בקשה לשיעור חוזר", email: "שמירת דואר אלקטרוני", payment_link: "בקשה לקישור תשלום" } as Row)[e.type] || "פנייה להמשך טיפול", stamp(e), { status: e.status, plan: e.plan_id, scheduled_at: e.scheduled_at });
+    if (e.kind === "ivr-events") add(e.kind, e, ROUTE_LABELS[e.route] || "תפריט נוסף", stamp(e), { channel: "phone", route: e.route, input: e.input || {}, destination: e.output?.goTo || null });
+    if (e.kind === "ad-entries") add(e.kind, e, "כניסה מפרסומת", stamp(e), { channel: "phone", campaign: e.campaign });
+    if (e.kind === "sales-followups") add(e.kind, e, ({ lesson: "בקשה לשיעור חוזר", email: "שמירת דואר אלקטרוני", payment_link: "בקשה לקישור תשלום" } as Row)[e.type] || "פנייה להמשך טיפול", stamp(e), { channel: "phone", status: e.status, plan: e.plan_id, scheduled_at: e.scheduled_at });
+    if (e.kind === "sales-offers") {
+      if (e.answered_at) add("sales-offers-answer", e, "מענה לשיחת מכירה", e.answered_at, { channel: "phone" });
+      if (e.accepted_at) add("sales-offers-accept", e, "הצעה התקבלה", e.accepted_at, { channel: "phone" });
+    }
     if (e.kind === "subscription-renewal") add(e.kind, e, "חידוש מנוי");
     if (e.kind === "subscription-member") add(e.kind, e, "הוספת בן משפחה למנוי");
     if (e.kind === "subscription-member-removed") add(e.kind, e, "הסרת בן משפחה ממנוי");
   }
-  for (const r of data.receipts.get(id) || []) add("receipt", r, n(r.amount_ils) === 0 ? "הענקה ללא חיוב" : r.verified_payment ? "תשלום התקבל" : "תקבול לא מאומת", stamp(r), { amount_ils: r.amount_ils });
+  for (const r of data.receipts.get(id) || []) add("receipt", r, n(r.amount_ils) === 0 ? "הענקה ללא חיוב" : r.verified_payment ? "תשלום התקבל" : "תקבול לא מאומת", stamp(r), { channel: channel(r.channel), amount_ils: r.amount_ils });
   for (const order of data.allPaymentOrders.get(id) || []) {
-    if (order.state !== "paid" || !String(order.transaction_id || "").trim() || !order.receipt_id) add("order", order, "הזמנה נפתחה", stamp(order), { status: order.state });
+    const product = parse(order.snapshot).product;
+    const legacyPending = !product && (order.state !== "paid" || !String(order.transaction_id || "").trim() || !order.receipt_id);
+    if (product === "school" || legacyPending) add("order", order, "הזמנה נפתחה", stamp(order), { channel: channel(order.channel), status: order.state });
   }
   for (const s of data.subscriptions.get(id) || []) { add("subscription", s, "יצירת מנוי", s.created_at, { plan: s.plan_id, status: s.status }); if (s.updated_at !== s.created_at) add("subscription-update", s, "עדכון מנוי — מצב נוכחי", s.updated_at, { status: s.status }); }
-  for (const c of data.callbacks.get(id) || []) { add("callback", c, "בקשה לשיחה חוזרת", c.created_at, { status: c.status, scheduled_at: c.next_attempt_at }); if (c.updated_at !== c.created_at) add("callback-update", c, "עדכון בקשת שיחה", c.updated_at, { status: c.status }); }
-  for (const v of data.voicemails.get(id) || []) add("voicemail", v, "הודעה קולית", stamp(v), { transcript: v.transcript, status: v.status });
-  for (const [i, e] of (data.analytics.get(id) || []).entries()) add("website", { ...e, id: String(i) }, "פעילות באתר", e.ts);
-  for (const s of data.sessions.get(id) || []) { add("session-start", s, "תחילת שיחה", s.started_at); add("session-end", s, "סיום שיחה", s.ended_at, { summary: s.summary_he }); }
+  for (const c of data.callbacks.get(id) || []) {
+    const details = { channel: c.web_attribution ? "web" : ["sales_offer", "lesson_followup", "lesson_summary"].includes(c.source) ? "phone" : "unknown", status: c.status };
+    add("callback", c, "בקשה לשיחה חוזרת", c.created_at, { ...details, scheduled_at: c.next_attempt_at });
+    if (c.updated_at !== c.created_at) add("callback-update", c, "עדכון בקשת שיחה", c.updated_at, details);
+  }
+  for (const v of data.voicemails.get(id) || []) add("voicemail", v, "הודעה קולית", stamp(v), { channel: "phone", transcript: v.transcript, status: v.status });
+  const labels: Record<string, string> = { sign_up: "הרשמה באתר", page_view: "צפייה בדף באתר", phone_click: "לחיצה על קישור חיוג" };
+  for (const e of data.analytics.get(id) || []) if (Object.hasOwn(labels, e.event)) {
+    const touch = parse(e.first_touch);
+    add("website", e, labels[e.event], e.ts, { channel: "web", campaign: touch.utm_campaign || touch.campaign });
+  }
+  for (const s of data.sessions.get(id) || []) { add("session-start", s, "תחילת שיחה", s.started_at, { channel: channel(s.channel) }); add("session-end", s, "סיום שיחה", s.ended_at, { channel: channel(s.channel), summary: s.summary_he }); }
   return rows.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
 }
 export async function crmPeople(request: Request, env: Env, path: string, actor?: { role: string; username: string }): Promise<Response | null> {

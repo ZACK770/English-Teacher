@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { URL as FileURL } from "node:url";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/env";
 
@@ -14,12 +14,19 @@ beforeEach(() => {
   env = {
     ADMIN_BEARER_SECRET: "test-crm-behavior",
     DB: {
-      prepare: (q: string) => ({ bind: (...args: string[]) => () => ({ results: sql.prepare(q).all(...args) }) }),
-      batch: async (statements: (() => unknown)[]) => statements.map(run => run()),
+      prepare: (q: string) => {
+        const statement = (args: string[]) => ({
+          bind: (...values: string[]) => statement(values),
+          all: async () => ({ results: sql.prepare(q).all(...args) }),
+          first: async () => sql.prepare(q).get(...args) ?? null,
+        });
+        return statement([]);
+      },
+      batch: async (statements: { all: () => Promise<unknown> }[]) => Promise.all(statements.map(s => s.all())),
     },
   } as unknown as Env;
 });
-afterEach(() => sql.close());
+afterEach(() => { sql.close(); vi.restoreAllMocks(); });
 
 function get(query = "", authorized = true) {
   return worker.fetch(new Request("https://speakool.net/v1/admin/crm/analytics?report=behavior&start=2026-06-14&end=2026-06-15" + query,
@@ -89,4 +96,78 @@ it("excludes unissued selections, handoffs and imported standing orders from che
     order.run(id, id, id, state, later, later, channel);
   }
   expect(await (await get()).json()).toMatchObject({ totals: { checkouts: 2 }, funnel: { lesson: 6, checkout: 2 } });
+});
+
+it("uses observed enrollment channels and only completed return windows in weekly cohorts", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-07-15T10:00:00.000Z"));
+  const june14 = "2026-06-14T10:00:00.000Z";
+  const practice = (id: string, date: string, seconds = 120) => {
+    const stamp = date + "T10:00:00.000Z";
+    sql.prepare("INSERT INTO practice_days VALUES (?,?,?,1,?,?)").run(id, date, seconds, stamp, stamp);
+  };
+  for (const id of ["phone", "web", "returning", "just-browsing", "qa"]) customer(id, id === "qa" ? "qa-test" : "landing");
+  lesson("phone-start", "phone", "phone", june14);
+  lesson("web-return", "phone", "web", "2026-06-16T10:00:00.000Z");
+  lesson("web-start", "web", "web");
+  for (const [id, date] of [["phone", "2026-06-14"], ["phone", "2026-06-16"], ["web", "2026-06-15"],
+    ["returning", "2026-06-01"], ["returning", "2026-06-15"], ["qa", "2026-06-15"]]) practice(id, date);
+  practice("just-browsing", "2026-06-15", 30);
+  expect(await (await get()).json()).toMatchObject({ cohorts: [
+    { week: "2026-06-08", size: 1, eligible7: 1, returned7: 1, eligible30: 1, returned30: 1 },
+    { week: "2026-06-15", size: 1, eligible7: 1, returned7: 0, eligible30: 0, returned30: 0 },
+  ] });
+  expect(await (await get("&channel=phone")).json()).toMatchObject({ cohorts: [{ size: 1, returned7: 1, returned30: 1 }] });
+});
+
+it("combines only identified web activity and observed phone and payment events in the customer journey", async () => {
+  customer("learner");
+  lesson("web-lesson", "learner", "web", later);
+  payment("verified", "learner", "phone-order", "phone", "txn");
+  sql.prepare("INSERT INTO console_records VALUES ('ivr-events','menu',?,?,?)")
+    .run(JSON.stringify({ customer_id: "learner", call_id: "phone-order", route: "sales", at }), at, at);
+  const insertAnalytics = sql.prepare(`INSERT INTO analytics_events(id,event,ts,origin,visitor_id,session_id,path,referrer,first_touch,last_touch,customer_id,meta)
+    VALUES (?,?,'2026-06-15T09:00:00.000Z','server','visitor','session','/','',?,'{}',?,'{}')`);
+  insertAnalytics.run("signup", "sign_up", '{"utm_campaign":"search"}', "learner");
+  insertAnalytics.run("anonymous", "page_view", '{"utm_campaign":"guest"}', null);
+  const r = await worker.fetch(new Request("https://speakool.net/v1/admin/crm/people/learner", {
+    headers: { Authorization: "Bearer test-crm-behavior" },
+  }), env);
+  expect(r.status).toBe(200);
+  const { journey } = await r.json() as { journey: { at: string; id: string }[] };
+  expect(journey[0]).toMatchObject({ label: "הרשמה באתר", channel: "web", campaign: "search" });
+  expect(journey).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "ivr-events", channel: "phone" }),
+    expect.objectContaining({ kind: "session-start", channel: "web" }),
+    expect.objectContaining({ kind: "order", channel: "phone" }),
+    expect.objectContaining({ kind: "receipt", channel: "phone", label: "תשלום התקבל" }),
+  ]));
+  expect(journey.map(s => s.at)).toEqual(journey.map(s => s.at).sort());
+  expect(journey.some(s => s.id.includes("anonymous"))).toBe(false);
+});
+
+it("uses Israel's midnight for cohort date ranges, including channel-filtered enrollment", async () => {
+  const start = "2026-06-13T22:00:00.000Z";
+  customer("learner"); lesson("night", "learner", "phone", start);
+  sql.prepare("INSERT INTO practice_days VALUES ('learner','2026-06-14',120,1,?,?)").run(start, start);
+  expect(await (await get("&channel=phone")).json()).toMatchObject({
+    totals: { calls: 0 }, cohorts: [{ week: "2026-06-08", size: 1 }],
+  });
+});
+
+it("does not show offers from a previous identity and classifies lesson callbacks as phone", async () => {
+  customer("learner");
+  const insertOffer = sql.prepare("INSERT INTO console_records VALUES ('sales-offers',?,?,?,?)");
+  for (const [id, created] of [["previous", "2026-06-13T10:00:00.000Z"], ["current", later]]) {
+    insertOffer.run(id, JSON.stringify({ customer_id: "learner", answered_at: later }), created, later);
+  }
+  sql.prepare("UPDATE customers SET primary_phone='0501234567' WHERE id='learner'").run();
+  const callback = sql.prepare(`INSERT INTO callback_requests(id,phone,name,for_whom,goal,timing,source,consent_at,created_at,updated_at)
+    VALUES (?,'0501234567','','self','','now',?,?,?,?)`);
+  for (const source of ["lesson_followup", "lesson_summary"]) callback.run(source, source, at, at, at);
+  const response = await worker.fetch(new Request("https://speakool.net/v1/admin/crm/people/learner", {
+    headers: { Authorization: "Bearer test-crm-behavior" },
+  }), env);
+  const { journey } = await response.json() as { journey: { kind: string; id: string }[] };
+  expect(journey.filter(s => s.kind === "sales-offers-answer")).toMatchObject([{ id: "sales-offers-answer:current", channel: "phone" }]);
+  expect(journey.filter(s => s.kind === "callback")).toMatchObject([{ channel: "phone" }, { channel: "phone" }]);
 });
