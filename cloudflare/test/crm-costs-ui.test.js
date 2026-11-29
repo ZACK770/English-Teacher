@@ -35,6 +35,7 @@ it("sorts by unrounded USD when the displayed shekel costs tie", () => {
   const render = () => CrmCostsPanel({ request: vi.fn(), base: "/dashboard/crm" });
   findAiSort(render()).props.onClick();
   const descending = renderToStaticMarkup(render());
+  expect(descending).toContain('<table class="crm-call-costs-table">');
   expect(descending.indexOf("Higher cost")).toBeLessThan(descending.indexOf("Lower cost"));
   findAiSort(render()).props.onClick();
   const ascending = renderToStaticMarkup(render());
