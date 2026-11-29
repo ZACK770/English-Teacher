@@ -64,8 +64,10 @@ export default {
         const id=body.id;let cloned=false;
         if (from) {
           // The phone token stays per channel; everything else starts as a copy of the source.
-          const config=await ns.get(ns.idFromName(from), { locationHint: "weur" }).fetch("https://internal.invalid/export-config");
-          cloned=config.ok&&(await ns.get(ns.idFromName(id), { locationHint: "weur" }).fetch(new Request("https://internal.invalid/import-config",{method:"PUT",body:await config.arrayBuffer()}))).ok;
+          try {
+            const config=await ns.get(ns.idFromName(from), { locationHint: "weur" }).fetch("https://internal.invalid/export-config?channel="+from);
+            cloned=config.ok&&(await ns.get(ns.idFromName(id), { locationHint: "weur" }).fetch(new Request("https://internal.invalid/import-config",{method:"PUT",body:await config.arrayBuffer()}))).ok;
+          } catch { cloned=false; } // The channel exists either way; it can be configured manually.
         }
         const {channels}=await created.json<{channels:unknown[]}>();
         return Response.json({channels,created:{id,from:from??null,cloned,wss:YIDDISH_WSS.replace(/yiddish$/,id),link:url.origin+"/dashboard/crm?view=voice-lab&channel="+id}},{headers:{"Cache-Control":"no-store"}});
