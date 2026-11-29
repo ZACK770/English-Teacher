@@ -29,10 +29,22 @@ describe("independent final-transcript lesson coach", () => {
     const copy = c.observeLearner("I have a reservation.");
     expect(copy).toMatchObject({ outcome: "repeated", immediate_imitation: true });
     expect(copy.directive).toContain("Do not praise, pronounce it correct, or score it.");
+    expect(copy.directive).toContain("Respond as the other person in the scene");
+    expect(copy.directive).not.toContain("cue for independent use");
     expect(c.knownImitationOnlyTargets()).toEqual(["travel.reservation"]);
     c.tutorCompleted("פקיד הקבלה שואל למה הגעת. מה תאמרו?");
     expect(c.observeLearner("I made a reservation yesterday.").directive).toBeUndefined();
     expect(c.knownImitationOnlyTargets()).toEqual([]);
+  });
+  it("keeps active scene coaching in character without weakening assisted score protection", () => {
+    const c = new TranscriptCoach(plan, "active", true);
+    c.tutorCompleted(phrase);
+    expect(c.observeLearner("לא הבנתי").directive).toContain("one simpler, natural opening within the scene and wait");
+    c.tutorCompleted("איך אומרים הזמנה באנגלית?");
+    const assisted = c.observeLearner("reservation");
+    expect(assisted.directive).toContain("Respond to what the learner meant, in character");
+    expect(assisted.directive).not.toContain("seek an independent use later");
+    expect(c.knownAssistedOnlyTargets()).toEqual(["travel.reservation"]);
   });
   it("changes teaching approach after two consecutive non-completions of the same target", () => {
     const c = coach();

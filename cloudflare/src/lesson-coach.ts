@@ -57,6 +57,17 @@ const requestPatterns: [Outcome, RegExp][] = [
 const openQuestion = /(?:^|\s)(?:מה (?:המטרה|המשמעות|עשית|אכלת|תעשה|תאמר)|איך (?:היית|אפשר לתאר|תתאר)|למה|מדוע|ספר(?:ו|י)? (?:על|לי)|what (?:did|would|do|is the goal)|why|how (?:would|do)|tell me about|describe)(?:\s|$)/i;
 const closingCue = /(?:להתראות|שיהיה לך יום|goodbye|bye)[^.!?\n]{0,30}[.!?]*\s*$/i;
 const imitationInstruction = "This is immediate imitation of the English model, not an independent answer. Do not praise, pronounce it correct, or score it. Continue the scene with one achievable cue for independent use, without supplying the answer.";
+const dialogueImitationInstruction = "This is immediate imitation of the English model, not an independent answer. Do not praise, pronounce it correct, or score it. Respond as the other person in the scene; give a natural choice or question only when it makes sense in the exchange. Do not ask the learner to repeat or prove they know a word.";
+
+function dialogueDirective(outcome: Outcome, action: Action, instruction?: string): string | undefined {
+  if (instruction === imitationInstruction) return dialogueImitationInstruction;
+  if (outcome === "assisted_word" || outcome === "independent_word") return "Respond to what the learner meant, in character, and continue the exchange. Do not stop to check or review the word.";
+  if (outcome === "ack_only" || outcome === "partial_repeat" || outcome === "mismatched_repeat" || outcome === "unmatched_repeat" || outcome === "help") {
+    return "Do not grade this turn or repeat the exercise. If the learner needs help, briefly clarify in Hebrew, then offer one simpler, natural opening within the scene and wait.";
+  }
+  if (action === "change_exercise" && outcome === "stuck") return "Acknowledge the complaint briefly, then make the conversation meaningfully different by changing the situation or your character's next action. Keep the assigned targets; do not switch to a word quiz.";
+  return instruction;
+}
 
 function identifyExercise(tutor: string, vocabulary: LearningTarget[]): Exercise | undefined {
   // A goodbye ends the lesson; the learner's farewell is not an exercise answer.
@@ -147,6 +158,8 @@ export class TranscriptCoach {
     this.tutor = ""; // an endpoint is consumed once, never count duplicate partial transcripts
     const target = exercise?.target;
     const finish = (outcome: Outcome, action: Action = "none", instruction?: string): CoachDecision => {
+      const immediateImitation = instruction === imitationInstruction;
+      if (this.guardImitation) instruction = dialogueDirective(outcome, action, instruction);
       // A target in an unclassified learner turn may be valid independent speech.
       // Never let a conservative observer's abstention disqualify it.
       if (outcome === "unknown") for (const word of this.plan.vocabulary) {
@@ -161,7 +174,7 @@ export class TranscriptCoach {
       return {
         version: COACH_VERSION, mode: this.mode, turn: ++this.turn, outcome, action,
         ...(target ? { target_id: target.id } : {}), unsuccessful_attempts: this.unsuccessful, prompt_available: hasTutor,
-        ...(instruction === imitationInstruction ? { immediate_imitation: true as const } : {}),
+        ...(immediateImitation ? { immediate_imitation: true as const } : {}),
         ...(instruction && (this.mode !== "imitation" || outcome === "repeated") ? { directive: [
           "APPLICATION LESSON COACH (this reply only; subordinate to school content, template, access, explicit service requests and runtime limits):",
           instruction,
