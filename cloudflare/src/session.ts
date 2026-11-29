@@ -1173,7 +1173,11 @@ export class TutorSession {
 
   private stopForAllowance() {
     if (this.reason) return;
-    if (!this.portal && this.profileId.startsWith("isaac-")) this.returnPath ??= this.extension(QUOTA_EXTENSION_PATH);
+    if (this.portal || this.pilotBrowser) {
+      this.stop("hard_time_limit");
+      return;
+    }
+    if (this.profileId.startsWith("isaac-")) this.returnPath ??= this.extension(QUOTA_EXTENSION_PATH);
     if (this.meteredAt === null) {
       this.finalNotice = "fault";
       this.stop("hard_time_limit");
@@ -1186,10 +1190,11 @@ export class TutorSession {
   }
 
   private async watchdog() {
+    const browser = this.portal || this.pilotBrowser;
     while (!this.abort.signal.aborted) {
       if (this.safetyMuted) { await sleep(100, this.abort.signal); continue; }
       if (Date.now() - this.lastInput >= 15000) { this.stop("pbx_input_timeout"); return; }
-      if (this.meteredAt !== null && this.allowanceMs > 0 && Date.now() - this.meteredAt >= this.allowanceMs) {
+      if (!browser && this.meteredAt !== null && this.allowanceMs > 0 && Date.now() - this.meteredAt >= this.allowanceMs) {
         this.stopForAllowance();
         return;
       }
@@ -1202,6 +1207,10 @@ export class TutorSession {
           this.ai?.addContext("APPLICATION CLOCK: closing stage reached. At the next natural pause, begin the configured closing " + (this.controls?.lesson?.closing_activity ?? "short recap") + ", then save the results and the lesson summary (record_lesson_summary) before saying goodbye. Report only observed results from this connection. If no actual practice happened, do not give a practice recap or claim practice happened; offer one simple practice question instead. Never invent a recap. This is not permission to hang up; respect the ending policy and explicit requests to stop.");
           this.closingSent = true;
         }
+      }
+      if (browser && this.ai && this.allowanceMs && this.meteredAt !== null && !this.finalSent && !this.reconnecting && Date.now() - this.meteredAt >= this.allowanceMs - 25000) {
+        this.finalSent = true;
+        this.ai.prompt("APPLICATION CLOCK: the hard call allowance is ending in at most 25 seconds. This overrides the normal ending policy and unfinished intake. Stop asking questions and speak now in one or two short Hebrew sentences: " + (this.freeTrial ? this.freeFollowup ? '"זמן השיחה הזו הסתיים. אפשר להתקשר שוב ולהמשיך את ההתנסות החינמית."' : '"זמן ההתנסות החינמית הסתיים."' : '"זמן השיחה הסתיים."') + " Do not give a practice recap or claim any practice happened. If the lesson summary is not saved yet, call record_lesson_summary silently with only observed results. Finish speaking within the remaining time, then call end_session with reason task_completed. Do not wait for another answer.");
       }
       await sleep(500, this.abort.signal);
     }

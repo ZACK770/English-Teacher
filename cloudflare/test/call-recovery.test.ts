@@ -174,6 +174,26 @@ it.each([0, null])("does not request quota closing without an active allowance c
   await running;
 });
 
+it("prompts a browser lesson once before its hard limit and never selects a phone recording", async () => {
+  vi.useFakeTimers();
+  const { tutor } = session();
+  tutor.portal = { customerId: "learner", teacherId: "" };
+  tutor.ai.prompt = vi.fn();
+  tutor.controls = controlsFromSettings(false);
+  tutor.allowanceMs = 240000;
+  tutor.meteredAt = Date.now() - 214500;
+  const running = tutor.watchdog().catch(() => {});
+  expect(tutor.ai.prompt).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(tutor.ai.prompt).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("the hard call allowance is ending in at most 25 seconds"));
+  expect(tutor.finalSent).toBe(true);
+  expect(tutor.reason).toBe("");
+  tutor.stopForAllowance();
+  await running;
+  expect(tutor.reason).toBe("hard_time_limit");
+  expect(tutor.finalNotice).toBeNull();
+});
+
 it("ends the allowance even during Gemini reconnection without asking it to speak", async () => {
   vi.useFakeTimers();
   const { tutor } = session();
