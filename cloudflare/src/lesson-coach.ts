@@ -69,9 +69,9 @@ function identifyExercise(tutor: string, vocabulary: LearningTarget[]): Exercise
   }
   const lastQuestion = tutor.match(/(?:^|[.!?\n])\s*([^.!?\n]+)\?\s*$/)?.[1] ?? "";
   // A final open question supersedes an earlier "you can say ..." example.
-  // "How would you pronounce it?" still refers to the preceding repeat exercise.
+  // A pronunciation question still refers to the preceding repeat exercise.
   const endsOpen = !!lastQuestion && !repeatCue.test(lastQuestion) && !/["“״]/.test(lastQuestion) && openQuestion.test(lastQuestion) &&
-    !/(?:את זה|אותו|אותה|אותם|זאת|לבטא|מבטא|(?:^|\s)(?:it|this|that)(?:\s|$))/i.test(lastQuestion);
+    !/(?:לבטא|מבטא|להגות|הוגה|pronounce)/i.test(lastQuestion);
   if (!repeatCue.test(tutor) || endsOpen) {
     // Acknowledgments are not answers to a definite open question, but are entirely
     // legitimate replies to yes/no questions, roleplay offers and account/intake prompts.
