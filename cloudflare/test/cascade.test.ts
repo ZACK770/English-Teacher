@@ -404,6 +404,29 @@ describe("isolated Technoline cascade", () => {
       engine.close();
     }
   });
+  it("keeps the learner turn and only the spoken portion of a failed response", async () => {
+    const primary = sse({ choices: [{ delta: { content: "Good work. Unfinished" } }] }, { error: { code: 502 } });
+    const { engine, requests } = fixture(false, false, undefined, 0, undefined, primary);
+    await engine.connect();
+    try {
+      engine.startGreeting("Hello");
+      expect(await engine.next()).toMatchObject({ type: "transcript", text: "Good work. Unfinished" });
+      expect(await engine.next()).toMatchObject({ type: "audio" });
+      expect(await engine.next()).toMatchObject({ type: "cascade_unavailable" });
+      expect(await engine.next()).toMatchObject({ type: "audio", notice: true });
+      expect(await engine.next()).toMatchObject({ type: "turn_complete" });
+      engine.prompt("Continue");
+      const next = await engine.next();
+      expect((next.type === "interrupted" ? await engine.next() : next).type).toBe("tool_call");
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter"))[1].body.messages.slice(1)).toEqual([
+        { role: "user", content: "Hello" },
+        { role: "assistant", content: "Good work." },
+        { role: "user", content: "Continue" },
+      ]);
+    } finally {
+      engine.close();
+    }
+  });
   it("starts the fallback while the primary 429 body is still pending", async () => {
     vi.useFakeTimers();
     const cancel = vi.fn();

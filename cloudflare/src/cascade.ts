@@ -537,11 +537,15 @@ export class CascadeLive {
       const calls = new Map<number, GeneratedTool>();
       let fullText = "";
       let pending = "";
+      let spoken = "";
       let speech = Promise.resolve();
       const queueSpeech = (chunk: string) => {
         const speak = chunk.trim();
         if (!speak) return;
-        speech = speech.then(() => this.speak(speak, signal));
+        speech = speech.then(async () => {
+          await this.speak(speak, signal);
+          if (!signal.aborted) spoken += (spoken ? " " : "") + speak;
+        });
         void speech.catch(() => {});
       };
       let providerError = false;
@@ -598,13 +602,14 @@ export class CascadeLive {
             continue;
           }
         }
-        if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
+        if (!this.fallback?.reply) await speech;
+        if (signal.aborted) return;
+        if (spoken) this.history.push({ role: "assistant", content: spoken });
+        else if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
         if (this.fallback?.reply) {
           this.events.push({ type: "cascade_llm_unavailable", since: fullText ? failedAt : limitedSince ?? failedAt });
           return;
         }
-        await speech;
-        if (signal.aborted) return;
         this.events.push({ type: "cascade_unavailable", since: fullText ? failedAt : limitedSince ?? failedAt });
         const pcm8k = new Int16Array(noticePcm("overload").buffer);
         const pcm24k = new Int16Array(pcm8k.length * 3);
