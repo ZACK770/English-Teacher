@@ -13,6 +13,7 @@ import { handleCallback, markQuickIntro, quickOpening, runtimeContext, startScho
 import { adCampaignReport, matchesEmailReadBack, recordSalesTool, startAdEntry, wordsEmail } from "../src/ad-entry";
 import { CallSession } from "../src/call";
 import { TutorSession } from "../src/session";
+import { CascadeLive } from "../src/cascade";
 import { transferCommand } from "../src/technoline";
 import { GeminiLive, type GeminiEvent } from "../src/gemini";
 import { BUDGET_GUARD_NAME, GeminiBudget } from "../src/gemini-budget";
@@ -1856,6 +1857,35 @@ describe("real learner portal", () => {
     if (!ad) expect(system).toContain("Do not ask about lesson length.");
     expect(system.match(/Ad caller flow \(authoritative/g) ?? []).toHaveLength(ad ? 1 : 0);
     expect(tutor.controls.intake_pending).toBe(true);
+  });
+
+  it.each([
+    { lead: "campaign", context: { entry: "ad" }, primary: true },
+    { lead: "offer", context: { offer_call: "offer-id" }, primary: true },
+    { lead: "campaign", context: { entry: "ad" }, primary: false },
+    { lead: "offer", context: { offer_call: "offer-id" }, primary: false },
+  ])("uses the school voice mix for a $lead lead only on the primary entry (primary=$primary)", async ({ context, primary }) => {
+    vi.useFakeTimers();
+    const callId = "school-voice";
+    env.TLIVR_ROUTER_CHANNEL = "router-channel";
+    const voiceSettings = vi.fn(async () => Response.json({
+      sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
+    }));
+    env.SCHOOL_VOICE_SETTINGS = { fetch: voiceSettings } as unknown as Fetcher;
+    await b.identifyCall("0500000001", callId, "ivr");
+    await b.saveContext(callId, { selected_bot: "student", quick_entry: "school", primary_teacher_entry: primary, ...context });
+    vi.spyOn(BusinessStore.prototype, "reserveCall").mockResolvedValue({ seconds: 240, mode: "free" });
+    const cascade = vi.spyOn(CascadeLive.prototype, "connect").mockResolvedValue();
+    const gemini = vi.spyOn(GeminiLive.prototype, "connect").mockResolvedValue();
+    vi.spyOn(CascadeLive.prototype, "startGreeting").mockImplementation(() => {});
+    vi.spyOn(GeminiLive.prototype, "startGreeting").mockImplementation(() => {});
+    vi.spyOn(GeminiLive.prototype, "addContext").mockImplementation(() => {});
+    const tutor = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
+    for (const task of ["pbxToAi", "aiToOutput", "pacedOutput", "watchdog"]) vi.spyOn(tutor, task).mockResolvedValue(undefined);
+    await tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "router-channel", callId, caller: "0500000001" }), null, true);
+    expect(voiceSettings).toHaveBeenCalledTimes(primary ? 1 : 0);
+    expect(cascade).toHaveBeenCalledTimes(primary ? 1 : 0);
+    expect(gemini).toHaveBeenCalledTimes(primary ? 0 : 1);
   });
 
   it("opens the lesson and translator without dictating a menu phrase", async () => {

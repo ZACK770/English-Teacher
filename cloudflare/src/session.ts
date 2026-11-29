@@ -290,7 +290,7 @@ export class TutorSession {
       const adCall = callContext.entry === "ad";
       let schoolVoiceSource = "cascade_not_applicable";
       if (!cascadePilot && shared && !this.portal && bot.role === "teacher" && callContext.primary_teacher_entry &&
-          callContext.quick_entry === "school" && !adCall && !this.offerCall) {
+          callContext.quick_entry === "school") {
         schoolVoiceSource = "settings_binding_missing";
         const selected = await this.env.SCHOOL_VOICE_SETTINGS?.fetch("https://internal.invalid/settings", {
           signal: AbortSignal.timeout(1500),
