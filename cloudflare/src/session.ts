@@ -103,6 +103,7 @@ export class TutorSession {
   private firstAudio = false;
   private tutorAudioReceived = false;
   private firstSent = false;
+  private quickIntroUnavailable = false;
   private learnerSeen = false;
   private settling = false;
   private closingSent = false;
@@ -666,6 +667,7 @@ export class TutorSession {
         await this.latency("cascade_openrouter_429", { attempt: event.attempt, upstream_reported: event.upstreamReported }).catch(() => {});
       } else if (event.type === "cascade_unavailable") {
         this.cascadeUnavailable = true;
+        this.quickIntroUnavailable ||= !this.tutorAudioReceived;
         this.failureStarted ??= event.since;
       } else if (event.type === "lesson_coach") {
         await this.latency("lesson_coach_turn", event.details).catch(() => {});
@@ -1111,7 +1113,7 @@ export class TutorSession {
       }
       if (audio && !this.firstSent) {
         this.firstSent = true;
-        await markQuickIntro(this.b, this.callId, this.customerId);
+        if (!this.quickIntroUnavailable) await markQuickIntro(this.b, this.callId, this.customerId);
         await this.latency("first_audio_sent_to_phone", { tutor_turn: 1, queue_frames: this.output.length });
       }
     }

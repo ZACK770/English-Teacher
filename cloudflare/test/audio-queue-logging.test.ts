@@ -71,6 +71,28 @@ it("keeps the outage unbilled through a busy notice until tutor audio resumes", 
   }
 });
 
+it.each([false, true])("marks the quick intro only for a real opening, outage=%s", async outage => {
+  vi.useFakeTimers();
+  try {
+    const tutor = session();
+    tutor.b = { loadContext: vi.fn().mockResolvedValue({ quick_entry: "school" }), savePreference: vi.fn() };
+    const pcm24k = new Uint8Array(960);
+    await output(tutor, outage
+      ? [{ type: "cascade_unavailable", since: Date.now() }, { type: "audio", pcm24k, notice: true }]
+      : [{ type: "audio", pcm24k }]);
+    tutor.abort = new AbortController();
+    const playback = tutor.pacedOutput();
+    const ended = playback.catch(() => {});
+    await vi.advanceTimersByTimeAsync(FRAME_MS);
+    tutor.abort.abort();
+    await ended;
+    expect(tutor.firstSent).toBe(true);
+    expect(tutor.b.savePreference).toHaveBeenCalledTimes(outage ? 0 : 1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each([false, true])("captures output at call end before draining or cleanup: disconnected=%s", async disconnected => {
   const tutor = session();
   tutor.output = [new Uint8Array(FRAME_BYTES)];
