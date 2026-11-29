@@ -110,6 +110,10 @@ export function CallReviewsReport({ report, request }: { report: Report; request
       <h2>ממצאים</h2>
       {report.findings.length ? <ul>{report.findings.map(r => <li key={r.code}>{finding(r.code)}: {number.format(r.logs)} לוגים</li>)}</ul> : <p className="crm-muted">לא סומנו ממצאים בלוגים שנבדקו.</p>}
     </section>
+    {!report.lesson_coach?.length && <section className="crm-review-section">
+      <h2>מנהל שיעור — מעקב בזמן אמת</h2>
+      <p className="crm-muted">מנהל השיעור פועל כרגע רק בשלוחת הניסוי 888. הפירוט של כל החלטה שלו, כולל ההנחיה שנשלחה למורה, מופיע במעבדת הקול בלשונית "שיחות" של 888.</p>
+    </section>}
     {!!report.lesson_coach?.length && <section className="crm-review-section">
       <h2>מנהל שיעור — מעקב בזמן אמת</h2>
       <p className="crm-muted">תצפיות נפרדות מהציון. מצב צל אינו משנה את השיחה; הוראה שנשלחה למודל אינה הוכחה שהמודל ביצע אותה. מקרים לא ברורים אינם כישלונות.</p>

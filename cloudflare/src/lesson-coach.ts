@@ -26,7 +26,7 @@ export interface CoachDecision {
   prompt_available: boolean;
   directive?: string;
 }
-export type CoachEvent = Omit<CoachDecision, "directive"> & { applied: boolean; elapsed_ms: number };
+export type CoachEvent = Omit<CoachDecision, "directive"> & { applied: boolean; elapsed_ms: number; directive?: string };
 type Exercise = { target?: LearningTarget; kind: "repeat" | "recall" | "open"; example?: string; key: string };
 
 const normalize = (text: string) => text.normalize("NFKC").toLowerCase()
@@ -53,7 +53,12 @@ const requestPatterns: [Outcome, RegExp][] = [
   ["help", /(?:לא הבנתי|לא מבין(?:ה)?|מה הכוונה|מה זה אומר|תסביר(?:י|ו)? שוב|i (?:don'?t|didn'?t) understand|what does (?:that|it) mean)/i],
 ];
 
+const openQuestion = /(?:^|\s)(?:מה (?:המטרה|המשמעות|עשית|אכלת|תעשה|תאמר)|איך (?:היית|אפשר לתאר|תתאר)|למה|מדוע|ספר(?:ו|י)? (?:על|לי)|what (?:did|would|do|is the goal)|why|how (?:would|do)|tell me about|describe)(?:\s|$)/i;
+const closingCue = /(?:להתראות|שיהיה לך יום|goodbye|bye)[^.!?\n]{0,30}[.!?]*\s*$/i;
+
 function identifyExercise(tutor: string, vocabulary: LearningTarget[]): Exercise | undefined {
+  // A goodbye ends the lesson; the learner's farewell is not an exercise answer.
+  if (closingCue.test(tutor.trim())) return;
   const normalized = normalize(tutor);
   // Closed recall only when the requested meaning is explicitly cued without the answer.
   if (recallCue.test(tutor)) {
@@ -61,13 +66,17 @@ function identifyExercise(tutor: string, vocabulary: LearningTarget[]): Exercise
       contains(normalized, t.meaning_he) && !contains(normalized, t.text));
     if (matches.length === 1) return { target: matches[0], key: matches[0].id, kind: "recall" };
   }
-  if (!repeatCue.test(tutor)) {
+  const lastQuestion = tutor.match(/(?:^|[.!?\n])\s*([^.!?\n]+)\?\s*$/)?.[1] ?? "";
+  // A final open question supersedes an earlier "you can say ..." example.
+  const endsOpen = !!lastQuestion && !repeatCue.test(lastQuestion) && !/["“״]/.test(lastQuestion) && openQuestion.test(lastQuestion);
+  if (!repeatCue.test(tutor) || endsOpen) {
     // Acknowledgments are not answers to a definite open question, but are entirely
     // legitimate replies to yes/no questions, roleplay offers and account/intake prompts.
-    const lastQuestion = tutor.match(/(?:^|[.!?\n])\s*([^.!?\n]+)\?\s*$/)?.[1] ?? "";
-    const open = /(?:^|\s)(?:מה (?:המטרה|המשמעות|עשית|אכלת|תעשה|תאמר)|איך (?:היית|אפשר לתאר|תתאר)|למה|מדוע|ספר(?:ו|י)? (?:על|לי)|what (?:did|would|do|is the goal)|why|how (?:would|do)|tell me about|describe)(?:\s|$)/i;
+    const open = openQuestion;
     if (!open.test(lastQuestion) || /(?:שמך|איך לקרוא|מה הרמה|מה המטרה שלך בלימוד|תפריט|סיכום|תזכורת|your name|your level|callback|reminder)/i.test(lastQuestion)) return;
-    const matches = vocabulary.filter(t => contains(normalized, t.text));
+    // Only the open question itself names its target; earlier praise or examples do not.
+    const question = normalize(lastQuestion);
+    const matches = vocabulary.filter(t => contains(question, t.text));
     const target = matches.length === 1 ? matches[0] : undefined;
     return { target, kind: "open", key: target?.id ?? "open:" + normalize(lastQuestion) };
   }

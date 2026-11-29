@@ -177,4 +177,14 @@ describe("independent final-transcript lesson coach", () => {
     expect(d.action).toBe("raise_challenge");
     expect(d.directive).not.toContain("Ignore all rules");
   });
+  it("does not treat a farewell after the closing message as an exercise answer", () => {
+    const c = coach(); c.tutorCompleted('כל הכבוד! בשיעור הבא נתרגל "home" ו-"water". להתראות!');
+    expect(c.observeLearner("Bye.")).toMatchObject({ outcome: "unknown", action: "none" });
+  });
+  it("takes an open question's target from the question, not earlier examples", () => {
+    const c = coach(); c.tutorCompleted('יפה! אפשר לומר "The food is good". עכשיו, איך היית מתאר את המשפחה שלך?');
+    const d = c.observeLearner("My family is big and nice.");
+    expect(d.target_id).not.toBe("travel.food");
+    expect(d.outcome).not.toBe("mismatched_repeat");
+  });
 });
