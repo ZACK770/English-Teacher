@@ -43,7 +43,7 @@ export class CallSession {
         const endpointMs = active.endpointMs ?? (await new ProgressStore(this.env.DB)
           .loadControls("isaac-basic", controlsFromSettings(settings(this.env).storeTranscripts))).vad_silence_ms;
         return Response.json({
-          schema_version: 1,
+          schema_version: 2,
           exported_at: new Date().toISOString(),
           source: { extension: "888", profile_id: "isaac-basic", worker: "english-teacher-pilot-888" },
           target: { extension: "1", status: "handoff_only" },

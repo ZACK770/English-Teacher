@@ -122,6 +122,7 @@ describe("pilot voice lab", () => {
     }));
     const config = await result.json();
     expect(config).toMatchObject({
+      schema_version: 2,
       target: { extension: "1", status: "handoff_only" },
       pipeline: { model: { id: "qwen/test" }, speech: { voice: "Amos" } },
       voice_mix: { speed: 1.2, temperature: 0, languages: ["he", "en"] },
