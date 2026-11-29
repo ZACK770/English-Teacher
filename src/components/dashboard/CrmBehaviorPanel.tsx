@@ -37,6 +37,8 @@ const num = new Intl.NumberFormat('he-IL', { maximumFractionDigits: 1 });
 const ils = new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS' });
 const labelDay = (date: string) => date.slice(8) + '/' + date.slice(5, 7);
 const day = (offset: number) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+const dateLimit = (date: string, offset: number) =>
+  date ? new Date(Date.parse(date) + offset * 86400000).toISOString().slice(0, 10) : undefined;
 const defaults = (): Filters => ({ start: day(-29), end: day(0), channel: '', source: '', campaign: '' });
 const rate = (count: number, total: number) => total ? num.format(count / total * 100) + '%' : '—';
 const routeLabel = (route: string) => Object.hasOwn(routeLabels, route) ? routeLabels[route] : route;
@@ -153,8 +155,8 @@ export function CrmBehaviorPanel({ request, base, owner, legacySection }: {
     <header className="crm-analytics-hero"><div className="crm-eyebrow">מרכז העבודה / ניהול וצמיחה</div><h1>אנליטיקה ופעילות</h1>
       <p>מה מביא לקוחות, מה הם עושים בטלפון ובאתר, והיכן המסע נעצר.</p></header>
     <form className="crm-behavior-filters" onSubmit={e => { e.preventDefault(); setFilters({ ...draft }); }}>
-      <label>מתאריך <input type="date" value={draft.start} max={draft.end} required onChange={e => set('start', e.target.value)} /></label>
-      <label>עד תאריך <input type="date" value={draft.end} min={draft.start} required onChange={e => set('end', e.target.value)} /></label>
+      <label>מתאריך <input type="date" value={draft.start} min={dateLimit(draft.end, -92)} max={draft.end} required onChange={e => set('start', e.target.value)} /></label>
+      <label>עד תאריך <input type="date" value={draft.end} min={draft.start} max={dateLimit(draft.start, 92)} required onChange={e => set('end', e.target.value)} /></label>
       <label>ערוץ פעילות <select value={draft.channel} onChange={e => set('channel', e.target.value)}>
         {Object.entries(channelLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>

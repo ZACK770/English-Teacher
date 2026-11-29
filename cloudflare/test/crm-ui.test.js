@@ -59,6 +59,9 @@ it.each(["analytics", "site", "ads", "returning"])("opens %s in the unified anal
   try {
     const page = renderToStaticMarkup(createElement(CrmPage));
     expect(page).toContain("אנליטיקה ופעילות");
+    const start = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
+    const endLimit = new Date(Date.parse(start) + 92 * 86400000).toISOString().slice(0, 10);
+    expect(page).toContain('max="' + endLimit + '"');
     expect(page).toContain('href="/dashboard/crm?view=analytics" aria-current="page"');
     for (const duplicate of ["site", "ads", "returning"]) expect(page).not.toContain('href="/dashboard/crm?view=' + duplicate + '"');
   } finally {
