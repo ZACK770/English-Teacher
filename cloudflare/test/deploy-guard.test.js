@@ -1,5 +1,10 @@
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
-import { checkLiveDeployment } from "../../scripts/deploy-worker.mjs";
+import { checkLiveDeployment, main } from "../../scripts/deploy-worker.mjs";
+
+vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
 
 const first = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const second = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
@@ -49,4 +54,13 @@ test("only bootstraps the explicitly named, sole untagged live version", async (
   } finally {
     warn.mockRestore();
   }
+});
+
+test("builds from the repository root and does not invoke Wrangler if the build fails", async () => {
+  spawnSync.mockReturnValueOnce({ status: 1 });
+  await expect(main(["--dry-run"])).rejects.toThrow("Frontend build failed");
+  expect(spawnSync).toHaveBeenCalledExactlyOnceWith("npm", ["run", "build"], {
+    cwd: resolve(fileURLToPath(new URL("../..", import.meta.url))),
+    stdio: "inherit",
+  });
 });

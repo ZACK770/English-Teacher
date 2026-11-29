@@ -79,7 +79,7 @@ function isAncestor(sha) {
   return contains();
 }
 
-async function main(args) {
+export async function main(args) {
   const [mode] = args;
   if (mode === "--require-wrapper") {
     if (["deploy", "versions upload"].includes(process.env.WRANGLER_COMMAND) && !process.env[wrapperVariable]) {
@@ -98,6 +98,14 @@ async function main(args) {
   const command = existsSync(localWrangler) ? [localWrangler] : ["npx", "--yes", "wrangler@4.157.0"];
   const flags = dryRun ? ["--dry-run"] : ["--tag", head, "--message", `git:${head}`];
   if (buildCheck) flags.push("--assets", "../app/static", "--outdir", ".wrangler/build");
+  if (!buildCheck) {
+    const build = spawnSync("npm", ["run", "build"], {
+      cwd: resolve(import.meta.dirname, ".."),
+      stdio: "inherit",
+    });
+    if (build.error) throw build.error;
+    if (build.status !== 0) throw new Error("Frontend build failed.");
+  }
   if (!dryRun) await checkLiveDeployment({
     token: process.env.CLOUDFLARE_API_TOKEN,
     bootstrapVersion: process.env[bootstrapVariable],
