@@ -184,6 +184,28 @@ describe("email login", () => {
 });
 
 describe("quick teacher direction", () => {
+  it("saves a lead name after the cascade streams a name question across word boundaries", async () => {
+    const bot = { id: "student", role: "teacher" } as const;
+    const session = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner", null) as any;
+    session.profileId = bot.id; session.customerId = "learner-a"; session.callId = "lead-name";
+    session.controls = await applyLearnerControls(b, "learner-a", bot, controlsFromSettings(false), undefined, "phone", true);
+    const events: GeminiEvent[] = [
+      ...["איך", " קור", "אים לך?"].map(rawText => ({ type: "transcript", role: "tutor", text: rawText, rawText } as const)),
+      { type: "transcript", role: "tutor", text: "", finished: true },
+      { type: "transcript", role: "learner", text: "אייזיק", finished: true },
+      { type: "tool_call", calls: [{ name: "save_learner_name", args: { name: "אייזיק" } }] },
+    ];
+    const submitToolResult = vi.fn();
+    session.ai = { addContext: vi.fn(), submitToolResult, next: async () => {
+      if (events.length) return events.shift();
+      session.abort.abort();
+      return { type: "closed" };
+    } };
+    await session.aiToOutput();
+    expect(submitToolResult).toHaveBeenCalledWith(expect.objectContaining({ name: "save_learner_name" }), true, undefined);
+    expect(await b.loadContext("preferences:learner-a")).toMatchObject({ learner_name: "אייזיק" });
+  });
+
   it("uses the saved level and style for voice controls without starting a second intake", async () => {
     expect((await request("/v1/portal/preferences", tokenA, { trial_setup: "selected", level: "intermediate", personality: "focused" })).status).toBe(200);
     const c = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false));

@@ -80,6 +80,7 @@ export class TutorSession {
   private practiceReminders = false;
   private masteryDomain = false;
   private reminderSpeech = "";
+  private learnerNameTurns: Parameters<typeof saveLearnerName>[3] = [];
   private salesWindowOpen = false;
   private practiceStarted: { at: number; failureGapMs: number } | null = null;
   private returnPath: string | null = null;
@@ -727,6 +728,10 @@ export class TutorSession {
             }
           } else this.pilotTranscriptChunk = "";
         }
+        if (!this.safetyMuted && this.controls?.phone_lesson && (event.text || event.rawText || event.finished)) {
+          this.learnerNameTurns.push(event);
+          if (this.learnerNameTurns.length > 30) this.learnerNameTurns.shift();
+        }
         if (this.safetyMuted || !event.text) continue;
         const pending = this.pendingEmail;
         if (pending) {
@@ -982,7 +987,7 @@ export class TutorSession {
     }
     if (call.name === "save_learner_name") {
       if (!this.controls?.phone_lesson || !this.controls.lesson) return false;
-      const saved = await saveLearnerName(this.b, this.customerId, args.name, this.meter.transcript).catch(() => false);
+      const saved = await saveLearnerName(this.b, this.customerId, args.name, this.learnerNameTurns).catch(() => false);
       if (saved) this.ai?.addContext("APPLICATION NOTE: the learner explicitly provided their actual first name and it was saved. Use it naturally; do not ask for it again.");
       await this.progress.logDiagnostic(this.profileId, this.callId, "learner_name_saved", { saved }).catch(() => {});
       return saved;
@@ -992,7 +997,7 @@ export class TutorSession {
       // let a later model-invented value overwrite the real name via the legacy tool.
       const { learner_name, ...remainingArgs } = args;
       const intakeArgs = this.controls?.phone_lesson ? remainingArgs : args;
-      if (this.controls?.phone_lesson && learner_name !== undefined) await saveLearnerName(this.b, this.customerId, learner_name, this.meter.transcript).catch(() => false);
+      if (this.controls?.phone_lesson && learner_name !== undefined) await saveLearnerName(this.b, this.customerId, learner_name, this.learnerNameTurns).catch(() => false);
       const heard = this.meter.transcript.filter(t => t.role === "learner").map(t => t.text).join(" ");
       const goal = typeof args.goal === "string" && this.controls?.intake_pending ? goalFromLearnerSpeech(args.goal, heard) : args.goal;
       const previewTeacher = this.portal?.teacherId;

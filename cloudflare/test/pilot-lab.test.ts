@@ -37,6 +37,7 @@ describe("pilot voice lab", () => {
     expect(html).toContain('id="trial-toggle"');
     expect(html).toContain('id="channel-preview-panel"');
     expect(html).not.toContain('id="token"');
+    expect(html).not.toContain('id="school-gemini"');
     expect((await pilot.fetch(new Request(base + "/calls"), env)).status).toBe(401);
   });
 
@@ -141,7 +142,7 @@ describe("pilot voice lab", () => {
     expect(JSON.stringify(config)).not.toContain("teacher-only instructions");
   });
 
-  it("promotes a saved pilot snapshot and can return the production teacher to Gemini", async () => {
+  it("promotes a saved pilot snapshot and rejects returning the production teacher to Gemini", async () => {
     const values = new Map<string, unknown>([["pilot-settings", { active: { model: "qwen/test", voice: "Amos" } }]]);
     const storage = {
       get: async (key: string) => values.get(key),
@@ -162,8 +163,11 @@ describe("pilot voice lab", () => {
     values.set("pilot-settings", { active: { model: "google/new-test", voice: "Eitan" } });
     expect(await (await readPrivate()).json()).toMatchObject({ model: "qwen/test", openrouterKey: "test-openrouter" });
     expect((await pilot.fetch(new Request(origin + "/v1/internal/school-voice", { headers }), env)).status).toBe(404);
-    expect(await (await choose("gemini")).json()).toEqual({ production: null });
-    expect(await (await readPrivate()).json()).toBeNull();
+    expect((await choose("gemini")).status).toBe(400);
+    expect((await choose("rollback")).status).toBe(409);
+    values.set("school-teacher-previous", { mix: null });
+    expect((await choose("rollback")).status).toBe(409);
+    expect(await (await readPrivate()).json()).toMatchObject({ model: "qwen/test", openrouterKey: "test-openrouter" });
   });
 
   it("persists tuning, restores it and promotes the saved snapshot", async () => {
@@ -215,7 +219,7 @@ describe("pilot voice lab", () => {
     expect((await settings({ production: "cascade" })).status).toBe(409);
     expect((await settings({ production: "cascade", expectedMix: second })).status).toBe(409);
     const published = await (await settings({ production: "cascade", expectedMix: first })).json();
-    expect(published).toMatchObject({ productionEffective: { model: first.model, speed: first.speed }, productionCanRollback: true });
+    expect(published).toMatchObject({ productionEffective: { model: first.model, speed: first.speed }, productionCanRollback: false });
     expect(JSON.stringify(published)).not.toMatch(/do not copy|capture|sonioxKey|openrouterKey|inworldKey/);
     await settings(second);
     await settings({ production: "cascade", expectedMix: second });
@@ -225,9 +229,9 @@ describe("pilot voice lab", () => {
     env.PBX_PILOT_INWORLD_KEY = "";
     expect(await (await settings()).json()).toMatchObject({ production: { model: first.model }, productionEffective: null, activeEffective: null });
     env.PBX_PILOT_INWORLD_KEY = "tts";
-    await settings({ production: "gemini" });
-    expect(await (await settings()).json()).toMatchObject({ production: null, productionCanRollback: true });
-    expect(await (await settings({ production: "rollback" })).json()).toMatchObject({ production: { model: first.model } });
+    expect((await settings({ production: "gemini" })).status).toBe(400);
+    expect(await (await settings()).json()).toMatchObject({ production: { model: first.model }, productionCanRollback: true });
+    expect(await (await settings({ production: "rollback" })).json()).toMatchObject({ production: { model: second.model } });
   });
 
   it("measures the entire call even when the event feed is paginated", async () => {
