@@ -81,7 +81,9 @@ const toMetrics = (row: Record<string, unknown>) =>
 
 const phoneActivity = `, entries AS (
   SELECT id, created_at AS at, json_extract(body,'$.call_id') AS call_id,
-    json_extract(body,'$.customer_id') AS customer_id, json_extract(body,'$.route') AS route,
+    json_extract(body,'$.customer_id') AS customer_id,
+    CASE WHEN json_extract(body,'$.output.name')='isaacOffer' THEN 'sales-offer'
+      ELSE json_extract(body,'$.route') END AS route,
     COALESCE(json_extract(body,'$.extension'),'') AS extension, json_extract(body,'$.input') AS input
   FROM console_records, bounds WHERE kind='ivr-events' AND created_at>=start AND created_at<end
     AND COALESCE(json_extract(body,'$.finished'),0)=0

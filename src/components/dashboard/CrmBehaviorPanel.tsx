@@ -30,6 +30,7 @@ const routeLabels: Record<string, string> = {
   main: 'תפריט ראשי', options: 'אפשרויות', school: 'בית הספר', translator: 'תרגום', 'start-translation': 'תחילת תרגום',
   languages: 'בחירת שפה', sales: 'חבילות ותשלום', quota: 'מכסת שימוש', mode: 'מצב לימוד', teachers: 'בחירת מורה',
   bots: 'בחירת בוט', service: 'שירות לקוחות', ad: 'כניסה מפרסומת', basic: 'מסלול בסיסי', advanced: 'מסלול מתקדם',
+  'sales-offer': 'הצעת מכירה',
 };
 const weekdays = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
 const num = new Intl.NumberFormat('he-IL', { maximumFractionDigits: 1 });
