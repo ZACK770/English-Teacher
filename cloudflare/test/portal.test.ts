@@ -1676,6 +1676,22 @@ describe("real learner portal", () => {
     expect(await new LearningStore(env.DB).history("learner-a","vocabulary",word.id)).toEqual([]);
     expect((await new LearningStore(env.DB).history("learner-a","vocabulary",other.id))[0]).toMatchObject({score:50});
   });
+  it("rejects even partial vocabulary credit for a modeled echo in the /1 scene coach without enabling legacy coaching", async () => {
+    const controls = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false), undefined, "phone");
+    const store = new LearningStore(env.DB);
+    await store.begin("learner-a", "scene-echo", controls.lesson!);
+    const session = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
+    session.controls = controls; session.customerId = "learner-a"; session.callId = "scene-echo";
+    session.schoolCascade = true;
+    session.cascadeConfig = { sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", voice: "Amos", model: "test" };
+    session.ai = session.makeVoiceEngine({});
+    expect(session.ai.coach.mode).toBe("imitation");
+    const word = controls.lesson!.vocabulary.find(w => w.text.toLowerCase() !== "goodbye")!;
+    session.ai.coach.tutorCompleted(`במצב הזה אומרים "${word.text}". מה תאמרו עכשיו?`);
+    expect(session.ai.coach.observeLearner(word.text).immediate_imitation).toBe(true);
+    expect(await session.recordTool({ name: "report_learning_batch", args: { activity_id: "practice-1", vocabulary: [{ word_id: word.id, score: 50 }] } })).toMatchObject({ saved: false, omitted_vocabulary_ids: [word.id] });
+    expect(await store.history("learner-a", "vocabulary", word.id)).toEqual([]);
+  });
   it.each(["direct", "legacy", "shared", "test", "web"] as const)("enforces phone activation for the %s stream", async (stream) => {
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
     env.TEST_TEACHER_CHANNEL_ID = "test-teacher-channel";

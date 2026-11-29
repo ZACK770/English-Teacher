@@ -23,6 +23,17 @@ describe("independent final-transcript lesson coach", () => {
     const c = coach(); c.tutorCompleted(phrase);
     expect(c.observeLearner("Yes")).toMatchObject({ outcome: "ack_only", action: "elicit_attempt", unsuccessful_attempts: 1 });
   });
+  it("blocks praise and scoring for a copied model phrase without a repeat command", () => {
+    const c = new TranscriptCoach(plan, "imitation");
+    c.tutorCompleted('בדלפק המלון אפשר לומר "I have a reservation". מה תאמרו לפקיד?');
+    const copy = c.observeLearner("I have a reservation.");
+    expect(copy).toMatchObject({ outcome: "repeated", immediate_imitation: true });
+    expect(copy.directive).toContain("Do not praise, pronounce it correct, or score it.");
+    expect(c.knownImitationOnlyTargets()).toEqual(["travel.reservation"]);
+    c.tutorCompleted("פקיד הקבלה שואל למה הגעת. מה תאמרו?");
+    expect(c.observeLearner("I made a reservation yesterday.").directive).toBeUndefined();
+    expect(c.knownImitationOnlyTargets()).toEqual([]);
+  });
   it("changes teaching approach after two consecutive non-completions of the same target", () => {
     const c = coach();
     c.tutorCompleted(phrase);

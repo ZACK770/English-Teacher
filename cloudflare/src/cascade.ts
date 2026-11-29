@@ -376,6 +376,7 @@ export class CascadeLive {
   updateCoachDelivery(plan: Pick<LessonPlan, "level" | "conversation_mode" | "correction_policy">) { this.coach?.updateDelivery(plan); }
   repetitionOnlyTargets() { return this.coach?.repetitionOnlyTargets() ?? []; }
   knownAssistedOnlyTargets() { return this.coach?.knownAssistedOnlyTargets() ?? []; }
+  knownImitationOnlyTargets() { return this.coach?.knownImitationOnlyTargets() ?? []; }
 
   submitToolResult(call: ToolCall, saved: boolean, result?: Message) {
     if (call.id) this.toolReplies.get(call.id)?.(result ?? { saved });
@@ -457,7 +458,7 @@ export class CascadeLive {
         decision = this.coach.observeLearner(text);
         const { directive, ...details } = decision;
         this.events.push({ type: "lesson_coach", details: {
-          ...details, applied: decision.mode === "active" && !!directive, elapsed_ms: performance.now() - started,
+          ...details, applied: (decision.mode === "active" || decision.immediate_imitation === true) && !!directive, elapsed_ms: performance.now() - started,
           ...(directive ? { directive: directive.slice(0, 900) } : {}),
         } });
       } catch {
@@ -483,7 +484,7 @@ export class CascadeLive {
   }
 
   private async answerWithCoach(text: string, signal: AbortSignal, decision?: CoachDecision, input?: SemanticInput) {
-    let guidance = decision?.mode === "active" ? decision.directive : undefined;
+    let guidance = decision?.mode === "active" || decision?.immediate_imitation ? decision.directive : undefined;
     if (this.semantic && input && decision?.outcome === "unknown") {
       const settings = this.semantic;
       const observe = async () => {
