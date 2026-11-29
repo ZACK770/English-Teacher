@@ -1,7 +1,5 @@
 import { TutorSession } from "./session";
 import { type Env, settings, randomHex, secureEqual } from "./env";
-import { controlsFromSettings } from "./controls";
-import { ProgressStore } from "./progress";
 import { pilotLog } from "./pbx-pilot-log";
 
 import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
@@ -37,8 +35,6 @@ export class CallSession {
       const active = { ...resolveVoiceMix(versions.active), capture: versions.active.capture !== false };
       const headers = settingsHeaders;
       if (new URL(request.url).searchParams.get("export") === "1") {
-        const controls = await new ProgressStore(this.env.DB).loadControls("isaac-basic", controlsFromSettings(settings(this.env).storeTranscripts));
-        const { model: _geminiModel, voice: _geminiVoice, ...teacher } = controls;
         return Response.json({
           schema_version: 1,
           exported_at: new Date().toISOString(),
@@ -52,8 +48,8 @@ export class CallSession {
               ? { provider: "Google Cloud Text-to-Speech", model: "Standard", voice: active.voice }
               : { provider: "Inworld", model: "inworld-tts-2-flash", voice: active.voice },
           },
-          teacher,
-          turn_handling: { interruption: active.interruption, endpoint_ms: active.endpointMs ?? teacher.vad_silence_ms, tuning: active.tuning },
+          voice_mix: resolveVoiceMix(active),
+          turn_handling: { interruption: active.interruption, endpoint_ms: active.endpointMs ?? null, tuning: active.tuning },
           lab_transcript_enabled: active.capture,
           integration_notes: [
             "This is a snapshot of the saved pilot settings, not a production WebSocket or a deployment.",
