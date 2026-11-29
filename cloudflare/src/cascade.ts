@@ -370,13 +370,13 @@ export class CascadeLive {
         let response = await reply(model);
         if (response.status === 429 && model === this.config.model) {
           limitedSince = Date.now();
-          await this.reportRateLimit(response, "primary");
+          void this.reportRateLimit(response, "primary");
           if (signal.aborted) return;
           model = model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini";
           response = await reply(model);
         }
         if (!response.ok) {
-          if (response.status === 429) await this.reportRateLimit(response, "fallback");
+          if (response.status === 429) void this.reportRateLimit(response, "fallback");
           else void response.body?.cancel().catch(() => {});
           throw new Error("openrouter_" + response.status);
         }
@@ -445,8 +445,33 @@ export class CascadeLive {
   }
 
   private async reportRateLimit(response: Response, attempt: "primary" | "fallback") {
-    const body = await response.json().catch(() => null) as { error?: { metadata?: { provider_name?: unknown } } } | null;
-    this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported: !!body?.error?.metadata?.provider_name });
+    let upstreamReported = false;
+    const reader = response.body?.getReader();
+    if (reader) {
+      const timer = setTimeout(() => { void reader.cancel().catch(() => {}); }, 250);
+      try {
+        const decoder = new TextDecoder();
+        let json = "";
+        let bytes = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) {
+            const body = JSON.parse(json + decoder.decode());
+            upstreamReported = !!body?.error?.metadata?.provider_name;
+            break;
+          }
+          bytes += value.byteLength;
+          if (bytes > 8192) break;
+          json += decoder.decode(value, { stream: true });
+        }
+      } catch {
+      } finally {
+        clearTimeout(timer);
+        void reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    }
+    this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported });
   }
 
   private waitForTool(call: ToolCall, signal: AbortSignal): Promise<Message> {

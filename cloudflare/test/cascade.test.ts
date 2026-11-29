@@ -5,13 +5,14 @@ import { type Env, type Settings } from "../src/env";
 import { SessionMeter } from "../src/meter";
 import pilot from "../src/pbx-pilot-entry";
 import { ContentTurn, contentPolicy, pilotContentPolicy } from "../src/content-safety";
+import type { GeminiEvent } from "../src/gemini";
 
 const config = { sonioxKey: "mock-stt", openrouterKey: "mock-llm", inworldKey: "mock-tts", model: "mock", voice: "mock" };
 function sse(...chunks: object[]) {
   return new Response(chunks.map((chunk) => "data: " + JSON.stringify(chunk)).join("\n") + "\ndata: [DONE]\n");
 }
 
-function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response) {
+function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = {
     accept: vi.fn(), send: vi.fn(), close: vi.fn(),
@@ -23,6 +24,11 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
     requests.push({ url, body });
     if (url.startsWith("https://stt-rt")) return { webSocket: socket } as unknown as Response;
     if (url.startsWith("https://openrouter")) {
+      if (primary) {
+        const response = primary;
+        primary = undefined;
+        return response;
+      }
       if (rateLimits > 0) {
         const metadata = rateLimits-- === 2 ? {} : { provider_name: "mock-provider" };
         return Response.json({ error: { metadata } }, { status: 429 });
@@ -47,6 +53,27 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
     tools: [{ functionDeclarations: [{ name: "record_lesson_summary", parameters: { type: "object" } }] }],
   } }, request);
   return { engine, socket, requests, result: (obj: object) => listeners.get("message")!({ data: JSON.stringify(obj) }) };
+}
+
+function collectRateLimits(engine: CascadeLive) {
+  const limits: GeminiEvent[] = [];
+  return {
+    async next() {
+      for (;;) {
+        const event = await engine.next();
+        if (event.type !== "cascade_rate_limited") return event;
+        limits.push(event);
+      }
+    },
+    async rateLimits(count: number) {
+      while (limits.length < count) {
+        const event = await engine.next();
+        expect(event.type).toBe("cascade_rate_limited");
+        limits.push(event);
+      }
+      return limits;
+    },
+  };
 }
 
 describe("isolated Technoline cascade", () => {
@@ -78,17 +105,18 @@ describe("isolated Technoline cascade", () => {
     await engine.connect();
     try {
       engine.startGreeting("Hello");
-      expect(await engine.next()).toEqual({ type: "cascade_rate_limited", attempt: "primary", upstreamReported: true });
-      const call = await engine.next();
+      const output = collectRateLimits(engine);
+      const call = await output.next();
       expect(call.type).toBe("tool_call");
       if (call.type === "tool_call") engine.submitToolResult(call.calls[0], true);
       const events = [];
       for (let i = 0; i < 8; i++) {
-        const event = await engine.next();
+        const event = await output.next();
         events.push(event.type);
         if (event.type === "turn_complete") break;
       }
       expect(events).toContain("audio");
+      expect(await output.rateLimits(1)).toEqual([{ type: "cascade_rate_limited", attempt: "primary", upstreamReported: true }]);
       expect(socket.close).not.toHaveBeenCalled();
       const replies = requests.filter(({ url }) => url.startsWith("https://openrouter"));
       expect(replies.map(({ body }) => body.model)).toEqual(["mock", "openai/gpt-4.1-mini", "openai/gpt-4.1-mini"]);
@@ -103,12 +131,15 @@ describe("isolated Technoline cascade", () => {
     await engine.connect();
     try {
       engine.startGreeting("Hello");
-      expect(await engine.next()).toMatchObject({ type: "cascade_rate_limited", attempt: "primary", upstreamReported: false });
-      expect(await engine.next()).toMatchObject({ type: "cascade_rate_limited", attempt: "fallback" });
-      expect(await engine.next()).toMatchObject({ type: "cascade_unavailable", since: expect.any(Number) });
-      expect(await engine.next()).toMatchObject({ type: "usage" });
-      expect(await engine.next()).toMatchObject({ type: "audio", notice: true });
-      expect(await engine.next()).toMatchObject({ type: "turn_complete" });
+      const output = collectRateLimits(engine);
+      expect(await output.next()).toMatchObject({ type: "cascade_unavailable", since: expect.any(Number) });
+      expect(await output.next()).toMatchObject({ type: "usage" });
+      expect(await output.next()).toMatchObject({ type: "audio", notice: true });
+      expect(await output.next()).toMatchObject({ type: "turn_complete" });
+      expect(await output.rateLimits(2)).toEqual(expect.arrayContaining([
+        { type: "cascade_rate_limited", attempt: "primary", upstreamReported: false },
+        { type: "cascade_rate_limited", attempt: "fallback", upstreamReported: true },
+      ]));
       expect(requests.find(({ url }) => url.startsWith("https://api.inworld"))?.body.text).toContain("עומס");
       engine.prompt("Try again");
       const next = await engine.next();
@@ -128,14 +159,34 @@ describe("isolated Technoline cascade", () => {
     await engine.connect();
     try {
       engine.startGreeting("Hello");
-      expect(await engine.next()).toMatchObject({ type: "cascade_rate_limited", attempt: "primary" });
-      expect(await engine.next()).toMatchObject({ type: "cascade_unavailable" });
-      expect(await engine.next()).toMatchObject({ type: "usage" });
-      expect(await engine.next()).toMatchObject({ type: "audio", notice: true });
-      expect(await engine.next()).toMatchObject({ type: "turn_complete" });
+      const output = collectRateLimits(engine);
+      expect(await output.next()).toMatchObject({ type: "cascade_unavailable" });
+      expect(await output.next()).toMatchObject({ type: "usage" });
+      expect(await output.next()).toMatchObject({ type: "audio", notice: true });
+      expect(await output.next()).toMatchObject({ type: "turn_complete" });
+      expect(await output.rateLimits(1)).toMatchObject([{ type: "cascade_rate_limited", attempt: "primary" }]);
       expect(socket.close).not.toHaveBeenCalled();
     } finally {
       engine.close();
+    }
+  });
+  it("starts the fallback while the primary 429 body is still pending", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const primary = new Response(new ReadableStream({ cancel }), { status: 429 });
+    const { engine, requests } = fixture(false, false, undefined, 0, undefined, primary);
+    try {
+      await engine.connect();
+      engine.startGreeting("Hello");
+      expect(await engine.next()).toMatchObject({ type: "tool_call" });
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter"))[1]?.body.model).toBe("openai/gpt-4.1-mini");
+      expect(cancel).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(await engine.next()).toEqual({ type: "cascade_rate_limited", attempt: "primary", upstreamReported: false });
+    } finally {
+      engine.close();
+      vi.useRealTimers();
     }
   });
   it("enforces local content blocking without production alert credentials", () => {
