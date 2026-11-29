@@ -12,8 +12,7 @@ export async function yiddishMaterialTargets(material: { id: string; words: stri
     const [input, ...meaning] = value.split(/\s+[—–=-]\s+/);
     const text = input.trim().normalize("NFC").replace(/\s+/g, " ");
     if (!/^\p{Script=Hebrew}[\p{Script=Hebrew}\p{M}\s׳״'?!.,־-]*$/u.test(text)) return null;
-    const key = text.normalize("NFKD").replace(/\p{M}+/gu, "");
-    return { id: "yi.material." + material.id + "." + (await sha256Hex(key)).slice(0, 16), text, meaning_he: meaning.join(" — "), domain: "material:" + material.id, level: "custom" };
+    return { id: "yi.material." + material.id + "." + (await sha256Hex(text)).slice(0, 16), text, meaning_he: meaning.join(" — "), domain: "material:" + material.id, level: "custom" };
   }));
   return [...new Map(items.flatMap(item => item ? [[item.id, item] as const] : [])).values()];
 }

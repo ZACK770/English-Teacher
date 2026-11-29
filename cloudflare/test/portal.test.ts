@@ -1490,6 +1490,13 @@ describe("call minute reservations", () => {
 });
 
 describe("real learner portal", () => {
+  it("preserves vowel distinctions but deduplicates canonically equivalent Yiddish spellings", async () => {
+    const words = ["פֿאָר", "פֿאַר", "פֿאָר".normalize("NFD")];
+    const targets = await yiddishMaterialTargets({ id: "list", words });
+    expect(targets.map(t => t.text)).toEqual(["פֿאָר", "פֿאַר"]);
+    expect(new Set(targets.map(t => t.id)).size).toBe(2);
+  });
+
   it("takes a linked caller's Yiddish list into two lessons and reports mastery only in that learner's Yiddish library", async () => {
     const lists = "/v1/portal/learning/yiddish/materials";
     const reportPath = "/v1/portal/learning?language=yi";
