@@ -355,27 +355,6 @@ export class CascadeLive {
           max_tokens: 300, stream: true, stream_options: { include_usage: true }, provider: { sort: "latency" },
         }),
       });
-      let response = await reply(model);
-      if (response.status === 429) {
-        const since = Date.now();
-        if (model === this.config.model) {
-          await this.reportRateLimit(response, "primary");
-          if (signal.aborted) return;
-          model = model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini";
-          response = await reply(model);
-        }
-        if (!response.ok) {
-          if (response.status === 429) await this.reportRateLimit(response, "fallback");
-          else void response.body?.cancel().catch(() => {});
-          if (signal.aborted) return;
-          if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
-          this.events.push({ type: "cascade_unavailable", since });
-          await this.speak(RATE_LIMIT_NOTICE, signal, true);
-          if (!signal.aborted) this.events.push({ type: "turn_complete" });
-          return;
-        }
-      }
-      if (!response.ok) throw new Error("openrouter_" + response.status);
       const calls = new Map<number, GeneratedTool>();
       let fullText = "";
       let pending = "";
@@ -386,33 +365,59 @@ export class CascadeLive {
         speech = speech.then(() => this.speak(speak, signal));
         void speech.catch(() => {});
       };
-      for await (const line of lines(response)) {
-        if (!line.startsWith("data:") || line === "data: [DONE]") continue;
-        const event = JSON.parse(line.slice(5).trim());
-        if (event.error) throw new Error("openrouter_stream");
-        if (event.usage) this.events.push({ type: "usage", usage: {
-          cascade_llm_usd: event.usage.cost ?? 0, cascade_input_tokens: event.usage.prompt_tokens,
-          cascade_output_tokens: event.usage.completion_tokens,
-        } });
-        const delta = event.choices?.[0]?.delta;
-        if (!delta) continue;
-        if (delta.content) {
-          fullText += delta.content;
-          pending += delta.content;
-          this.events.push({ type: "transcript", role: "tutor", text: delta.content, rawText: delta.content });
-          const boundary = pending.match(/^[\s\S]*?[.!?…](?:\s|$)/);
-          if (boundary) {
-            queueSpeech(boundary[0]);
-            pending = pending.slice(boundary[0].length);
+      let limitedSince: number | null = null;
+      try {
+        let response = await reply(model);
+        if (response.status === 429 && model === this.config.model) {
+          limitedSince = Date.now();
+          await this.reportRateLimit(response, "primary");
+          if (signal.aborted) return;
+          model = model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini";
+          response = await reply(model);
+        }
+        if (!response.ok) {
+          if (response.status === 429) await this.reportRateLimit(response, "fallback");
+          else void response.body?.cancel().catch(() => {});
+          throw new Error("openrouter_" + response.status);
+        }
+        for await (const line of lines(response)) {
+          if (!line.startsWith("data:") || line === "data: [DONE]") continue;
+          const event = JSON.parse(line.slice(5).trim());
+          if (event.error) throw new Error("openrouter_stream");
+          if (event.usage) this.events.push({ type: "usage", usage: {
+            cascade_llm_usd: event.usage.cost ?? 0, cascade_input_tokens: event.usage.prompt_tokens,
+            cascade_output_tokens: event.usage.completion_tokens,
+          } });
+          const delta = event.choices?.[0]?.delta;
+          if (!delta) continue;
+          if (delta.content) {
+            fullText += delta.content;
+            pending += delta.content;
+            this.events.push({ type: "transcript", role: "tutor", text: delta.content, rawText: delta.content });
+            const boundary = pending.match(/^[\s\S]*?[.!?…](?:\s|$)/);
+            if (boundary) {
+              queueSpeech(boundary[0]);
+              pending = pending.slice(boundary[0].length);
+            }
+          }
+          for (const part of delta.tool_calls ?? []) {
+            const current = calls.get(part.index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
+            current.id += part.id ?? "";
+            current.function.name += part.function?.name ?? "";
+            current.function.arguments += part.function?.arguments ?? "";
+            calls.set(part.index, current);
           }
         }
-        for (const part of delta.tool_calls ?? []) {
-          const current = calls.get(part.index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
-          current.id += part.id ?? "";
-          current.function.name += part.function?.name ?? "";
-          current.function.arguments += part.function?.arguments ?? "";
-          calls.set(part.index, current);
-        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if (model === this.config.model) throw error;
+        if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
+        await speech;
+        if (signal.aborted) return;
+        this.events.push({ type: "cascade_unavailable", since: limitedSince ?? Date.now() });
+        await this.speak(RATE_LIMIT_NOTICE, signal, true);
+        if (!signal.aborted) this.events.push({ type: "turn_complete" });
+        return;
       }
       if (pending) queueSpeech(pending);
       await speech;
