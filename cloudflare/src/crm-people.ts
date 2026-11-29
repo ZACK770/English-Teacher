@@ -1,4 +1,5 @@
 import { crmPayments } from "./crm-payments";
+import { crmBehavior } from "./crm-behavior";
 ﻿import { ACTIVE_SCHOOL_PACKAGE_ID_SQL, BusinessStore } from "./business";
 import { practiceInternal } from "./practice";
 import { type Env, HttpError } from "./env";
@@ -284,6 +285,9 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
     if (!row) throw new HttpError(404, "השיחה לא נמצאה");
     return ok({ call_id: decodeURIComponent(match[3]), turns: parse(row.transcript_json, []), recording: null });
   }
+  if (path === "/v1/admin/crm/analytics" && new URL(request.url).searchParams.get("report") === "behavior") {
+    return ok(await crmBehavior(request, env.DB));
+  }
   const data = await load(env);
   const excluded = await qaCustomerIds(env.DB);
   if (path === "/v1/admin/crm/returning") {
@@ -367,4 +371,3 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
   const items = rows.slice(offset, offset + limit);
   return ok({ items, counts, total, cursor: offset + limit < rows.length ? items.at(-1)?.id : null });
 }
-
