@@ -162,6 +162,38 @@ function costCall(data: Data, s: Row) {
   const telephony_cost_ils = n(s.duration_seconds) / 60 * rate;
   return { ...s, call_id: String(s.call_id), duration_seconds: n(s.duration_seconds), started_at: String(s.started_at), teacher: data.bots.get(s.bot_id) || s.bot_id || "לא ידוע", recording: s.recording ? true : null, has_transcript: !!s.has_transcript, ai_cost_usd, ai_cost_ils: safe(ai_cost_ils), telephony_cost_ils: safe(telephony_cost_ils), telephony_rate_ils: rate, telephony_estimated: true, total_cost_ils: safe(ai_cost_ils + telephony_cost_ils) };
 }
+
+async function withCallMix<T extends Row & { call_id: string }>(db: Env["DB"], calls: T[]) {
+  const cascadeBasis = "cascade_llm_reported_audio_estimated";
+  const cascadeIds = calls.filter(call => call.cost_basis === cascadeBasis).map(call => call.call_id);
+  const events = cascadeIds.length ? (await db.prepare(`
+    SELECT ids.value AS call_id,
+      (SELECT e.details_json FROM latency_events e WHERE e.call_id=ids.value
+        AND e.event_name='cascade_usage' ORDER BY e.id DESC LIMIT 1) AS usage_json,
+      (SELECT e.details_json FROM latency_events e WHERE e.call_id=ids.value
+        AND e.event_name IN ('school_voice_selected','session_started') ORDER BY e.id DESC LIMIT 1) AS voice_json
+    FROM json_each(?) ids
+  `).bind(JSON.stringify(cascadeIds)).all<{ call_id: string; usage_json: string | null; voice_json: string | null }>()).results : [];
+  const byCall = new Map(events.map(event => [event.call_id, event]));
+  const amount = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+  return calls.map(call => {
+    const event = byCall.get(call.call_id);
+    const engine = call.cost_basis === cascadeBasis ? "cascade" : call.cost_basis === "gemini_usage_metadata" ||
+      /^models\/gemini-.*(?:-live\b|-native-audio\b)/.test(call.model ?? "") ? "gemini_live" : "unknown";
+    const speech = parse(event?.voice_json)?.speech;
+    const usage = parse(event?.usage_json, null);
+    return {
+      ...call, engine,
+      tts_provider: speech === "Google Standard" ? "google_standard" : speech === "Inworld" ? "inworld" : null,
+      ai_cost_breakdown_usd: usage ? {
+        stt_estimated_usd: amount(usage.stt_estimated_usd),
+        llm_reported_usd: amount(usage.llm_reported_usd),
+        tts_estimated_usd: amount(usage.tts_estimated_usd),
+      } : null,
+    };
+  });
+}
+
 function journey(data: Data, id: string) {
   const rows: Row[] = [];
   const add = (kind: string, row: Row, label: string, at = stamp(row), details: Row = {}) => rows.push({ id: kind + ":" + (row.id || row.call_id), kind, at, call_id: row.call_id || null, label, ...details });
@@ -336,7 +368,8 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
       for (const s of all) { const id = String(s[key]); const row = rows.get(id) || { id, name: key === "teacher" ? s.teacher : s.customer_name, calls: 0, total_cost_ils: 0 }; row.calls++; row.total_cost_ils = safe(row.total_cost_ils + s.total_cost_ils); rows.set(id, row); }
       return [...rows.values()].sort((a, b) => b.total_cost_ils - a.total_cost_ils);
     };
-    return ok({ from, to, items: all.slice(0, 2000), capped: all.length > 2000, totals, insights: { cost_per_minute: totals.minutes ? safe(totals.total_cost_ils / totals.minutes) : 0, short_call_share: all.length ? safe(all.filter(s => n(s.duration_seconds) < 60).length / all.length) : 0, top_customers: aggregate("customer_id").slice(0, 5), by_teacher: aggregate("teacher") } });
+    const items = await withCallMix(env.DB, all.slice(0, 2000));
+    return ok({ from, to, items, capped: all.length > 2000, totals, insights: { cost_per_minute: totals.minutes ? safe(totals.total_cost_ils / totals.minutes) : 0, short_call_share: all.length ? safe(all.filter(s => n(s.duration_seconds) < 60).length / all.length) : 0, top_customers: aggregate("customer_id").slice(0, 5), by_teacher: aggregate("teacher") } });
   }
   if (path === "/v1/admin/crm/analytics") {
     const details = [...data.people.values()].filter(p => !excluded.has(p.id)).map(p => personDetails(data, p));
@@ -365,8 +398,11 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
     const id = decodeURIComponent(match[2]), p = data.people.get(id);
     if (!p) throw new HttpError(404, "הלקוח לא נמצא");
     if (request.method === "DELETE") return resetCustomer(request, env, person(data, p), actor);
-    const practice = await practiceInternal(env.DB, id);
-    return ok({ ...person(data, p), practice, journey: journey(data, id), calls: (data.sessions.get(id) || []).map(s => costCall(data, s)).sort((a, b) => b.started_at.localeCompare(a.started_at)), assumptions: { usd_ils: data.economics.usd_ils, telephony_rate_ils: data.economics.forecast_cost_per_minute, telephony_note: "אומדן לפי עלות הדקה החזויה בהנחות העסק; אינו חיוב ספק מאומת" } });
+    const [practice, calls] = await Promise.all([
+      practiceInternal(env.DB, id),
+      withCallMix(env.DB, (data.sessions.get(id) || []).map(s => costCall(data, s)).sort((a, b) => b.started_at.localeCompare(a.started_at))),
+    ]);
+    return ok({ ...person(data, p), practice, journey: journey(data, id), calls, assumptions: { usd_ils: data.economics.usd_ils, telephony_rate_ils: data.economics.forecast_cost_per_minute, telephony_note: "אומדן לפי עלות הדקה החזויה בהנחות העסק; אינו חיוב ספק מאומת" } });
   }
   const params = new URL(request.url).searchParams;
   const subscriptionAccess = params.get("access") || "";

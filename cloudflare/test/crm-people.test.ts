@@ -405,6 +405,37 @@ describe("CRM subscription access", () => {
     expect((await request("calls", false)).status).toBe(401);
     expect((await request("calls", true, "POST")).status).toBe(405);
   });
+  it("returns recorded voice mixes and per-provider costs in both CRM call lists", async () => {
+    customer();
+    for (const id of ["google", "inworld", "legacy", "live", "unknown"]) session(id);
+    sql.exec(`UPDATE sessions SET model='google/gemini-2.5-flash',
+      cost_basis='cascade_llm_reported_audio_estimated', estimated_cost_usd=0.009
+      WHERE call_id IN ('google','inworld','legacy');
+      UPDATE sessions SET model='models/gemini-3.8-live', cost_basis='audio_duration_estimate' WHERE call_id='live';
+      UPDATE sessions SET cost_basis='none', estimated_cost_usd=0 WHERE call_id='unknown'`);
+    const progress = new ProgressStore(env.DB);
+    await progress.logLatency("teacher1", "google", "session_started", 0, 0, {});
+    await progress.logLatency("teacher1", "google", "school_voice_selected", 1, 1, { speech: "Google Standard" });
+    await progress.logLatency("teacher1", "google", "pilot_usage", 2, 1, { stt_estimated_usd: 0.001 });
+    await progress.logLatency("teacher1", "google", "cascade_usage", 3, 1, { stt_estimated_usd: 0.003, llm_reported_usd: 0.002, tts_estimated_usd: 0.004 });
+    await progress.logLatency("teacher1", "inworld", "session_started", 0, 0, { speech: "Inworld" });
+    await progress.logLatency("teacher1", "inworld", "cascade_usage", 2, 2, { llm_reported_usd: 0, tts_estimated_usd: "missing" });
+    const day = now.slice(0, 10);
+    const report = await (await request(`calls?from=${day}&to=${day}`)).json() as any;
+    const person = await (await request("people/person1")).json() as any;
+    for (const calls of [report.items, person.calls]) {
+      expect(Object.fromEntries(calls.map((call: any) => [call.call_id, call]))).toMatchObject({
+        google: { engine: "cascade", tts_provider: "google_standard", ai_cost_usd: 0.009,
+          ai_cost_breakdown_usd: { stt_estimated_usd: 0.003, llm_reported_usd: 0.002, tts_estimated_usd: 0.004 } },
+        inworld: { engine: "cascade", tts_provider: "inworld",
+          ai_cost_breakdown_usd: { stt_estimated_usd: null, llm_reported_usd: 0, tts_estimated_usd: null } },
+        legacy: { engine: "cascade", tts_provider: null, ai_cost_breakdown_usd: null },
+        live: { engine: "gemini_live", tts_provider: null, ai_cost_breakdown_usd: null },
+        unknown: { engine: "unknown", tts_provider: null, ai_cost_breakdown_usd: null },
+      });
+    }
+    expect(person.total_cost_ils).toBe(report.totals.total_cost_ils);
+  });
   it("requires an owner and keeps the billing status and minutes unchanged when suspending or restoring", async () => {
     customer();
     customer("member", "0501234568");
