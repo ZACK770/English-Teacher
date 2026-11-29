@@ -17,7 +17,22 @@ export const voiceMixInput = z.object({
 });
 
 export type VoiceMix = z.infer<typeof voiceMixInput>;
-export type PilotMix = VoiceMix & { capture?: boolean };
+export type ManagerMode = "off" | "shadow" | "active";
+export type PilotMix = VoiceMix & { capture?: boolean; coach?: ManagerMode; semantic?: ManagerMode };
+export const managerMode = (value: unknown): ManagerMode | undefined =>
+  value === "off" || value === "shadow" || value === "active" ? value : undefined;
+
+// Lab-only settings: the lesson coach defaults on, the semantic manager off.
+export function pilotActive(mix: PilotMix) {
+  return { ...resolveVoiceMix(mix), capture: mix.capture !== false,
+    coach: managerMode(mix.coach) ?? "active" as ManagerMode, semantic: managerMode(mix.semantic) ?? "off" as ManagerMode };
+}
+
+export function pilotCallEnv(env: Env, mix: { capture?: unknown; coach?: unknown; semantic?: unknown }): Env {
+  const coach = managerMode(mix.coach) ?? "active", semantic = managerMode(mix.semantic) ?? "off";
+  return { ...env, PBX_PILOT_CAPTURE: mix.capture === false ? "0" : "1",
+    LESSON_COACH_MODE: coach, LESSON_COACH_SEMANTIC_MODE: semantic };
+}
 
 export function pilotDefaults(env: Env): PilotMix {
   return { model: env.PBX_PILOT_MODEL || "qwen/qwen3-235b-a22b-2507", voice: env.PBX_PILOT_VOICE || "Amos" };

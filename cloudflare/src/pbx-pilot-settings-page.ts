@@ -88,6 +88,11 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <select id="endpoint" disabled><option value="">לפי הגדרת המורה</option><option value="500">500 ms</option><option value="700">700 ms</option><option value="1000">1,000 ms</option><option value="1500">1,500 ms</option></select>
 <p class="status">שתיקה ארוכה יותר מאפשרת לחשוב באמצע משפט, אך מאריכה את ההמתנה לתשובת המורה.</p>
 <label class="line"><input id="capture" type="checkbox" disabled> תמלול שיחות הבדיקה והצגתן בהיסטוריה</label>
+<label for="coach">מאמן השיעור (חוקים, בלי השהיה)</label>
+<select id="coach" disabled><option value="off">כבוי</option><option value="shadow">צל: רק רושם מה היה עושה</option><option value="active">פעיל: שולח הנחיות למורה</option></select>
+<label for="semantic">המנהל הסמנטי (מודל נוסף, עד 700ms השהיה במצב פעיל)</label>
+<select id="semantic" disabled><option value="off">כבוי</option><option value="shadow">צל: רק רושם מה היה עושה</option><option value="active">פעיל: שולח הנחיות למורה</option></select>
+<p class="status">המנהל הסמנטי פועל רק כשהמאמן פעיל ותמלול השיחות מופעל.</p>
 <div class="line"><button id="save" disabled>שמור לחיוג הבא</button><button class="secondary" id="rollback" disabled>חזור לגרסה הקודמת</button></div>
 <div id="settings-status" class="status" role="status"></div>
 <button class="secondary" id="export" disabled>יצא תמהיל שמור לשלוחה 1</button>
@@ -168,6 +173,7 @@ const tuningKeys = Object.keys(tuningDefaults);
 function readDraft() {
   return {
     model:$('model').value, voice:$('voice').value, capture:$('capture').checked, speech:$('speech').value,
+    coach:$('coach').value, semantic:$('semantic').value,
     tuning:readTuning(), interruption:$('interruption').value, endpointMs:$('endpoint').value ? Number($('endpoint').value) : null,
     speed:Number($('speed').value || 1), temperature:$('temperature').value === '' ? null : Number($('temperature').value),
     languages:$('languages').value.split(',').map(value => value.trim().toLowerCase()).filter(Boolean)
@@ -176,7 +182,7 @@ function readDraft() {
 function draftChanged() {
   const draft = readDraft(), active = version.active;
   return (draft.speech === 'google' && $('phone-google-key').value.trim() !== '') ||
-    ['model','voice','speech','interruption','capture','speed'].some(key => draft[key] !== active[key]) ||
+    ['model','voice','speech','interruption','capture','coach','semantic','speed'].some(key => draft[key] !== active[key]) ||
     draft.endpointMs !== (active.endpointMs ?? null) || draft.temperature !== (active.temperature ?? null) ||
     JSON.stringify(draft.languages) !== JSON.stringify(active.languages ?? []) || tuningChanged();
 }
@@ -271,13 +277,15 @@ function applySettings(result) {
   $('speech').value = result.active.speech || 'inworld';
   phoneVoices(result.active.voice);
   $('capture').checked = Boolean(result.active.capture);
+  $('coach').value = result.active.coach || 'active';
+  $('semantic').value = result.active.semantic || 'off';
   $('interruption').value = result.active.interruption || 'adaptive';
   $('endpoint').value = result.active.endpointMs ?? '';
   $('speed').value = result.active.speed;
   $('temperature').value = result.active.temperature ?? '';
   $('languages').value = (result.active.languages ?? []).join(', ');
   setTuning(result.active.tuning); enableTuning();
-  for (const id of ['model','speech','voice','interruption','endpoint','speed','temperature','languages','capture','save','export','trial-toggle']) $(id).disabled = false;
+  for (const id of ['model','speech','voice','interruption','endpoint','speed','temperature','languages','capture','coach','semantic','save','export','trial-toggle']) $(id).disabled = false;
   $('rollback').disabled = !result.previous;
   showSchool();
 }
