@@ -10,7 +10,7 @@ import { ProgressStore } from "./progress";
 import { DEFAULT_TEACHER_NAME, PlanSchema, TeacherSchema, teachersKind } from "./learner";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
-import { recordedHangup, withFailureRecording, withRecordedAudio } from "./phone-audio";
+import { recordedHangup, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
 import { enterSalesOffer, salesOfferResponse } from "./sales-offer";
 import { isSalesOfferPackage } from "./sales-offer-product";
@@ -339,10 +339,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     ctx?.waitUntil(pingPirsumfonCaller(env, callId, p.PBXphone).catch(() => console.warn("Pirsumfon ping failed")));
     result = pirsumfonWelcome();
   }
-  else if (route === "quota" && !p.isaacQuota && await b.schoolPaymentBlocked(customerId)) {
-    const navigation = "לתמיכה הקישו 4. לתפריט הראשי הקישו 0.";
-    result = withFailureRecording(menu("isaacQuota", PAYMENT_FAILED_MESSAGE + ". " + navigation, "0,4"), s.publicBaseUrl, navigation, "renew");
-  }
+  else if (route === "quota" && !p.isaacQuota && await b.schoolPaymentBlocked(customerId)) result = menu("isaacQuota", PAYMENT_FAILED_MESSAGE + ". לתמיכה הקישו 4. לתפריט הראשי הקישו 0.", "0,4");
   else if (route === "ad" && p.isaacTeacher !== undefined && p.isaacTeacher !== "1") result = ivrResponse("school", p, copy, s.projectPath);
   else if (route === "ad" || offerEntry || (route === "main" && p.isaacMain === "1") || (route === "school" && [undefined, "1"].includes(p.isaacTeacher)) || (route === "mode" && ["1", "2"].includes(p.isaacMode))) {
     await b.saveContext(callId, { primary_teacher_entry: s.systemPhone === SPEAKCALL_PHONE &&

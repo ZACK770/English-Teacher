@@ -624,6 +624,16 @@ it("serves root options, mode and bots routes and the quota learning key", async
   expect(await call("bots", "/6", "&isaacBotChoice=0")).toMatchObject({ goTo: "/2" });
 });
 
+it("keeps the card-decline instructions when payment blocks a lesson", async () => {
+  vi.spyOn(BusinessStore.prototype, "schoolPaymentBlocked").mockResolvedValue(true);
+  const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", PUBLIC_BASE_URL: "https://x" } as Env;
+  const request = new Request("https://x/v1/technoline/ivr/quota?key=cb&PBXcallId=declined&PBXnum=0765673575&PBXextensionPath=%2F88&PBXphone=0500000001");
+  expect(await handleCallback(request, pbxEnv, settings(pbxEnv), "quota")).toMatchObject({
+    type: "simpleMenu", enabledKeys: "0,4",
+    files: [{ text: "התשלום לא הצליח. אפשר להשתמש בכרטיס אשראי אחר או לפנות לתמיכה. לתמיכה הקישו 4. לתפריט הראשי הקישו 0." }],
+  });
+});
+
 it("blocks browser, PBX, and text calls at the shared budget without connecting to Gemini", async () => {
   env.GEMINI_DAILY_BUDGET_USD = "0.01";
   const connect = vi.spyOn(GeminiLive.prototype, "connect");
