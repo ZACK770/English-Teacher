@@ -231,7 +231,9 @@ function currentSchoolMix() {
   return productionEffective ? mixText(productionEffective) : geminiMix + (production ? ' · חסר חיבור לספק בתמהיל שפורסם' : '');
 }
 function afterSchoolApply() {
-  return version.activeEffective ? mixText(version.activeEffective) : 'לא ניתן להחיל · חסר חיבור לספק בתמהיל השמור ל־888';
+  return version.activeEffective
+    ? mixText(version.activeEffective) + ' · שיחות במכסת הבסיס בשלוחה 1 ממשיכות להשתמש בתרגום הבסיסי של Gemini, לא ב־Cascade.'
+    : 'לא ניתן להחיל · חסר חיבור לספק בתמהיל השמור ל־888';
 }
 function showSchool() {
   const { production, productionEffective, productionCanRollback } = version;
