@@ -7,7 +7,7 @@ import type { SemanticInput } from "./lesson-semantic-observer";
  * It never changes the curriculum, persisted settings, scores, or service entitlements.
  */
 export type CoachMode = "shadow" | "active";
-export const COACH_VERSION = "transcript-v5";
+export const COACH_VERSION = "transcript-v6";
 export function coachMode(value: string | undefined): CoachMode | undefined {
   return value === "shadow" || value === "active" ? value : undefined;
 }
@@ -25,6 +25,8 @@ export interface CoachDecision {
   unsuccessful_attempts: number;
   prompt_available: boolean;
   immediate_imitation?: true;
+  economy_hint?: true;
+  previous_tutor_words?: number;
   directive?: string;
 }
 export type CoachEvent = Omit<CoachDecision, "directive"> & { applied: boolean; elapsed_ms: number; directive?: string };
@@ -51,7 +53,7 @@ const requestPatterns: [Outcome, RegExp][] = [
   ["too_easy", /(?:קל מדי|פשוט מדי|יותר מדי פשוט|(?:נורא|מאוד|ממש) קל|(?:תתקדם|תתקדמי|תעבור|תעברי).{0,35}(?:קשות|קשים|מאתגר)|תאתגר(?:י|ו)? אותי|תן לי (?:משהו|שאלות) (?:קשה|קשות|מאתגר)|challenge me|harder questions|like i am a little (?:boy|girl)|like i'm a little (?:boy|girl)|אני (?:כבר )?יודע(?:ת)? את (?:זה|המילים האלה)|too easy|already know (?:this|these words))/i],
   ["pace_request", /(?:דבר(?:י|ו)? לאט|תדבר(?:י|ו)? לאט|יותר לאט|slow(?:er| down)|speak more slowly)/i],
   ["feedback_request", /(?:איך האנגלית שלי|האנגלית שלי טובה|איך אני מדבר(?:ת)? באנגלית|how (?:good is my english|is my english)|do i speak english well)/i],
-  ["help", /(?:לא הבנתי|לא מבין(?:ה)?|מה הכוונה|מה זה אומר|תסביר(?:י|ו)? שוב|i (?:don'?t|didn'?t) understand|what does (?:that|it) mean)/i],
+  ["help", /(?:לא הבנתי|לא מבין(?:ה)?|מה הכוונה|מה זה(?: אומר)?(?:\s|$)|תסביר(?:י|ו)? שוב|i (?:don'?t|didn'?t) understand|what does (?:that|it) mean)/i],
 ];
 
 const openQuestion = /(?:^|\s)(?:מה (?:המטרה|המשמעות|עשית|אכלת|תעשה|תאמר)|איך (?:היית|אפשר לתאר|תתאר)|למה|מדוע|ספר(?:ו|י)? (?:על|לי)|what (?:did|would|do|is the goal)|why|how (?:would|do)|tell me about|describe)(?:\s|$)/i;
@@ -62,7 +64,8 @@ const dialogueImitationInstruction = "This is immediate imitation of the English
 function dialogueDirective(outcome: Outcome, action: Action, instruction?: string): string | undefined {
   if (instruction === imitationInstruction) return dialogueImitationInstruction;
   if (outcome === "assisted_word" || outcome === "independent_word") return "Respond to what the learner meant, in character, and continue the exchange. Do not stop to check or review the word.";
-  if (outcome === "ack_only" || outcome === "partial_repeat" || outcome === "mismatched_repeat" || outcome === "unmatched_repeat" || outcome === "help") {
+  if (outcome === "help") return "Answer the learner's actual language question first in one short Hebrew explanation. Do not restart or repeat the exercise. If the learner is ready, offer one simpler, natural opening within the scene and wait; otherwise wait for their response.";
+  if (outcome === "ack_only" || outcome === "partial_repeat" || outcome === "mismatched_repeat" || outcome === "unmatched_repeat") {
     return "Do not grade this turn or repeat the exercise. If the learner needs help, briefly clarify in Hebrew, then offer one simpler, natural opening within the scene and wait.";
   }
   if (action === "change_exercise" && outcome === "stuck") return "Acknowledge the complaint briefly, then make the conversation meaningfully different by changing the situation or your character's next action. Keep the assigned targets; do not switch to a word quiz.";
@@ -167,6 +170,9 @@ export class TranscriptCoach {
     const previousTutor = this.tutor;
     const exercise = identifyExercise(previousTutor, this.plan.vocabulary);
     const hasTutor = !!previousTutor;
+    const previousTutorWords = normalize(previousTutor).split(/\s+/).filter(Boolean).length;
+    // Delivery only: never judge the learner or change assessment based on a long teacher reply.
+    const overlong = this.guardImitation && this.mode !== "imitation" && hasTutor && !!text && previousTutorWords > 35;
     const genderedPrompt = /(?:^|\s)(?:בואי|תגידי|תנסי|תוכלי|תרצי|תאמרי|נסי)(?:\s|[:!?.,]|$)/.test(previousTutor);
     this.tutor = ""; // an endpoint is consumed once, never count duplicate partial transcripts
     const target = exercise?.target;
@@ -178,6 +184,11 @@ export class TranscriptCoach {
       if (outcome === "unknown") for (const word of this.plan.vocabulary) {
         if (contains(text,word.text)) this.uncertainOccurrences.add(word.id);
       }
+      const economyHint = overlong && outcome !== "service_request";
+      if (economyHint) {
+        instruction = (instruction ? instruction + " " : "") +
+          "Your previous spoken turn was long. This reply: one short natural response or question to the learner's latest meaning. Aim for at most 15 words, no recap, new scene introduction, repeated translation, or unnecessary praise. Give essential clarification or requested service information when needed, then stop and listen.";
+      }
       if (genderedPrompt && outcome !== "service_request") {
         instruction = (instruction ? instruction + " " : "") + "Use the existing gender-neutral Hebrew policy: impersonal or infinitive phrasing; do not repeat the prior gendered form of address.";
       }
@@ -188,6 +199,7 @@ export class TranscriptCoach {
         version: COACH_VERSION, mode: this.mode, turn: ++this.turn, outcome, action,
         ...(target ? { target_id: target.id } : {}), unsuccessful_attempts: this.unsuccessful, prompt_available: hasTutor,
         ...(immediateImitation ? { immediate_imitation: true as const } : {}),
+        ...(economyHint ? { economy_hint: true as const, previous_tutor_words: previousTutorWords } : {}),
         ...(instruction && (this.mode !== "imitation" || outcome === "repeated") ? { directive: [
           "APPLICATION LESSON COACH (this reply only; subordinate to school content, template, access, explicit service requests and runtime limits):",
           instruction,

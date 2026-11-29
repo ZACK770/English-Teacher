@@ -78,6 +78,27 @@ describe("independent final-transcript lesson coach", () => {
     imitation.tutorCompleted(phrase);
     expect(imitation.observeLearner("I went shopping").directive).toBeUndefined();
   });
+  it("reminds a long-winded scene teacher to make the next turn brief without grading", () => {
+    const c = new TranscriptCoach(plan, "active", true);
+    const verbose = "We are now going to practise a conversation about going to the hotel and arranging your booking and I want to tell you about the way that we can use the words in this situation. Coffee or water?";
+    c.tutorCompleted(verbose);
+    const d = c.observeLearner("Coffee, please.");
+    expect(d).toMatchObject({outcome:"unknown", action:"none", economy_hint:true});
+    expect(d.directive).toContain("at most 15 words");
+    expect(c.knownAssistedOnlyTargets()).toEqual([]);
+    c.tutorCompleted("Here you go.");
+    expect(c.observeLearner("Thank you.").economy_hint).toBeUndefined();
+    c.tutorCompleted(verbose);
+    expect(c.observeLearner("אני רוצה להפסיק").economy_hint).toBeUndefined();
+  });
+  it("prioritizes a direct request for explanation without forcing the same practice", () => {
+    const c = new TranscriptCoach(plan, "active", true);
+    c.tutorCompleted("Would you like water or tea?");
+    const d = c.observeLearner("מה זה water?");
+    expect(d).toMatchObject({outcome:"help", action:"explain"});
+    expect(d.directive).toContain("Answer the learner's actual language question first");
+    expect(d.directive).toContain("otherwise wait");
+  });
   it("changes teaching approach after two consecutive non-completions of the same target", () => {
     const c = coach();
     c.tutorCompleted(phrase);
