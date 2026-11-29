@@ -1,16 +1,18 @@
-# Project continuity
+# Shared instructions for AI contributors
 
-This repository powers the live English school / translator project on Render.
-Before working on the PBX integration, read `docs/technoline-integration.md`.
-The user has supplied and authorized use of a Technoline account API credential.
-It is stored in the Render service environment; do not ask the user to resend it
-without first checking the documented integration and existing secret configuration.
-Do not store credential values in repository files, browser bundles, prompts or logs.
+## Coordinate in GitHub
 
-All project changes must remain on a feature branch. The currently deployed branch
-was `feature/dynamic-bots-observability` when this file was written; verify the live
-service branch before deploying. Keep existing working telephone extensions and
-take configuration snapshots before changing the PBX tree.
+- Before changing code, run `git fetch origin`, check open PRs and remote feature branches for overlapping work, and rebase your own feature branch onto `origin/cloudflare-engine`. If work overlaps, coordinate in the existing PR before editing the same area. Do not rebase another contributor's branch.
+- Leave your work as a PR against `cloudflare-engine`, not a live deploy. Note any overlapping work, migrations, or deployment prerequisites in the PR.
 
-`/dashboard` is the business console; `/dashboard/legacy` is the old teacher console.
-Call customer identity is independent of bot identity. Preserve that separation.
+## Production
+
+- Production is the Cloudflare Worker `english-engine`. The default branch is `cloudflare-engine`; merges trigger Workers Builds. Deploy only after merge via the guarded `npm run deploy` from `cloudflare-engine`. Never deploy from a feature branch or with raw `wrangler deploy`. See [deployment setup](docs/deployment.md#production-worker-deployment).
+- Add every production binding or plain variable to both `wrangler.toml` and `cloudflare/wrangler.toml`. Keep credential values out of repository files, browser bundles, prompts, and logs. Check the documented integration and configured secrets before asking for credentials.
+- Check D1 migration numbers against open PRs and branches. Apply required migrations to production D1 before merging the PR; Worker deployment does not apply them.
+- Extension 888 uses the separate pilot Worker `english-teacher-pilot-888`. Do not change or deploy it as part of an `english-engine` release.
+
+## PBX and dashboard
+
+- Before working on PBX integration, read [the Technoline integration guide](docs/technoline-integration.md). Keep working extensions intact and snapshot their configuration before changing the PBX tree.
+- `/dashboard` is the business console; `/dashboard/legacy` is the old teacher console. Keep call customer identity independent of bot identity.

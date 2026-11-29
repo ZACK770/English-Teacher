@@ -5,6 +5,10 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 keep_vars = true
 
+[build]
+command = "node ../scripts/deploy-worker.mjs --require-wrapper"
+cwd = "."
+
 # Secrets (wrangler secret put): GEMINI_API_KEY, ADMIN_BEARER_SECRET.
 # Optional: GEMINI_PAID_TEACHER_API_KEY (paid allocations; falls back to GEMINI_API_KEY).
 
