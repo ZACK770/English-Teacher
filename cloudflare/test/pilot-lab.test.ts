@@ -122,12 +122,15 @@ describe("pilot voice lab", () => {
       transaction: async (fn: any) => fn(storage),
     };
     const env = { ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin", PBX_PILOT_SONIOX_KEY: "stt",
-      PBX_PILOT_OPENROUTER_KEY: "llm", PBX_PILOT_INWORLD_KEY: "tts" };
+      PBX_PILOT_OPENROUTER_KEY: "llm", PBX_PILOT_INWORLD_KEY: "" };
     const session = new CallSession({storage} as unknown as DurableObjectState, env);
     const update = (body: object) => session.fetch(new Request(origin+"/v1/admin/pilot/settings", {
       method:"PUT", headers:{Authorization:"Bearer test-admin"}, body:JSON.stringify(body),
     }));
     const tuning = {energyThreshold:1800,minSoundMs:700,resumeSilenceMs:600};
+    expect((await update({model:"qwen/test",voice:"Amos",tuning})).status).toBe(400);
+    expect(values.size).toBe(0);
+    env.PBX_PILOT_INWORLD_KEY = "tts";
     expect((await update({model:"qwen/test",voice:"Amos",tuning:{...tuning,minSoundMs:1}})).status).toBe(400);
     expect(values.size).toBe(0);
     expect(await (await update({model:"qwen/test",voice:"Amos",tuning})).json()).toMatchObject({active:{tuning}});

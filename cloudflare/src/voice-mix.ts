@@ -37,8 +37,8 @@ export function resolveVoiceMix(mix: VoiceMix) {
   };
 }
 
-export function voiceMixProblem(mix: VoiceMix, googleKey?: string) {
-  if (mix.speech !== "google") return null;
+export function voiceMixProblem(mix: VoiceMix, inworldKey?: string, googleKey?: string) {
+  if (mix.speech !== "google") return inworldKey ? null : "חסר חיבור Inworld.";
   if (!googleStandardVoices.some(voice => voice.id === mix.voice)) return "בחר קול Google Standard מהרשימה.";
   if (!googleKey) return "חסר חיבור Google Cloud Text-to-Speech.";
   return null;
@@ -47,6 +47,6 @@ export function voiceMixProblem(mix: VoiceMix, googleKey?: string) {
 export function cascadeForMix(env: Env, mix: VoiceMix, configuredGoogleKey?: string) {
   const { PBX_PILOT_SONIOX_KEY: sonioxKey, PBX_PILOT_OPENROUTER_KEY: openrouterKey, PBX_PILOT_INWORLD_KEY: inworldKey } = env;
   const googleKey = mix.speech === "google" ? configuredGoogleKey : undefined;
-  if (!sonioxKey || !openrouterKey || (!inworldKey && mix.speech !== "google") || voiceMixProblem(mix, googleKey)) return null;
+  if (!sonioxKey || !openrouterKey || voiceMixProblem(mix, inworldKey, googleKey)) return null;
   return { ...resolveVoiceMix(mix), sonioxKey, openrouterKey, inworldKey: inworldKey ?? "", googleKey };
 }

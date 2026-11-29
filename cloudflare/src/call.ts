@@ -115,7 +115,7 @@ export class CallSession {
       const active = { ...resolveVoiceMix(selected), capture: selected.capture !== false };
       const googleKey = key || ((await transaction.get<string>(GOOGLE_KEY)) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY);
       const googleConfigured = Boolean(googleKey);
-      const problem = voiceMixProblem(active, googleKey);
+      const problem = voiceMixProblem(active, this.env.PBX_PILOT_INWORLD_KEY, googleKey);
       if (problem) return Response.json({ error: problem }, { status: 400, headers: settingsHeaders });
       if (key) await transaction.put(GOOGLE_KEY, key);
       if (JSON.stringify(active) === JSON.stringify({ ...resolveVoiceMix(previous), capture: previous.capture !== false })) {
