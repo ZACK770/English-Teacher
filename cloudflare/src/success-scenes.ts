@@ -1,0 +1,92 @@
+import type { LessonPlan, LearningTarget } from "./learning";
+
+/** Presentation only: the curriculum remains the authority for target selection and assessment. */
+type Scene = { key: string; goal: string; words: string };
+const scenes: Scene[] = [
+  { key: "drinks", goal: "order a drink politely", words: "coffee tea water milk juice sugar cup glass drink beverage" },
+  { key: "food", goal: "order or describe a meal", words: "food breakfast lunch dinner bread soup rice meat fish egg eggs apple banana sandwich menu restaurant meal hungry eat" },
+  { key: "weather", goal: "describe today's weather", words: "cloud clouds rain rainy sky sunny sunshine snow wind windy weather warm cold hot temperature" },
+  { key: "driving", goal: "give or understand simple driving directions", words: "car driver drive road street traffic turn left right taxi bus train station map" },
+  { key: "animals", goal: "describe or talk about an animal", words: "cat cats dog dogs bird birds animal animals pet tail feed horse cow sheep kitten puppy" },
+  { key: "hotel", goal: "ask for help at a hotel", words: "hotel reservation room luggage reception check-in check-out key" },
+  { key: "shopping", goal: "ask about a purchase", words: "buy price shop store customer order payment receipt invoice discount sell money cash card cost" },
+  { key: "time", goal: "arrange a time to meet", words: "today tomorrow yesterday time appointment schedule available morning evening hour minute monday tuesday friday" },
+  { key: "family", goal: "describe familiar people and home", words: "family home house neighbour neighbor mother father brother sister child children parents" },
+  { key: "work", goal: "talk about a work task or job interview", words: "work job career competency opportunity experience interview employer employee office meeting colleague salary" },
+  { key: "airport", goal: "ask for information about a flight", words: "flight airport airline boarding gate passport terminal arrival departure baggage" },
+  { key: "conversation", goal: "start and finish a short polite conversation", words: "hello goodbye sorry please welcome hi bye" },
+];
+const normalize = (s: string) => s.toLowerCase().trim().replace(/\s+/g, " ");
+const support = new Set(["hello", "goodbye", "please", "thank you", "sorry", "hi", "bye"]);
+const exact = new Map<string, Scene>();
+for (const scene of scenes) for (const word of scene.words.split(" ")) exact.set(word, scene);
+for (const phrase of ["steering wheel", "bus station", "thank you", "boarding pass", "job interview", "competency framework", "behavioral interview"]) {
+  exact.set(phrase, scenes.find(s => s.key === (phrase === "thank you" ? "conversation" : phrase === "boarding pass" ? "airport" : phrase.includes("interview") || phrase.includes("competency") ? "work" : "driving"))!);
+}
+/** Prefer a related target only among equally ranked candidates within a bounded window.
+ * The next priority anchor is never displaced; different priority tiers never cross. */
+export function coherentPrioritySlice<T extends { target: LearningTarget; distance: number; score: number }>(ranked: readonly T[], count: number): T[] {
+  const remaining = ranked.slice(0, count + 12);
+  const chosen: T[] = [];
+  while (chosen.length < count && remaining.length) {
+    const anchor = remaining.shift()!;
+    chosen.push(anchor);
+    const scene = exact.get(normalize(anchor.target.text));
+    if (!scene || scene.key === "conversation") continue;
+    while (chosen.length < count) {
+      const index = remaining.findIndex(r => r.distance === anchor.distance && r.score === anchor.score &&
+        exact.get(normalize(r.target.text)) === scene);
+      if (index < 0) break;
+      chosen.push(remaining.splice(index, 1)[0]);
+    }
+  }
+  return chosen;
+}
+
+export type SuccessUnit = { goal: string; targetIds: string[] };
+export function successUnits(targets: readonly LearningTarget[], reviewIds: readonly string[] = []): SuccessUnit[] {
+  const review = new Set(reviewIds);
+  const groups = new Map<string, SuccessUnit>();
+  const deferred: LearningTarget[] = [];
+  for (const target of targets) {
+    if (review.has(target.id)) continue; // Cold recall happens first under existing policy.
+    const text = normalize(target.text);
+    if (support.has(text)) { deferred.push(target); continue; }
+    const scene = exact.get(text);
+    // Unknown/custom terms are never forced into a fanciful unrelated scene.
+    const key = scene?.key ?? "single:" + target.id;
+    const unit = groups.get(key) ?? { goal: scene?.goal ?? "use this assigned expression in one safe, natural everyday exchange", targetIds: [] };
+    unit.targetIds.push(target.id);
+    groups.set(key, unit);
+  }
+  const units = [...groups.values()];
+  for (const target of deferred) {
+    const compatible = units.find(u => ["order a drink politely", "order or describe a meal", "ask about a purchase", "ask for help at a hotel"].includes(u.goal));
+    if (compatible) compatible.targetIds.push(target.id);
+    else {
+      let polite = units.find(u => u.goal === "start and finish a short polite conversation");
+      if (!polite) { polite = { goal: "start and finish a short polite conversation", targetIds: [] }; units.push(polite); }
+      polite.targetIds.push(target.id);
+    }
+  }
+  return units;
+}
+
+export function successSceneInstruction(plan: LessonPlan): string {
+  if ((plan.language ?? "en") !== "en" || !plan.vocabulary.length) return "";
+  const byId = new Map(plan.vocabulary.map(t => [t.id, t.text]));
+  const units = successUnits(plan.vocabulary, plan.review_vocabulary_ids).map(u => ({
+    goal: u.goal, focus: u.targetIds.map(id => byId.get(id)),
+  }));
+  if (!units.length) return "";
+  return [
+    "SUCCESS-ORIENTED TEACHING (presentation only; keep all assigned targets, assessment and learner preferences unchanged):",
+    "Use these connected mini-goals as a flexible guide, not a script: " + JSON.stringify(units) + ".",
+    "Start practice with one appealing achievable ability in Hebrew (what the learner will be able to do), optionally demonstrate a short English utterance and welcome not understanding it yet. No guaranteed mastery.",
+    plan.level === "beginner"
+      ? "For unfamiliar language, teach meaning and model a usable sentence frame first. Then invite one tiny completion or substitution, then an unaided retrieval and a short purposeful exchange. Never require inventing a scenario or free sentence before the learner has the language; skip scaffolding when already demonstrated."
+      : "Use a compelling real conversation goal; model unfamiliar expressions only as needed, then invite independent, level-appropriate use. Avoid basic drills when the learner can converse.",
+    "If the existing lesson coach gives a local hint, use it to choose the next small step within the current goal. Keep each turn short. Give specific truthful encouragement that names what the learner actually accomplished; distinguish copying, supported practice and independent use. After success, respond in character as a real conversation partner, then connect it to the next target. If stuck, change the task rather than cycling praise or demands.",
+    "Use familiar ungraded support words freely. Do not squeeze unrelated targets into one story; move naturally to another mini-goal. Cover the remaining assigned targets as time permits, without claiming unattempted words were learned. Preserve the selected closing activity, correction timing, restricted-content rules, and immediate stop requests.",
+  ].join("\n");
+}
