@@ -49,6 +49,62 @@ it("records an empty completed turn", async () => {
   expect(tutor.progress.logLatency.mock.calls[0][5]).toEqual({ tutor_turn: 1, queued_audio_bytes: 0, queued_audio_ms: 0 });
 });
 
+it("adds the short-call allowance before starting the cascade opening", () => {
+  const tutor = session();
+  tutor.cascadeConfig = {};
+  const context: string[] = [];
+  const ai = {
+    addContext: (note: string) => context.push(note),
+    startGreeting: vi.fn(() => expect(context).toEqual([expect.stringContaining("about 5 minutes (free trial call)")])),
+  };
+  tutor.sendOpening(ai, { opening_message: "Hello" }, { mode: "free", seconds: 300 });
+  expect(ai.startGreeting).toHaveBeenCalledExactlyOnceWith("Hello");
+});
+
+it("keeps the outage unbilled through a busy notice until tutor audio resumes", async () => {
+  const tutor = session();
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const pcm24k = new Uint8Array(960);
+  try {
+    await output(tutor, [
+      { type: "cascade_unavailable", since: now - 4000 },
+      { type: "audio", pcm24k, notice: true },
+      { type: "cascade_unavailable", since: now - 1000 },
+    ]);
+    expect(tutor.failureStarted).toBe(now - 4000);
+    expect(tutor.failureGapMs).toBe(0);
+    tutor.abort = new AbortController();
+    await output(tutor, [{ type: "audio", pcm24k }]);
+    expect(tutor.failureStarted).toBeNull();
+    expect(tutor.failureGapMs).toBe(4000);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it.each([false, true])("marks the quick intro only for a real opening, outage=%s", async outage => {
+  vi.useFakeTimers();
+  try {
+    const tutor = session();
+    tutor.b = { loadContext: vi.fn().mockResolvedValue({ quick_entry: "school" }), savePreference: vi.fn() };
+    const pcm24k = new Uint8Array(960);
+    await output(tutor, outage
+      ? [{ type: "cascade_unavailable", since: Date.now() }, { type: "audio", pcm24k, notice: true }]
+      : [{ type: "audio", pcm24k }]);
+    tutor.abort = new AbortController();
+    const playback = tutor.pacedOutput();
+    const ended = playback.catch(() => {});
+    await vi.advanceTimersByTimeAsync(FRAME_MS);
+    tutor.abort.abort();
+    await ended;
+    expect(tutor.firstSent).toBe(true);
+    expect(tutor.b.savePreference).toHaveBeenCalledTimes(outage ? 0 : 1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each([false, true])("captures output at call end before draining or cleanup: disconnected=%s", async disconnected => {
   const tutor = session();
   tutor.output = [new Uint8Array(FRAME_BYTES)];

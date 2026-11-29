@@ -5,13 +5,14 @@ import { type Env, type Settings } from "../src/env";
 import { SessionMeter } from "../src/meter";
 import pilot from "../src/pbx-pilot-entry";
 import { ContentTurn, contentPolicy, pilotContentPolicy } from "../src/content-safety";
+import type { GeminiEvent } from "../src/gemini";
 
 const config = { sonioxKey: "mock-stt", openrouterKey: "mock-llm", inworldKey: "mock-tts", model: "mock", voice: "mock" };
 function sse(...chunks: object[]) {
   return new Response(chunks.map((chunk) => "data: " + JSON.stringify(chunk)).join("\n") + "\ndata: [DONE]\n");
 }
 
-function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }) {
+function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = {
     accept: vi.fn(), send: vi.fn(), close: vi.fn(),
@@ -23,6 +24,16 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
     requests.push({ url, body });
     if (url.startsWith("https://stt-rt")) return { webSocket: socket } as unknown as Response;
     if (url.startsWith("https://openrouter")) {
+      if (primary) {
+        const response = primary;
+        primary = undefined;
+        return response;
+      }
+      if (rateLimits > 0) {
+        const metadata = rateLimits-- === 2 ? {} : { provider_name: "mock-provider" };
+        return Response.json({ error: { metadata } }, { status: 429 });
+      }
+      if (body.model !== config.model && backupFailure) return backupFailure();
       if (!body.messages.some((message: any) => message.role === "tool")) {
         return sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: "t1",
           function: { name: "record_lesson_summary", arguments: '{"points":3}' } }] } }] });
@@ -42,6 +53,27 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
     tools: [{ functionDeclarations: [{ name: "record_lesson_summary", parameters: { type: "object" } }] }],
   } }, request);
   return { engine, socket, requests, result: (obj: object) => listeners.get("message")!({ data: JSON.stringify(obj) }) };
+}
+
+function collectRateLimits(engine: CascadeLive) {
+  const limits: GeminiEvent[] = [];
+  return {
+    async next() {
+      for (;;) {
+        const event = await engine.next();
+        if (event.type !== "cascade_rate_limited") return event;
+        limits.push(event);
+      }
+    },
+    async rateLimits(count: number) {
+      while (limits.length < count) {
+        const event = await engine.next();
+        expect(event.type).toBe("cascade_rate_limited");
+        limits.push(event);
+      }
+      return limits;
+    },
+  };
 }
 
 describe("isolated Technoline cascade", () => {
@@ -67,6 +99,97 @@ describe("isolated Technoline cascade", () => {
     await engine.connect();
     result({ error_type: "rate_limit", error_code: 429 });
     expect(await engine.next()).toEqual({ type:"closed", reason:"soniox_provider_error" });
+  });
+  it.each(["HTTP", "SSE"])("tries a different model on %s 429 without restarting speech or losing tool calls", async format => {
+    const primary = format === "SSE" ? sse({ provider: "Google AI Studio", error: { code: 429 } }) : undefined;
+    const { engine, requests, socket } = fixture(false, false, undefined, primary ? 0 : 1, undefined, primary);
+    await engine.connect();
+    try {
+      engine.startGreeting("Hello");
+      const output = collectRateLimits(engine);
+      const call = await output.next();
+      expect(call.type).toBe("tool_call");
+      if (call.type === "tool_call") engine.submitToolResult(call.calls[0], true);
+      const events = [];
+      for (let i = 0; i < 8; i++) {
+        const event = await output.next();
+        events.push(event.type);
+        if (event.type === "turn_complete") break;
+      }
+      expect(events).toContain("audio");
+      expect(await output.rateLimits(1)).toEqual([{ type: "cascade_rate_limited", attempt: "primary", upstreamReported: true }]);
+      expect(socket.close).not.toHaveBeenCalled();
+      const replies = requests.filter(({ url }) => url.startsWith("https://openrouter"));
+      expect(replies.map(({ body }) => body.model)).toEqual(["mock", "openai/gpt-4.1-mini", "openai/gpt-4.1-mini"]);
+      expect(replies.map(({ body }) => body.provider)).toEqual(Array(3).fill({ sort: "latency", allow_fallbacks: true }));
+      expect(replies[1].body.messages).toEqual(replies[0].body.messages);
+      expect(replies[1].body.tools).toEqual(replies[0].body.tools);
+    } finally {
+      engine.close();
+    }
+  });
+  it("plays a notice and keeps the same call available after both models return 429", async () => {
+    const { engine, requests, socket } = fixture(false, false, undefined, 2);
+    await engine.connect();
+    try {
+      engine.startGreeting("Hello");
+      const output = collectRateLimits(engine);
+      expect(await output.next()).toMatchObject({ type: "cascade_unavailable", since: expect.any(Number) });
+      expect(await output.next()).toMatchObject({ type: "usage" });
+      expect(await output.next()).toMatchObject({ type: "audio", notice: true });
+      expect(await output.next()).toMatchObject({ type: "turn_complete" });
+      expect(await output.rateLimits(2)).toEqual(expect.arrayContaining([
+        { type: "cascade_rate_limited", attempt: "primary", upstreamReported: false },
+        { type: "cascade_rate_limited", attempt: "fallback", upstreamReported: true },
+      ]));
+      expect(requests.find(({ url }) => url.startsWith("https://api.inworld"))?.body.text).toContain("עומס");
+      engine.prompt("Try again");
+      const next = await engine.next();
+      expect((next.type === "interrupted" ? await engine.next() : next).type).toBe("tool_call");
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter")).at(-1)?.body.messages.at(-1)).toEqual({ role: "user", content: "Try again" });
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter")).at(-1)?.body.messages).toHaveLength(2);
+      expect(socket.close).not.toHaveBeenCalled();
+    } finally {
+      engine.close();
+    }
+  });
+  it.each(["fetch", "stream"])("plays a notice after a fallback %s fails", async failure => {
+    const { engine, socket } = fixture(false, false, undefined, 1, () => {
+      if (failure === "fetch") throw new TypeError("fetch failed");
+      return new Response(new ReadableStream({ start(controller) { controller.error(new Error("stream failed")); } }));
+    });
+    await engine.connect();
+    try {
+      engine.startGreeting("Hello");
+      const output = collectRateLimits(engine);
+      expect(await output.next()).toMatchObject({ type: "cascade_unavailable" });
+      expect(await output.next()).toMatchObject({ type: "usage" });
+      expect(await output.next()).toMatchObject({ type: "audio", notice: true });
+      expect(await output.next()).toMatchObject({ type: "turn_complete" });
+      expect(await output.rateLimits(1)).toMatchObject([{ type: "cascade_rate_limited", attempt: "primary" }]);
+      expect(socket.close).not.toHaveBeenCalled();
+    } finally {
+      engine.close();
+    }
+  });
+  it("starts the fallback while the primary 429 body is still pending", async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const primary = new Response(new ReadableStream({ cancel }), { status: 429 });
+    const { engine, requests } = fixture(false, false, undefined, 0, undefined, primary);
+    try {
+      await engine.connect();
+      engine.startGreeting("Hello");
+      expect(await engine.next()).toMatchObject({ type: "tool_call" });
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter"))[1]?.body.model).toBe("openai/gpt-4.1-mini");
+      expect(cancel).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(await engine.next()).toEqual({ type: "cascade_rate_limited", attempt: "primary", upstreamReported: false });
+    } finally {
+      engine.close();
+      vi.useRealTimers();
+    }
   });
   it("enforces local content blocking without production alert credentials", () => {
     expect(() => contentPolicy({ CONTENT_SAFETY_MODE: "on" } as Env)).toThrow();

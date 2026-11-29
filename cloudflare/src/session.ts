@@ -57,6 +57,7 @@ export class TutorSession {
   private geminiFailure = "";
   private failureStarted: number | null = null;
   private failureGapMs = 0;
+  private cascadeUnavailable = false;
   private finalMessage: string | null = null;
   private controls: TutorControls | null = null;
   private artifact: PromptArtifact | null = null;
@@ -102,6 +103,7 @@ export class TutorSession {
   private firstAudio = false;
   private tutorAudioReceived = false;
   private firstSent = false;
+  private quickIntroUnavailable = false;
   private learnerSeen = false;
   private settling = false;
   private closingSent = false;
@@ -286,11 +288,19 @@ export class TutorSession {
       const callContext = await this.b.loadContext(this.callId);
       this.offerCall = !!callContext.offer_call && !this.portal;
       const adCall = callContext.entry === "ad";
+      let schoolVoiceSource = "cascade_not_applicable";
       if (!cascadePilot && shared && !this.portal && bot.role === "teacher" && callContext.primary_teacher_entry &&
-          callContext.quick_entry === "school" && !adCall && !this.offerCall && this.env.SCHOOL_VOICE_SETTINGS) {
-        const selected = await this.env.SCHOOL_VOICE_SETTINGS.fetch("https://internal.invalid/settings", {
+          callContext.quick_entry === "school" && !adCall && !this.offerCall) {
+        schoolVoiceSource = "settings_binding_missing";
+        const selected = await this.env.SCHOOL_VOICE_SETTINGS?.fetch("https://internal.invalid/settings", {
           signal: AbortSignal.timeout(1500),
-        }).then(response => response.ok ? response.json<CascadeConfig | null>() : null).catch(() => null);
+        }).then(async response => {
+          schoolVoiceSource = "settings_unavailable";
+          if (!response.ok) return null;
+          const config = await response.json<CascadeConfig | null>();
+          schoolVoiceSource = config ? "cascade_configured" : "no_effective_cascade";
+          return config;
+        }).catch(() => { schoolVoiceSource = "settings_unavailable"; return null; });
         if (selected) {
           this.cascadeConfig = selected;
           await this.latency("school_voice_selected", { model: selected.model, voice: selected.voice,
@@ -390,7 +400,7 @@ export class TutorSession {
           this.s = { ...this.s, geminiKey: selected.key };
           await this.latency("gemini_connect_started", { tier: selected.tier });
           if (callContext.primary_teacher_entry && !this.portal) {
-            await this.latency("school_voice_selected", { model: this.controls.model, voice: this.controls.voice, speech: "Gemini Live" });
+            await this.latency("school_voice_selected", { model: this.controls.model, voice: this.controls.voice, speech: "Gemini Live", source: schoolVoiceSource });
           }
         } else await this.latency("cascade_connect_started", {
           tuning: resolveTurnTuning(this.cascadeConfig.tuning),
@@ -412,8 +422,7 @@ export class TutorSession {
         this.lastHuman = Date.now();
         await this.latency(this.cascadeConfig ? "cascade_connected" : "gemini_connected");
         geminiConnected = !this.cascadeConfig;
-        ai.startGreeting(this.controls.opening_message);
-        if (allowance.mode === "free" || allowance.seconds <= 360) ai.addContext("APPLICATION NOTE: this call is limited to about " + Math.round(allowance.seconds / 60) + " minutes (" + (allowance.mode === "free" ? "free trial call" : "per-call limit of the learner's plan") + "). " + (this.controls.lesson ? "Do not announce this in the opening; answer briefly if asked." : "Mention this once, briefly and warmly in Hebrew, early in the call."));
+        this.sendOpening(ai, this.controls, allowance);
         await this.latency("greeting_sent");
         clearTimeout(hardLimit);
         hardLimit = setTimeout(() => {
@@ -653,7 +662,13 @@ export class TutorSession {
         if (this.reason || this.abort.signal.aborted) return;
         continue;
       }
-      if (event.type === "lesson_coach") {
+      if (event.type === "cascade_rate_limited") {
+        await this.latency("cascade_openrouter_429", { attempt: event.attempt, upstream_reported: event.upstreamReported }).catch(() => {});
+      } else if (event.type === "cascade_unavailable") {
+        this.cascadeUnavailable = true;
+        this.quickIntroUnavailable ||= !this.tutorAudioReceived;
+        this.failureStarted ??= event.since;
+      } else if (event.type === "lesson_coach") {
         await this.latency("lesson_coach_turn", event.details).catch(() => {});
       } else if (event.type === "lesson_coach_semantic") {
         await this.latency("lesson_coach_semantic", event.details).catch(() => {});
@@ -664,6 +679,11 @@ export class TutorSession {
       } else if (event.type === "audio") {
         this.safety?.tutorAudio(event.pcm24k);
         if (this.safetyMuted) continue;
+        if (this.cascadeUnavailable && this.failureStarted !== null && event.pcm24k.byteLength && !event.notice) {
+          this.failureGapMs += Date.now() - this.failureStarted;
+          this.failureStarted = null;
+          this.cascadeUnavailable = false;
+        }
         if (event.pcm24k.byteLength) this.tutorAudioReceived = true;
         if (this.pendingEmail?.phase === "readback") this.pendingEmail.audio ||= event.pcm24k.byteLength > 0;
         if (!this.firstAudio) { this.firstAudio = true; await this.latency("first_gemini_audio", { tutor_turn: this.meter.tutorTurns + 1 }); }
@@ -786,6 +806,15 @@ export class TutorSession {
     }
   }
 
+  private sendOpening(ai: GeminiLive | CascadeLive, controls: TutorControls, allowance: Allowance) {
+    const note = allowance.mode === "free" || allowance.seconds <= 360
+      ? "APPLICATION NOTE: this call is limited to about " + Math.round(allowance.seconds / 60) + " minutes (" + (allowance.mode === "free" ? "free trial call" : "per-call limit of the learner's plan") + "). " + (controls.lesson ? "Do not announce this in the opening; answer briefly if asked." : "Mention this once, briefly and warmly in Hebrew, early in the call.")
+      : null;
+    if (note && this.cascadeConfig) ai.addContext(note);
+    ai.startGreeting(controls.opening_message);
+    if (note && !this.cascadeConfig) ai.addContext(note);
+  }
+
   private makeVoiceEngine(setup: Record<string, unknown>) {
     if (!this.cascadeConfig) return new GeminiLive(this.s.geminiLiveUrl, this.s.geminiKey, setup);
     const mode = coachMode(this.env.LESSON_COACH_MODE);
@@ -823,8 +852,10 @@ export class TutorSession {
         await replacement.connect(5000);
         if (this.abort.signal.aborted) { replacement.close(); return; }
         if (!handle) replacement.startGreeting("Continue the interrupted lesson without repeating the greeting. Recent conversation: " + JSON.stringify(this.meter.transcript.slice(-20)));
-        this.failureGapMs += Date.now() - this.failureStarted!;
-        this.failureStarted = null;
+        if (!this.cascadeUnavailable) {
+          this.failureGapMs += Date.now() - this.failureStarted!;
+          this.failureStarted = null;
+        }
         this.lastGeminiError = "";
         this.lastHuman = Date.now();
         await this.progress.logDiagnostic(this.profileId, this.callId, "gemini_reconnected", { attempt, resumed: !!handle }).catch(() => {});
@@ -1090,7 +1121,7 @@ export class TutorSession {
       }
       if (audio && !this.firstSent) {
         this.firstSent = true;
-        await markQuickIntro(this.b, this.callId, this.customerId);
+        if (!this.quickIntroUnavailable) await markQuickIntro(this.b, this.callId, this.customerId);
         await this.latency("first_audio_sent_to_phone", { tutor_turn: 1, queue_frames: this.output.length });
       }
     }

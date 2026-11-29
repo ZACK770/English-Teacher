@@ -44,6 +44,7 @@ const ENDPOINTS = new Set(["<end>", "<fin>"]);
 const STT_URL = "https://stt-rt.soniox.com/transcribe-websocket";
 const LLM_URL = "https://openrouter.ai/api/v1/chat/completions";
 const SPEECH_URL = "https://api.inworld.ai/tts/v1/voice:stream";
+const RATE_LIMIT_NOTICE = "יש עומס רגעי. אפשר לנסות שוב בעוד רגע.";
 
 async function* lines(response: Response): AsyncGenerator<string> {
   if (!response.body) throw new Error("empty_body");
@@ -336,23 +337,25 @@ export class CascadeLive {
       .map(({ name, description, parameters }) => ({
         type: "function", function: { name, description, parameters: parameters ?? { type: "object" } },
       }));
-    this.history.push({ role: "user", content: text });
+    const utterance = { role: "user", content: text };
+    this.history.push(utterance);
     let spokenText = "";
-    for (let step = 0; step < 5; step++) {
-      const response = await this.request(LLM_URL, {
+    let model = this.config.model;
+    let limitedSince: number | null = null;
+    for (let step = 0; step < 5;) {
+      const reply = (model: string) => this.request(LLM_URL, {
         method: "POST", signal, headers: {
           Authorization: "Bearer " + this.config.openrouterKey, "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: this.config.model, messages: [
+          model, messages: [
             { role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : [])].join("\n\n") }, ...this.history,
           ],
           ...(tools.length ? { tools } : {}),
           temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
-          max_tokens: 300, stream: true, stream_options: { include_usage: true }, provider: { sort: "latency" },
+          max_tokens: 300, stream: true, stream_options: { include_usage: true }, provider: { sort: "latency", allow_fallbacks: true },
         }),
       });
-      if (!response.ok) throw new Error("openrouter_" + response.status);
       const calls = new Map<number, GeneratedTool>();
       let fullText = "";
       let pending = "";
@@ -363,33 +366,67 @@ export class CascadeLive {
         speech = speech.then(() => this.speak(speak, signal));
         void speech.catch(() => {});
       };
-      for await (const line of lines(response)) {
-        if (!line.startsWith("data:") || line === "data: [DONE]") continue;
-        const event = JSON.parse(line.slice(5).trim());
-        if (event.error) throw new Error("openrouter_stream");
-        if (event.usage) this.events.push({ type: "usage", usage: {
-          cascade_llm_usd: event.usage.cost ?? 0, cascade_input_tokens: event.usage.prompt_tokens,
-          cascade_output_tokens: event.usage.completion_tokens,
-        } });
-        const delta = event.choices?.[0]?.delta;
-        if (!delta) continue;
-        if (delta.content) {
-          fullText += delta.content;
-          pending += delta.content;
-          this.events.push({ type: "transcript", role: "tutor", text: delta.content, rawText: delta.content });
-          const boundary = pending.match(/^[\s\S]*?[.!?…](?:\s|$)/);
-          if (boundary) {
-            queueSpeech(boundary[0]);
-            pending = pending.slice(boundary[0].length);
+      const attempt = model === this.config.model ? "primary" : "fallback";
+      let rateLimited = false;
+      try {
+        const response = await reply(model);
+        if (!response.ok) {
+          if (response.status === 429) {
+            rateLimited = true;
+            void this.reportRateLimit(response, attempt);
+          } else void response.body?.cancel().catch(() => {});
+          throw new Error("openrouter_" + response.status);
+        }
+        for await (const line of lines(response)) {
+          if (!line.startsWith("data:") || line === "data: [DONE]") continue;
+          const event = JSON.parse(line.slice(5).trim());
+          if (event.error) {
+            rateLimited = event.error.code === 429 || event.error.metadata?.error_type === "rate_limit_exceeded";
+            if (rateLimited) this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported: !!(event.provider || event.error.metadata?.provider_name) });
+            throw new Error("openrouter_stream");
+          }
+          if (event.usage) this.events.push({ type: "usage", usage: {
+            cascade_llm_usd: event.usage.cost ?? 0, cascade_input_tokens: event.usage.prompt_tokens,
+            cascade_output_tokens: event.usage.completion_tokens,
+          } });
+          const delta = event.choices?.[0]?.delta;
+          if (!delta) continue;
+          if (delta.content) {
+            fullText += delta.content;
+            pending += delta.content;
+            this.events.push({ type: "transcript", role: "tutor", text: delta.content, rawText: delta.content });
+            const boundary = pending.match(/^[\s\S]*?[.!?…](?:\s|$)/);
+            if (boundary) {
+              queueSpeech(boundary[0]);
+              pending = pending.slice(boundary[0].length);
+            }
+          }
+          for (const part of delta.tool_calls ?? []) {
+            const current = calls.get(part.index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
+            current.id += part.id ?? "";
+            current.function.name += part.function?.name ?? "";
+            current.function.arguments += part.function?.arguments ?? "";
+            calls.set(part.index, current);
           }
         }
-        for (const part of delta.tool_calls ?? []) {
-          const current = calls.get(part.index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
-          current.id += part.id ?? "";
-          current.function.name += part.function?.name ?? "";
-          current.function.arguments += part.function?.arguments ?? "";
-          calls.set(part.index, current);
+      } catch (error) {
+        if (signal.aborted) return;
+        const failedAt = Date.now();
+        if (attempt === "primary") {
+          if (!rateLimited) throw error;
+          if (!fullText && !calls.size) {
+            limitedSince = failedAt;
+            model = model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini";
+            continue;
+          }
         }
+        if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
+        await speech;
+        if (signal.aborted) return;
+        this.events.push({ type: "cascade_unavailable", since: fullText ? failedAt : limitedSince ?? failedAt });
+        await this.speak(RATE_LIMIT_NOTICE, signal, true);
+        if (!signal.aborted) this.events.push({ type: "turn_complete" });
+        return;
       }
       if (pending) queueSpeech(pending);
       await speech;
@@ -412,8 +449,40 @@ export class CascadeLive {
         toolExchange.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
       }
       this.history.push(...toolExchange);
+      limitedSince = null;
+      step++;
     }
     this.events.push({ type: "turn_complete" });
+  }
+
+  private async reportRateLimit(response: Response, attempt: "primary" | "fallback") {
+    let upstreamReported = false;
+    const reader = response.body?.getReader();
+    if (reader) {
+      const timer = setTimeout(() => { void reader.cancel().catch(() => {}); }, 250);
+      try {
+        const decoder = new TextDecoder();
+        let json = "";
+        let bytes = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) {
+            const body = JSON.parse(json + decoder.decode());
+            upstreamReported = !!body?.error?.metadata?.provider_name;
+            break;
+          }
+          bytes += value.byteLength;
+          if (bytes > 8192) break;
+          json += decoder.decode(value, { stream: true });
+        }
+      } catch {
+      } finally {
+        clearTimeout(timer);
+        void reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    }
+    this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported });
   }
 
   private waitForTool(call: ToolCall, signal: AbortSignal): Promise<Message> {
@@ -433,7 +502,8 @@ export class CascadeLive {
     });
   }
 
-  private async speak(text: string, signal: AbortSignal) {
+  private async speak(text: string, signal: AbortSignal, notice = false) {
+    const emitAudio = (pcm24k: Uint8Array) => this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     if (this.config.googleKey) {
       const pcm24k = await synthesizeGoogleStandard(
         this.request, this.config.googleKey, this.config.voice, text,
@@ -442,7 +512,7 @@ export class CascadeLive {
       if (signal.aborted) return;
       this.events.push({ type: "usage", usage: { cascade_tts_usd: Array.from(text).length * 4 / 1_000_000 } });
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
-      this.events.push({ type: "audio", pcm24k });
+      emitAudio(pcm24k);
       return;
     }
     const response = await this.request(SPEECH_URL, {
@@ -461,7 +531,7 @@ export class CascadeLive {
       if (!event.result?.audioContent) continue;
       const pcm24k = b64decode(event.result.audioContent);
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
-      this.events.push({ type: "audio", pcm24k });
+      emitAudio(pcm24k);
     }
   }
 }

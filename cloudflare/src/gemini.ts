@@ -2,7 +2,7 @@ import { b64decode, b64encode } from "./audio";
 import type { CoachEvent } from "./lesson-coach";
 
 export type GeminiEvent =
-  | { type: "audio"; pcm24k: Uint8Array }
+  | { type: "audio"; pcm24k: Uint8Array; notice?: true }
   | { type: "interrupted"; pause_ms?: number }
   | { type: "pilot_interruption"; phase: "candidate" | "resumed"; elapsed_ms: number }
   | { type: "transcript"; role: "learner" | "tutor"; text: string; rawText?: string; finished?: boolean }
@@ -14,6 +14,8 @@ export type GeminiEvent =
   | { type: "tool_call"; calls: ToolCall[] }
   | { type: "usage"; usage: Record<string, unknown> }
   | { type: "go_away"; detail: unknown }
+  | { type: "cascade_rate_limited"; attempt: "primary" | "fallback"; upstreamReported: boolean }
+  | { type: "cascade_unavailable"; since: number }
   | { type: "closed"; reason?: string };
 
 export interface ToolCall {
