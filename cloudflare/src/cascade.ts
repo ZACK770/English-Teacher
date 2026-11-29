@@ -38,6 +38,7 @@ type Setup = {
 };
 type GeneratedTool = { id: string; type: "function"; function: { name: string; arguments: string } };
 type CascadeFallback = {
+  reply?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
   transcribe?: (pcm: Uint8Array, signal: AbortSignal) => Promise<string>;
   speak?: (text: string, signal: AbortSignal) => Promise<Uint8Array>;
   report: (provider: "soniox" | "inworld" | "whisper", reason: string) => void;
@@ -519,39 +520,45 @@ export class CascadeLive {
     const utterance = { role: "user", content: text };
     this.history.push(utterance);
     let spokenText = "";
-    let model = this.config.model;
+    let attempt: "primary" | "fallback" = "primary";
     let limitedSince: number | null = null;
     for (let step = 0; step < 5;) {
-      const reply = (model: string) => this.request(LLM_URL, {
+      const input = {
+        messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : [])].join("\n\n") }, ...this.history],
+        ...(tools.length ? { tools } : {}),
+        temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
+        max_tokens: 300,
+      };
+      const openRouter = () => this.request(LLM_URL, {
         method: "POST", signal, headers: {
           Authorization: "Bearer " + this.config.openrouterKey, "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model, messages: [
-            { role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : [])].join("\n\n") }, ...this.history,
-          ],
-          ...(tools.length ? { tools } : {}),
-          temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
-          max_tokens: 300, stream: true, stream_options: { include_usage: true }, provider: { sort: "latency", allow_fallbacks: true },
+          ...input, model: attempt === "primary" ? this.config.model
+            : this.config.model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini",
+          stream: true, stream_options: { include_usage: true }, provider: { sort: "latency", allow_fallbacks: true },
         }),
       });
       const calls = new Map<number, GeneratedTool>();
       let fullText = "";
       let pending = "";
+      let spoken = "";
       let speech = Promise.resolve();
       const queueSpeech = (chunk: string) => {
         const speak = chunk.trim();
         if (!speak) return;
-        speech = speech.then(() => this.speak(speak, signal));
+        speech = speech.then(async () => {
+          await this.speak(speak, signal);
+          if (!signal.aborted) spoken += (spoken ? " " : "") + speak;
+        });
         void speech.catch(() => {});
       };
-      const attempt = model === this.config.model ? "primary" : "fallback";
-      let rateLimited = false;
+      let providerError = false;
       try {
-        const response = await reply(model);
+        const response = attempt === "fallback" && this.fallback?.reply ? await this.fallback.reply(input, signal) : await openRouter();
+        providerError = true;
         if (!response.ok) {
           if (response.status === 429) {
-            rateLimited = true;
             void this.reportRateLimit(response, attempt);
           } else void response.body?.cancel().catch(() => {});
           throw new Error("openrouter_" + response.status);
@@ -560,7 +567,7 @@ export class CascadeLive {
           if (!line.startsWith("data:") || line === "data: [DONE]") continue;
           const event = JSON.parse(line.slice(5).trim());
           if (event.error) {
-            rateLimited = event.error.code === 429 || event.error.metadata?.error_type === "rate_limit_exceeded";
+            const rateLimited = event.error.code === 429 || event.error.metadata?.error_type === "rate_limit_exceeded";
             if (rateLimited) this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported: !!(event.provider || event.error.metadata?.provider_name) });
             throw new Error("openrouter_stream");
           }
@@ -592,16 +599,21 @@ export class CascadeLive {
         if (signal.aborted) return;
         const failedAt = Date.now();
         if (attempt === "primary") {
-          if (!rateLimited) throw error;
-          if (!fullText && !calls.size) {
+          if (!providerError && !this.fallback?.reply) throw error;
+          if (!fullText) {
             limitedSince = failedAt;
-            model = model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini";
+            attempt = "fallback";
             continue;
           }
         }
-        if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
-        await speech;
+        if (!this.fallback?.reply) await speech;
         if (signal.aborted) return;
+        if (spoken) this.history.push({ role: "assistant", content: spoken });
+        else if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
+        if (this.fallback?.reply) {
+          this.events.push({ type: "cascade_llm_unavailable", since: fullText ? failedAt : limitedSince ?? failedAt });
+          return;
+        }
         this.events.push({ type: "cascade_unavailable", since: fullText ? failedAt : limitedSince ?? failedAt });
         const pcm8k = new Int16Array(noticePcm("overload").buffer);
         const pcm24k = new Int16Array(pcm8k.length * 3);

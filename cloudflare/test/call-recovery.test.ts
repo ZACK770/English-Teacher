@@ -373,6 +373,18 @@ it("does not reconnect or apologize after intentional cancellation", async () =>
   expect(tutor.finalNotice).toBeNull();
 });
 
+it("ends the phone call with the bundled fault notice after all lesson models fail", async () => {
+  const { tutor } = session();
+  tutor.ai.next = vi.fn().mockResolvedValue({ type: "cascade_llm_unavailable", since: 1234 });
+  const reconnect = vi.spyOn(tutor, "reconnectGemini");
+  await tutor.aiToOutput();
+  expect(tutor.abort.signal.aborted).toBe(true);
+  expect(tutor.reason).toBe("cascade_llm_unavailable");
+  expect(tutor.failureStarted).toBe(1234);
+  expect(tutor.finalNotice).toBe("fault");
+  expect(reconnect).not.toHaveBeenCalled();
+});
+
 it.each([["gemini_budget_reached", "overload"], ["system_busy", "overload"], ["gemini_guard_unavailable", "fault"]])("plays the bundled %s notice at phone cadence without TTS", async (reason, notice) => {
   vi.useFakeTimers();
   const { tutor, pbx } = session();
