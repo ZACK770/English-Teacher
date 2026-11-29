@@ -15,7 +15,7 @@ import { googleFallbackSpeech, whisperTurn } from "./cascade-fallback";
 import { coachMode, TranscriptCoach } from "./lesson-coach";
 import { pilotLog } from "./pbx-pilot-log";
 import { geminiKeyForCall, hasPaidReceipt } from "./gemini-key";
-import { acquireGeminiBudget, acquireCascadeBudget, budgetMessage, GeminiBudgetError, isGeminiError, reportGeminiOutcome } from "./gemini-budget";
+import { acquireGeminiBudget, acquireCascadeBudget, GeminiBudgetError, isGeminiError, reportGeminiOutcome, type BudgetDenial } from "./gemini-budget";
 import { SessionMeter } from "./meter";
 import { CallRecorder } from "./recordings";
 import { markQuickIntro, quickOpening, runtimeContext, startSchool } from "./pbx";
@@ -29,7 +29,8 @@ import { parseStartFrame, transferCommand } from "./technoline";
 import { applyLearnerControls, goalFromLearnerSpeech, phoneTeacherFor, saveIntake, saveLearnerName } from "./learner";
 import { LearningStore, validateLearningBatch } from "./learning";
 import { activePhoneSceneOpening } from "./success-scenes";
-import { CALL_FAILURE_MESSAGE, HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
+import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
+import { noticePcm, type PhoneNotice } from "./phone-notice";
 
 export const SILENCE_NUDGE_MS = 7000;
 export const MAX_SILENCE_NUDGES = 2;
@@ -61,6 +62,7 @@ export class TutorSession {
   private failureGapMs = 0;
   private cascadeUnavailable = false;
   private finalMessage: string | null = null;
+  private finalNotice: PhoneNotice | null = null;
   private controls: TutorControls | null = null;
   private artifact: PromptArtifact | null = null;
   private lastInput = Date.now();
@@ -194,6 +196,7 @@ export class TutorSession {
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let hardLimit: ReturnType<typeof setTimeout> | undefined;
     let geminiConnected = false;
+    let authenticated = false;
     const cascadePilot = this.env.PBX_CASCADE_PILOT === "1";
     try {
       if (this.abort.signal.aborted) return;
@@ -219,6 +222,7 @@ export class TutorSession {
       }
       if (shared) {
         const start = parseStartFrame(raw, this.s.routerChannels);
+        authenticated = true;
         if (this.rejectHiddenCaller(start.caller)) return;
         profileId = (await this.b.loadContext(start.callId)).selected_bot;
         if (!profileId) {
@@ -244,6 +248,7 @@ export class TutorSession {
         throw error;
       }
       if (cascadePilot) await pilotLog(this.env, "start_validated");
+      authenticated = true;
       if (!this.portal && !this.pilotBrowser && this.rejectHiddenCaller(start.caller)) {
         if (cascadePilot) await pilotLog(this.env, "caller_not_visible");
         return;
@@ -254,7 +259,10 @@ export class TutorSession {
         throw new Error("This test endpoint currently supports teachers and translators only");
       }
       claimed = await this.progress.claimCall(start.callId, profileId, this.ownerId);
-      if (!claimed) throw new Error("Duplicate call connection");
+      if (!claimed) {
+        this.reason = "call_failed";
+        return;
+      }
       heartbeat = setInterval(() => {
         void this.progress.renewCall(this.leaseCallId, this.ownerId).then(async (renewed) => {
           if (!renewed) this.stop("call_lease_lost");
@@ -377,17 +385,14 @@ export class TutorSession {
       if (this.abort.signal.aborted) return;
       if (schoolVoiceRequired && !this.cascadeConfig && allowance.mode !== "basic") {
         this.reason = "call_failed";
-        this.finalMessage = CALL_FAILURE_MESSAGE;
+        this.finalNotice = "fault";
         await this.latency("school_voice_unavailable", { source: schoolVoiceSource }).catch(() => {});
         return;
       }
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
       this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain });
-      if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stop(reason), { paid });
-      else if (this.env.CASCADE_BUDGET_MODE === "on") releaseBudget = await acquireCascadeBudget(this.env, () => this.meter.cascadeCosts().total, reason => {
-        this.finalMessage = budgetMessage[reason];
-        this.stop(reason);
-      });
+      if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stopForBudget(reason), { paid });
+      else if (this.env.CASCADE_BUDGET_MODE === "on") releaseBudget = await acquireCascadeBudget(this.env, () => this.meter.cascadeCosts().total, reason => this.stopForBudget(reason));
       if (this.abort.signal.aborted) return;
       if (this.controls.lesson) {
         await new LearningStore(this.env.DB).begin(this.customerId, this.callId, this.controls.lesson);
@@ -395,10 +400,7 @@ export class TutorSession {
       }
       this.lessonDurationMs = Math.min(allowance.seconds, this.controls.target_lesson_minutes * 60) * 1000;
       this.allowanceMs = allowance.seconds * 1000;
-      hardLimit = setTimeout(() => {
-        if (this.profileId.startsWith("isaac-")) this.returnPath = this.extension(QUOTA_EXTENSION_PATH);
-        this.stop("hard_time_limit");
-      }, (allowance.seconds + 20) * 1000);
+      hardLimit = setTimeout(() => this.stopForAllowance(), (allowance.seconds + 20) * 1000);
       if (this.controls.store_transcripts) await this.progress.savePromptSnapshot(profileId, this.callId, this.artifact);
       if (this.abort.signal.aborted) return;
       if (allowance.mode === "basic") {
@@ -406,7 +408,7 @@ export class TutorSession {
         this.controls = { ...this.controls, model: this.s.basicTranslatorModel };
         this.meteredAt = Date.now();
         clearTimeout(hardLimit);
-        hardLimit = setTimeout(() => this.stop("hard_time_limit"), allowance.seconds * 1000);
+        hardLimit = setTimeout(() => this.stopForAllowance(), allowance.seconds * 1000);
         await this.runTasks([this.basicListen(allowance.intro ?? ""), this.pacedOutput(), this.watchdog()]);
       } else {
         if (this.abort.signal.aborted) return;
@@ -437,10 +439,7 @@ export class TutorSession {
         this.sendOpening(ai, this.controls, allowance);
         await this.latency("greeting_sent");
         clearTimeout(hardLimit);
-        hardLimit = setTimeout(() => {
-          if (this.profileId.startsWith("isaac-")) this.returnPath = this.extension(QUOTA_EXTENSION_PATH);
-          this.stop("hard_time_limit");
-        }, allowance.seconds * 1000);
+        hardLimit = setTimeout(() => this.stopForAllowance(), allowance.seconds * 1000);
         await this.runTasks([this.pbxToAi(), this.aiToOutput(), playback ?? this.pacedOutput(), this.watchdog()]);
       }
     } catch (error) {
@@ -450,16 +449,16 @@ export class TutorSession {
         return;
       }
       if (error instanceof GeminiBudgetError) {
-        this.reason ||= error.reason;
-        if (this.cascadeConfig) this.finalMessage = budgetMessage[error.reason];
+        this.stopForBudget(error.reason);
         return;
       }
-      if (!this.reason) this.reason = "call_failed";
-      if (this.ai && !this.abort.signal.aborted) {
-        this.failureStarted ??= Date.now();
-        this.finalMessage = CALL_FAILURE_MESSAGE;
+      const unexpected = !this.reason && !this.disconnected;
+      if (unexpected) {
+        this.reason = "call_failed";
+        if (authenticated) this.finalNotice = "fault";
+        if (this.ai) this.failureStarted ??= Date.now();
       }
-      if (this.profileId && this.callId && !this.abort.signal.aborted) {
+      if (this.profileId && this.callId && unexpected) {
         const message = (error instanceof Error ? error.message : "Unknown error").split(this.s.geminiKey).join("[redacted]");
         await this.progress.logDiagnostic(this.profileId, this.callId, "call_failed", { error_type: error instanceof Error ? error.name : "Error", message: message.slice(0, 250) });
         if (isGeminiError(error)) {
@@ -469,7 +468,6 @@ export class TutorSession {
       }
     } finally {
       if (geminiConnected) void reportGeminiOutcome(this.env, !this.geminiFailure, this.geminiFailure);
-      if (this.finalSent && this.reason.startsWith("model:") && this.profileId.startsWith("isaac-") && !this.returnPath) this.returnPath = this.extension(QUOTA_EXTENSION_PATH);
       this.settling = true;
       if (heartbeat !== undefined) clearInterval(heartbeat);
       if (hardLimit !== undefined) clearTimeout(hardLimit);
@@ -481,7 +479,10 @@ export class TutorSession {
       const budgetRelease = releaseBudget?.();
       let willCallWithSummary = false;
       try {
-        if (this.finalMessage && !this.disconnected) await this.speakFinalMessage(this.finalMessage);
+        if (!this.disconnected) {
+          if (this.finalNotice && !this.portal && !this.pilotBrowser) await this.playFinalNotice(this.finalNotice);
+          else if (this.finalMessage) await this.speakFinalMessage(this.finalMessage);
+        }
         if (reserved && this.meteredAt === null) await this.b.cancelCallReservation(this.callId);
         if (this.callId && this.customerId && this.controls) {
           try {
@@ -502,8 +503,9 @@ export class TutorSession {
         }
         await budgetRelease;
         if (claimed) await this.progress.releaseCall(this.leaseCallId, this.ownerId);
-        if (this.offerCall && !this.disconnected && !this.safetyMuted) this.returnPath = this.extension(SALES_EXTENSION_PATH);
-        const target = this.safetyMuted || cascadePilot ? null : this.offerCall && !this.disconnected ? this.returnPath : this.finalMessage || this.reason === "customer_busy" ? null : this.returnPath || (this.controls?.session_end_action === "return_to_menu" ? (shared ? this.extension() : this.s.returnExtension) : null);
+        const terminalFailure = this.reason !== "hard_time_limit" && (this.finalNotice === "fault" || this.finalNotice === "overload");
+        if (this.offerCall && !this.disconnected && !this.safetyMuted && !terminalFailure) this.returnPath = this.extension(SALES_EXTENSION_PATH);
+        const target = this.safetyMuted || cascadePilot || terminalFailure ? null : this.offerCall && !this.disconnected ? this.returnPath : this.finalMessage || this.reason === "customer_busy" ? null : this.returnPath || (this.controls?.session_end_action === "return_to_menu" ? (shared ? this.extension() : this.s.returnExtension) : null);
         if (!this.disconnected) {
           this.pbx.send(this.portal || this.pilotBrowser ? JSON.stringify({ type: "hangup", reason: this.reason }) : target ? transferCommand(target) : JSON.stringify({ type: "hangup" }));
         }
@@ -895,7 +897,7 @@ export class TutorSession {
     if (this.abort.signal.aborted) return;
     this.reason = "gemini_reconnect_exhausted";
     this.geminiFailure = "Gemini reconnect exhausted: " + this.lastGeminiError;
-    this.finalMessage = CALL_FAILURE_MESSAGE;
+    if (!this.portal && !this.pilotBrowser) this.finalNotice = "fault";
     await this.progress.logDiagnostic(this.profileId, this.callId, this.reason, { attempts: this.reconnectAttempts }).catch(() => {});
   }
 
@@ -912,17 +914,29 @@ export class TutorSession {
           pcm = await new BasicTranslator(this.env, this.s).speak(text, "he-IL");
         }
       } else pcm = await new BasicTranslator(this.env, this.s).speak(text, "he-IL");
-      if (!pcm.length) throw new Error("empty_final_notice");
-      for (let offset = 0; offset < pcm.length && !this.disconnected; offset += FRAME_BYTES) {
-        const frame = new Uint8Array(FRAME_BYTES);
-        frame.set(pcm.subarray(offset, offset + FRAME_BYTES));
-        this.sendAudio(frame);
-        await sleep(FRAME_MS);
-      }
-      if (!this.disconnected) await sleep(200);
+      await this.playFinalAudio(pcm);
     } catch {
       if (this.callId) await this.progress.logDiagnostic(this.profileId, this.callId, "failure_prompt_failed").catch(() => {});
     }
+  }
+
+  private async playFinalNotice(notice: PhoneNotice) {
+    try {
+      await this.playFinalAudio(noticePcm(notice));
+    } catch {
+      if (this.callId) await this.progress.logDiagnostic(this.profileId, this.callId, "failure_prompt_failed").catch(() => {});
+    }
+  }
+
+  private async playFinalAudio(pcm: Uint8Array) {
+    if (!pcm.length) throw new Error("empty_final_notice");
+    for (let offset = 0; offset < pcm.length && !this.disconnected; offset += FRAME_BYTES) {
+      const frame = new Uint8Array(FRAME_BYTES);
+      frame.set(pcm.subarray(offset, offset + FRAME_BYTES));
+      this.sendAudio(frame);
+      await sleep(FRAME_MS);
+    }
+    if (!this.disconnected) await sleep(200);
   }
 
   private async persistLearnerName(proposed: unknown, fromTranscript = false) {
@@ -1162,10 +1176,40 @@ export class TutorSession {
     if (response.ok) return wavToPcm(new Uint8Array(await response.arrayBuffer()));
   }
 
+  private stopForBudget(reason: BudgetDenial) {
+    if (this.reason) return;
+    if (this.meteredAt !== null) this.failureStarted ??= Date.now();
+    this.finalNotice = reason === "gemini_guard_unavailable" ? "fault" : "overload";
+    this.stop(reason);
+  }
+
+  private stopForAllowance() {
+    if (this.reason) return;
+    if (this.portal || this.pilotBrowser) {
+      this.stop("hard_time_limit");
+      return;
+    }
+    if (this.profileId.startsWith("isaac-")) this.returnPath ??= this.extension(QUOTA_EXTENSION_PATH);
+    if (this.meteredAt === null) {
+      this.finalNotice = "fault";
+      this.stop("hard_time_limit");
+      return;
+    }
+    this.finalSent = true;
+    this.failureStarted ??= Date.now();
+    this.finalNotice = this.freeTrial && !this.freeFollowup ? "renew" : "ended";
+    this.stop("hard_time_limit");
+  }
+
   private async watchdog() {
+    const browser = this.portal || this.pilotBrowser;
     while (!this.abort.signal.aborted) {
       if (this.safetyMuted) { await sleep(100, this.abort.signal); continue; }
       if (Date.now() - this.lastInput >= 15000) { this.stop("pbx_input_timeout"); return; }
+      if (!browser && this.meteredAt !== null && this.allowanceMs > 0 && Date.now() - this.meteredAt >= this.allowanceMs) {
+        this.stopForAllowance();
+        return;
+      }
       if (!this.finalSent && !this.reconnecting && Date.now() - this.lastHuman >= this.controls!.idle_timeout_seconds * 1000) { this.stop("idle_timeout"); return; }
       this.maybeOpenSalesWindow(Date.now());
       this.maybeNudgeSilence(Date.now());
@@ -1176,9 +1220,9 @@ export class TutorSession {
           this.closingSent = true;
         }
       }
-      if (this.ai && this.allowanceMs && this.meteredAt !== null && !this.finalSent && !this.reconnecting && Date.now() - this.meteredAt >= this.allowanceMs - 25000) {
+      if (browser && this.ai && this.allowanceMs && this.meteredAt !== null && !this.finalSent && !this.reconnecting && Date.now() - this.meteredAt >= this.allowanceMs - 25000) {
         this.finalSent = true;
-        this.ai.prompt("APPLICATION CLOCK: the hard call allowance is ending in at most 25 seconds. This overrides the normal ending policy and unfinished intake. Stop asking questions and speak now in one or two short Hebrew sentences: " + (this.freeTrial ? this.freeFollowup ? '"זמן השיחה הזו הסתיים. אפשר להתקשר שוב ולהמשיך את ההתנסות החינמית."' : '"זמן ההתנסות החינמית הסתיים."' : '"זמן השיחה הסתיים."') + (!this.portal && this.profileId.startsWith("isaac-") && (!this.returnPath || this.returnPath === this.extension(QUOTA_EXTENSION_PATH)) ? ' Then say "מיד נעבור לתפריט, שם אפשר לבחור חבילה להמשך הלימוד."' : "") + " Do not give a practice recap or claim any practice happened. If the lesson summary is not saved yet, call record_lesson_summary silently with only observed results. Finish speaking within the remaining time, then call end_session with reason task_completed. Do not wait for another answer.");
+        this.ai.prompt("APPLICATION CLOCK: the hard call allowance is ending in at most 25 seconds. This overrides the normal ending policy and unfinished intake. Stop asking questions and speak now in one or two short Hebrew sentences: " + (this.freeTrial ? this.freeFollowup ? '"זמן השיחה הזו הסתיים. אפשר להתקשר שוב ולהמשיך את ההתנסות החינמית."' : '"זמן ההתנסות החינמית הסתיים."' : '"זמן השיחה הסתיים."') + " Do not give a practice recap or claim any practice happened. If the lesson summary is not saved yet, call record_lesson_summary silently with only observed results. Finish speaking within the remaining time, then call end_session with reason task_completed. Do not wait for another answer.");
       }
       await sleep(500, this.abort.signal);
     }

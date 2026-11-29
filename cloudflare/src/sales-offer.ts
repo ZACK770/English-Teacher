@@ -5,6 +5,7 @@ import { ExistingMonthlyEnrollmentError, PaymentStore, paymentResponse } from ".
 import { SCHOOL_FREE_POLICY } from "../../src/pricing";
 import { isQaCustomer, qaCustomerSql } from "./qa-customers";
 import { offerMenu, recordedOfferMenu, SALES_OFFER_CAP_SQL } from "./sales-offer-product";
+import { withFailureRecording } from "./phone-audio";
 export { SALES_OFFER_RECORDING, SALES_OFFER_TEXT } from "./sales-offer-product";
 
 export const SALES_EXTENSION_PATH = "/3";
@@ -335,10 +336,8 @@ export async function salesOfferResponse(b: BusinessStore, env: Env, base: strin
     try {
       await new PaymentStore(b).create(p.PBXcallId, customerId, "school-offer-week", false, env);
     } catch (error) {
-      const text = error instanceof ExistingMonthlyEnrollmentError
-        ? "כבר קיים מנוי פעיל בחשבון. לסיום הקישו 0."
-        : "החבילה אינה זמינה לרכישה. לסיום הקישו 0.";
-      return offerMenu(text, "isaacOfferUnavailable", "0");
+      if (error instanceof ExistingMonthlyEnrollmentError) return offerMenu("כבר קיים מנוי פעיל בחשבון. לסיום הקישו 0.", "isaacOfferUnavailable", "0");
+      return withFailureRecording(offerMenu("החבילה אינה זמינה לרכישה. לסיום הקישו 0.", "isaacOfferUnavailable", "0"), env.PUBLIC_BASE_URL, "לסיום הקישו 0.");
     }
     return paymentResponse(new PaymentStore(b), env, base, p, customerId, ["school-offer-week"]);
   }
