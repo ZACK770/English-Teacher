@@ -51,7 +51,7 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <section id="english-settings-panel" hidden>
 <h2>טיוטת תמהיל הקול</h2>
 <p class="status">אותה טיוטה משמשת לדגימה, לשיחת המיקרופון ולשמירה לחיוג הבא ל־888.</p>
-<p class="status">מנוע תמלול: Soniox · מנוע שיחה: OpenRouter. Gemini Live זמין כברירת המחדל בשלוחה 1 ובפורטל, ולא כמנוע בשלוחת Cascade ‏888.</p>
+<p class="status">מנוע תמלול: Soniox · מנוע שיחה: OpenRouter. שיחות המורה בשלוחות 1 ו־888 משתמשות בתמהיל Cascade. הפורטל מנוהל בנפרד.</p>
 <label for="model">מודל המורה</label><select id="model" disabled></select>
 <label for="speech">מנוע הקראה</label>
 <select id="speech" disabled><option value="inworld">Inworld</option><option value="google">Google Standard</option></select>
@@ -113,9 +113,8 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <dt>תמהיל צפוי עכשיו</dt><dd id="school-effective" dir="auto"></dd>
 <dt>תמהיל צפוי אחרי החלת התמהיל השמור</dt><dd id="school-after" dir="auto"></dd>
 </dl>
-<p class="status">זמינות הספקים נבדקת לפי החיבורים המוגדרים, לא באמצעות חיוג. שיחה שלא עוברת במסלול הראשי, או שלא מצליחה לטעון את התמהיל, משתמשת בברירת המחדל שלה.</p></details>
+<p class="status">זמינות הספקים נבדקת לפי החיבורים המוגדרים, לא באמצעות חיוג. אם התמהיל לא זמין, שיחת מורה בכניסה הראשית תשמיע הודעת תקלה.</p></details>
 <button id="school-promote" disabled>החל את התמהיל השמור על שלוחה 1</button>
-<button id="school-gemini" class="secondary" disabled>חזור ל־Gemini Live</button>
 <button id="school-rollback" class="secondary" disabled>שחזר את התמהיל הקודם בשלוחה 1</button>
 </section>
 <section id="english-preview-panel" hidden>
@@ -248,10 +247,9 @@ function mixText(mix) {
     'כוונון ' + [tuning.energyThreshold, tuning.minSoundMs, tuning.resumeSilenceMs].join(' / '),
   ].join(' · ');
 }
-const geminiMix = 'Gemini Live · מודל מהתבנית, קול אישי או ברירת מחדל; מהירות שמע אינה נתמכת';
 function currentSchoolMix() {
   const { production, productionEffective } = version;
-  return productionEffective ? mixText(productionEffective) : geminiMix + (production ? ' · חסר חיבור לספק בתמהיל שפורסם' : '');
+  return productionEffective ? mixText(productionEffective) : production ? 'חסר חיבור לספק בתמהיל שפורסם' : 'לא הוחל תמהיל';
 }
 function afterSchoolApply() {
   return version.activeEffective
@@ -263,9 +261,8 @@ function showSchool() {
   showSchoolDraft();
   write('school-effective', currentSchoolMix());
   write('school-after', afterSchoolApply());
-  write('school-status', production ? (productionEffective ? 'תמהיל Cascade מוגדר לשלוחה 1.' : 'התמהיל שפורסם אינו זמין; המסלול יחזור ל־Gemini Live.') : 'Gemini Live מוגדר לשלוחה 1.');
+  write('school-status', productionEffective ? 'תמהיל Cascade מוגדר לשלוחה 1.' : production ? 'התמהיל שפורסם אינו זמין.' : 'לא הוחל תמהיל על שלוחה 1.');
   $('school-promote').disabled = false;
-  $('school-gemini').disabled = !production;
   $('school-rollback').disabled = !productionCanRollback;
 }
 function showSchoolDraft() {
@@ -527,15 +524,15 @@ ${browserTrialScript}
 $('trial-toggle').onclick = toggleTrial;
 async function school(mode) {
   if (mode === 'cascade' && draftChanged()) { write('school-status','שמרו את הטיוטה ל־888 לפני החלה על שלוחה 1.'); return; }
-  const action = mode === 'cascade' ? 'להחיל את התמהיל השמור ל־888' : mode === 'rollback' ? 'לשחזר את התמהיל הקודם' : 'לחזור ל־Gemini Live';
+  const action = mode === 'cascade' ? 'להחיל את התמהיל השמור ל־888' : 'לשחזר את התמהיל הקודם';
   const newline = String.fromCharCode(10);
   const details = mode === 'rollback' ? '' : newline + 'עכשיו: ' + currentSchoolMix() +
-    newline + 'אחרי החלה: ' + (mode === 'cascade' ? afterSchoolApply() : geminiMix);
+    newline + 'אחרי החלה: ' + afterSchoolApply();
   if (!confirm('האם ' + action + ' בכניסה הראשית של שלוחה 1? השינוי יחול מהחיוג הבא.' + details)) return;
-  $('school-promote').disabled = $('school-gemini').disabled = $('school-rollback').disabled = true;
+  $('school-promote').disabled = $('school-rollback').disabled = true;
   try {
     const result = await api('settings', 'PUT', {production:mode, expectedMix:mode === 'cascade' ? version.active : undefined});
-    Object.assign(version, mode === 'gemini' ? await api('settings') : result);
+    Object.assign(version, result);
     showSchool();
     write('school-status', $('school-status').textContent + ' · מהחיוג הבא');
   } catch (error) {
@@ -547,7 +544,6 @@ for (const key of tuningKeys) $(key).oninput = () => showTuningValue(key);
 $('interruption').onchange = enableTuning;
 $('reset-tuning').onclick = () => { setTuning(tuningDefaults); showSchoolDraft(); write('settings-status','הערכים המומלצים הוצגו. לחץ שמור לחיוג הבא כדי להחיל.'); };
 $('school-promote').onclick = () => school('cascade');
-$('school-gemini').onclick = () => school('gemini');
 $('school-rollback').onclick = () => school('rollback');
 for (const id of ['model','speech','voice','speed','temperature','languages','interruption','endpoint', ...tuningKeys]) {
   $(id).addEventListener('input', showSchoolDraft);

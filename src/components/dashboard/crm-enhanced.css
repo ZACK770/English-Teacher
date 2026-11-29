@@ -17,6 +17,11 @@
 .crm-root .crm-paying { background:#def4e9; color:#176644; }
 .crm-root .crm-access-suspended,.crm-root .crm-access-payment_hold { background:#fff0d9; color:#8a4d08; }
 .crm-root .crm-table-scroll { scrollbar-color:#b6cdc2 #edf4f0; }
+.crm-root .crm-call-costs-table { min-width:560px; white-space:normal; }
+.crm-root .crm-call-costs-table th,
+.crm-root .crm-call-costs-table td { padding-inline:10px; overflow-wrap:anywhere; }
+.crm-root .crm-call-costs-table .crm-sort { white-space:normal; text-align:start; }
+.crm-root .crm-call-costs-table bdi { white-space:nowrap; }
  .crm-subscription-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:20px; padding:22px; margin:20px 0; background:#fff; border:1px solid #d8e5e1; border-radius:16px; }
  .crm-subscription-bar h2, .crm-subscription-bar h3 { margin:0 0 10px; }
  .crm-access-open { background:#def4e9; color:#176644; }

@@ -11,6 +11,7 @@ import { adultControls, controlsFromSettings, type TutorControls } from "./contr
 import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
 import { GeminiLive, type ToolCall } from "./gemini";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "./cascade";
+import { googleFallbackSpeech, whisperTurn } from "./cascade-fallback";
 import { coachMode, TranscriptCoach } from "./lesson-coach";
 import { pilotLog } from "./pbx-pilot-log";
 import { geminiKeyForCall, hasPaidReceipt } from "./gemini-key";
@@ -80,6 +81,7 @@ export class TutorSession {
   private practiceReminders = false;
   private masteryDomain = false;
   private reminderSpeech = "";
+  private learnerNameTurns: Parameters<typeof saveLearnerName>[3] = [];
   private salesWindowOpen = false;
   private practiceStarted: { at: number; failureGapMs: number } | null = null;
   private returnPath: string | null = null;
@@ -288,10 +290,10 @@ export class TutorSession {
       const callContext = await this.b.loadContext(this.callId);
       this.offerCall = !!callContext.offer_call && !this.portal;
       const adCall = callContext.entry === "ad";
-      let schoolVoiceSource = "cascade_not_applicable";
-      if (!cascadePilot && shared && !this.portal && bot.role === "teacher" && callContext.primary_teacher_entry &&
-          callContext.quick_entry === "school" && !adCall && !this.offerCall) {
-        schoolVoiceSource = "settings_binding_missing";
+      const schoolVoiceRequired = !cascadePilot && shared && !this.portal && bot.role === "teacher" &&
+        callContext.primary_teacher_entry && callContext.quick_entry === "school";
+      let schoolVoiceSource = "settings_binding_missing";
+      if (schoolVoiceRequired) {
         const selected = await this.env.SCHOOL_VOICE_SETTINGS?.fetch("https://internal.invalid/settings", {
           signal: AbortSignal.timeout(1500),
         }).then(async response => {
@@ -366,6 +368,12 @@ export class TutorSession {
         return;
       }
       if (this.abort.signal.aborted) return;
+      if (schoolVoiceRequired && !this.cascadeConfig && allowance.mode !== "basic") {
+        this.reason = "call_failed";
+        this.finalMessage = CALL_FAILURE_MESSAGE;
+        await this.latency("school_voice_unavailable", { source: schoolVoiceSource }).catch(() => {});
+        return;
+      }
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
       this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain });
       if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stop(reason), { paid });
@@ -399,9 +407,6 @@ export class TutorSession {
           const selected = await geminiKeyForCall(this.env, this.callId, adCall);
           this.s = { ...this.s, geminiKey: selected.key };
           await this.latency("gemini_connect_started", { tier: selected.tier });
-          if (callContext.primary_teacher_entry && !this.portal) {
-            await this.latency("school_voice_selected", { model: this.controls.model, voice: this.controls.voice, speech: "Gemini Live", source: schoolVoiceSource });
-          }
         } else await this.latency("cascade_connect_started", {
           tuning: resolveTurnTuning(this.cascadeConfig.tuning),
           interruption: this.cascadeConfig.interruption,
@@ -724,6 +729,10 @@ export class TutorSession {
             }
           } else this.pilotTranscriptChunk = "";
         }
+        if (!this.safetyMuted && this.controls?.phone_lesson && (event.text || event.rawText || event.finished)) {
+          this.learnerNameTurns.push(event);
+          if (this.learnerNameTurns.length > 30) this.learnerNameTurns.shift();
+        }
         if (this.safetyMuted || !event.text) continue;
         const pending = this.pendingEmail;
         if (pending) {
@@ -827,7 +836,16 @@ export class TutorSession {
     const model = this.env.LESSON_COACH_SEMANTIC_MODEL?.trim();
     const semantic = coach && this.controls?.store_transcripts && semanticMode && model
       ? { model, mode: mode === "active" ? semanticMode : "shadow" as const } : undefined;
-    return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic);
+    const ai = this.env.AI;
+    const fallback = this.env.PBX_CASCADE_PILOT === "1" ? undefined : {
+      transcribe: ai ? (pcm: Uint8Array, signal: AbortSignal) => whisperTurn(ai, pcm, signal) : undefined,
+      speak: this.env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON
+        ? (text: string, signal: AbortSignal) => googleFallbackSpeech(this.env, text, signal, this.cascadeConfig?.speed) : undefined,
+      report: (provider: string, reason: string) => {
+        void this.latency("cascade_speech_recovery", { provider, reason }).catch(() => {});
+      },
+    };
+    return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback);
   }
 
   private async reconnectGemini(preservePlayback = false) {
@@ -979,7 +997,7 @@ export class TutorSession {
     }
     if (call.name === "save_learner_name") {
       if (!this.controls?.phone_lesson || !this.controls.lesson) return false;
-      const saved = await saveLearnerName(this.b, this.customerId, args.name, this.meter.transcript).catch(() => false);
+      const saved = await saveLearnerName(this.b, this.customerId, args.name, this.learnerNameTurns).catch(() => false);
       if (saved) this.ai?.addContext("APPLICATION NOTE: the learner explicitly provided their actual first name and it was saved. Use it naturally; do not ask for it again.");
       await this.progress.logDiagnostic(this.profileId, this.callId, "learner_name_saved", { saved }).catch(() => {});
       return saved;
@@ -989,7 +1007,7 @@ export class TutorSession {
       // let a later model-invented value overwrite the real name via the legacy tool.
       const { learner_name, ...remainingArgs } = args;
       const intakeArgs = this.controls?.phone_lesson ? remainingArgs : args;
-      if (this.controls?.phone_lesson && learner_name !== undefined) await saveLearnerName(this.b, this.customerId, learner_name, this.meter.transcript).catch(() => false);
+      if (this.controls?.phone_lesson && learner_name !== undefined) await saveLearnerName(this.b, this.customerId, learner_name, this.learnerNameTurns).catch(() => false);
       const heard = this.meter.transcript.filter(t => t.role === "learner").map(t => t.text).join(" ");
       const goal = typeof args.goal === "string" && this.controls?.intake_pending ? goalFromLearnerSpeech(args.goal, heard) : args.goal;
       const previewTeacher = this.portal?.teacherId;

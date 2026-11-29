@@ -673,4 +673,11 @@ describe("phone continuity across lessons", () => {
     expect(await saveLearnerName(b,"alice","שרה",[t("learner","לא קוראים לי אייזיק, קוראים לי שרה")])).toBe(true);
     expect((await b.loadContext("preferences:alice")).learner_name).toBe("שרה");
   });
+  it("verifies a name against streamed transcript chunks without inventing word breaks", async () => {
+    const tutor = (rawText: string, finished = false) => ({ role: "tutor", text: rawText.trim(), rawText, finished });
+    const answer = { role: "learner", text: "אייזיק", finished: true };
+    expect(await saveLearnerName(b, "alice", "אייזיק", [tutor("איך"), tutor(" קור"), tutor("אים לך?"), tutor("", true), answer])).toBe(true);
+    expect(await saveLearnerName(b, "alice", "אייזיק", [tutor("איך קור", true), tutor("אים לך?", true), answer])).toBe(false);
+    expect(await saveLearnerName(b, "alice", "אייזיק", [tutor("תר"), tutor("גמו: איך קור"), tutor("אים לך?", true), answer])).toBe(false);
+  });
 });
