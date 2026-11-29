@@ -65,6 +65,23 @@ describe("pilot voice lab", () => {
     expect(await ready()).toEqual({ ok: true, configured: false });
   });
 
+  it("requires a same-origin owner to open a browser trial and routes it to the pilot object", async () => {
+    const fetch = vi.fn(async (_request: Request) => new Response("pilot object"));
+    const env = {
+      ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin", TEST_TEACHER_CHANNEL_ID: "test-channel",
+      PBX_PILOT_SONIOX_KEY: "stt", PBX_PILOT_OPENROUTER_KEY: "llm", PBX_PILOT_INWORLD_KEY: "tts",
+      CALLS: { idFromName: vi.fn(), get: () => ({ fetch }) } as unknown as DurableObjectNamespace,
+    };
+    const trial = (originHeader: string, cookieHeader = "") => pilot.fetch(new Request(base + "/trial", {
+      headers: { Origin: originHeader, Cookie: cookieHeader, Upgrade: "websocket" },
+    }), env);
+    expect((await trial("https://example.net", cookie)).status).toBe(403);
+    expect((await trial(origin)).status).toBe(401);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await (await trial(origin, cookie)).text()).toBe("pilot object");
+    expect(fetch.mock.calls[0][0].url).toBe(origin + "/v1/internal/voice-trial");
+  });
+
   it("defaults legacy settings to capture and exports the saved mix without provider keys", async () => {
     const env = {
       ...environment(),

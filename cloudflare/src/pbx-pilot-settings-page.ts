@@ -1,4 +1,5 @@
 import { DEFAULT_TURN_TUNING } from "./turn-tuning";
+import { browserTrialScript } from "./pbx-pilot-browser";
 const html = `<!doctype html>
 <html lang="he" dir="rtl">
 <meta charset="utf-8">
@@ -36,16 +37,21 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <div class="layout">
 <div>
 <section>
-<h2>הגדרות לחיוג הבא ל־888</h2>
+<h2>טיוטת תמהיל הקול</h2>
+<p class="status">אותה טיוטה משמשת לדגימה, לשיחת המיקרופון ולשמירה לחיוג הבא ל־888.</p>
+<p class="status">מנוע תמלול: Soniox · מנוע שיחה: OpenRouter. Gemini Live זמין כברירת המחדל בשלוחה 1 ובפורטל, ולא כמנוע בשלוחת Cascade ‏888.</p>
 <label for="model">מודל המורה</label><select id="model" disabled></select>
-<label for="speech">מנוע הקראה בטלפון</label>
+<label for="speech">מנוע הקראה</label>
 <select id="speech" disabled><option value="inworld">Inworld</option><option value="google">Google Standard</option></select>
-<label for="voice">קול בטלפון</label><select id="voice" disabled></select>
+<label for="voice">קול</label><select id="voice" disabled></select>
 <div id="phone-google" hidden>
 <label for="phone-google-key">מפתח Google לטלפון</label>
 <input id="phone-google-key" type="password" autocomplete="off" placeholder="הדבק פעם אחת את מפתח Google Cloud">
 </div>
-<label for="interruption">קטיעות בטלפון</label>
+<label for="speed">מהירות הקראה · רגיל 1.0</label><input type="number" id="speed" min="0.5" max="1.5" step="0.05" disabled>
+<label for="temperature">טמפרטורת מודל · ריק משתמש בברירת המחדל</label><input type="number" id="temperature" min="0" max="2" step="0.05" disabled>
+<label for="languages">רמזי שפה לתמלול · למשל he, en · ריק יורש מהתבנית</label><input id="languages" dir="ltr" maxlength="48" disabled>
+<label for="interruption">קטיעת דיבור בשיחה חיה</label>
 <select id="interruption" disabled>
 <option value="adaptive">מאוזן · זיהוי מילה או צליל רציף לפי המחוונים</option>
 <option value="observe">תצפית בלבד עד סוף תור</option>
@@ -89,19 +95,24 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 </section>
 <section>
 <h2>בדיקה בדפדפן</h2>
+<button id="trial-toggle" disabled>התחל שיחת ניסיון במיקרופון</button>
+<p id="trial-status" class="status" role="status">שיחת הניסיון משתמשת במנוע, בקול ובכוונון של הטיוטה, בלי לשמור אותם ל־888.</p>
+<details><summary>בדיקת רכיב בודד</summary>
+<p class="status">דגימת טקסט או קול אינה שיחה: אין בה תמלול, זיהוי סוף תור או קטיעות. צליל היסוס אינו ממומש במנועי המעבדה.</p>
 <label for="mode">מה לבדוק</label>
-<select id="mode"><option value="model">תשובת מודל · OpenRouter</option><option value="inworld">קול · Inworld</option><option value="google">קול · Google Standard</option></select>
-<label for="preview-choice" id="choice-label">מודל</label><select id="preview-choice"></select>
+<select id="mode"><option value="model">תשובת המודל שבטיוטה</option><option value="speech">דגימת הקול שבטיוטה</option></select>
 <label for="key">מפתח ספק</label><input id="key" type="password" autocomplete="off" placeholder="אופציונלי · החיבור הקיים כבר מוגדר">
 <label for="prompt" id="prompt-label">הנחיות לניסוי</label><textarea id="prompt">אתה מורה לאנגלית. תן תיקון קצר, ואז בקש מהלומד לנסות שוב.</textarea>
 <label for="sample">טקסט לבדיקה</label><textarea id="sample" maxlength="1000">Yesterday I go to the store.</textarea>
-<button id="preview" disabled>הפעל בדיקה</button> <button class="secondary" id="use-google-phone" hidden>בחר את הקול הזה לטלפון</button>
+<button id="preview" disabled>הפעל בדיקה</button>
 <div id="preview-status" class="status" role="status"></div>
 <div id="answer" dir="auto"></div><audio id="audio" controls hidden></audio>
+</details>
 </section>
 </div>
 <section>
-<h2>שיחה חיה והיסטוריית 888</h2>
+<h2>שיחה חיה והיסטוריית ניסויים · דפדפן ו־888</h2>
+<p class="status">ההשוואה כוללת מדדים ותמלול אם הופעל. אין הקלטת שיחה זמינה בסביבת 888 המבודדת.</p>
 <label for="calls">שיחה</label><select id="calls"><option value="">עקוב אחרי השיחה האחרונה</option></select>
 <div id="live-status" class="status" role="status"></div>
 <div class="metrics">
@@ -129,6 +140,20 @@ const $ = id => document.getElementById(id);
 const base = '/dashboard/pilot-888/';
 const tuningDefaults = ${JSON.stringify(DEFAULT_TURN_TUNING)};
 const tuningKeys = Object.keys(tuningDefaults);
+function readDraft() {
+  return {
+    model:$('model').value, voice:$('voice').value, capture:$('capture').checked, speech:$('speech').value,
+    tuning:readTuning(), interruption:$('interruption').value, endpointMs:$('endpoint').value ? Number($('endpoint').value) : null,
+    speed:Number($('speed').value || 1), temperature:$('temperature').value === '' ? null : Number($('temperature').value),
+    languages:$('languages').value.split(',').map(value => value.trim().toLowerCase()).filter(Boolean)
+  };
+}
+function draftChanged() {
+  const draft = readDraft(), active = version.active;
+  return ['model','voice','speech','interruption','capture','speed'].some(key => draft[key] !== active[key]) ||
+    draft.endpointMs !== (active.endpointMs ?? null) || draft.temperature !== (active.temperature ?? null) ||
+    JSON.stringify(draft.languages) !== JSON.stringify(active.languages ?? []) || tuningChanged();
+}
 function readTuning() { return Object.fromEntries(tuningKeys.map(key => [key, Number($(key).value)])); }
 function setTuning(values) {
   for (const key of tuningKeys) { $(key).value = values?.[key] ?? tuningDefaults[key]; showTuningValue(key); }
@@ -189,16 +214,18 @@ function applySettings(result) {
   $('capture').checked = Boolean(result.active.capture);
   $('interruption').value = result.active.interruption || 'adaptive';
   $('endpoint').value = result.active.endpointMs ?? '';
+  $('speed').value = result.active.speed;
+  $('temperature').value = result.active.temperature ?? '';
+  $('languages').value = (result.active.languages ?? []).join(', ');
   setTuning(result.active.tuning); enableTuning();
-  for (const id of ['model','speech','voice','interruption','endpoint','capture','save','export']) $(id).disabled = false;
+  for (const id of ['model','speech','voice','interruption','endpoint','speed','temperature','languages','capture','save','export','trial-toggle']) $(id).disabled = false;
   $('rollback').disabled = !result.previous;
 }
 async function save(rollback) {
   $('save').disabled = $('rollback').disabled = true;
   try {
     applySettings(await api('settings', 'PUT', rollback ? {rollback:true} : {
-      model:$('model').value, voice:$('voice').value, capture:$('capture').checked, speech:$('speech').value,
-      tuning:readTuning(), interruption:$('interruption').value, endpointMs:$('endpoint').value ? Number($('endpoint').value) : null,
+      ...readDraft(),
       googleKey:$('speech').value === 'google' ? $('phone-google-key').value : undefined }));
     $('phone-google-key').value = '';
     $('handoff').hidden = true;
@@ -211,14 +238,10 @@ async function save(rollback) {
   }
 }
 function updatePreview() {
-  const mode = $('mode').value;
-  const isModel = mode === 'model';
-  $('use-google-phone').hidden = mode !== 'google';
-  options('preview-choice', isModel ? catalog.models : catalog.voices[mode]);
+  const isModel = $('mode').value === 'model';
   $('key').value = '';
-  $('key').placeholder = mode === 'google' ? 'הדבק כאן מפתח Google Cloud Text-to-Speech' : 'אופציונלי · החיבור הקיים כבר מוגדר';
+  $('key').placeholder = isModel || $('speech').value !== 'google' ? 'אופציונלי · חיבור הספק המוגדר בשרת' : 'מפתח Google לדגימה, אם לא הוגדר בשרת';
   $('prompt').hidden = $('prompt-label').hidden = !isModel;
-  write('choice-label', isModel ? 'מודל' : 'קול');
 }
 async function preview() {
   $('preview').disabled = true;
@@ -227,9 +250,10 @@ async function preview() {
   $('audio').hidden = true;
   $('audio').removeAttribute('src');
   try {
-    const mode = $('mode').value;
-    const data = await api('preview', 'POST', { mode, key:$('key').value, text:$('sample').value,
-      model:$('preview-choice').value, voice:$('preview-choice').value, prompt:$('prompt').value });
+    const draft = readDraft();
+    const mode = $('mode').value === 'model' ? 'model' : draft.speech;
+    const key = $('key').value || (mode === 'google' ? $('phone-google-key').value : '');
+    const data = await api('preview', 'POST', { ...draft, mode, key, text:$('sample').value, prompt:$('prompt').value });
     write('preview-status', data.ms + ' אלפיות שנייה' + (data.usage ?
       ' · קלט ' + (data.usage.prompt_tokens ?? '—') + ' · פלט ' + (data.usage.completion_tokens ?? '—') +
       (typeof data.usage.cost === 'number' ? ' · ' + money(data.usage.cost) : '') :
@@ -298,12 +322,12 @@ async function refresh() {
     const pinned = $('calls').value;
     if (document.activeElement !== $('calls')) {
       options('calls', [{id:'',name:'עקוב אחרי השיחה האחרונה'}, ...calls.map(call => ({
-        id:call.call_id, name:date(call.started_at) + (call.ended ? ' · הסתיימה' : ' · טרם תועד סיום')
+        id:call.call_id, name:(call.call_id.startsWith('lab-web-') ? 'דפדפן · ' : '888 · ') + date(call.started_at) + (call.ended ? ' · הסתיימה' : ' · טרם תועד סיום')
       }))], pinned);
     }
     if (document.activeElement !== $('compare')) {
       options('compare', [{id:'',name:'בחר שיחה שהסתיימה'}, ...calls.filter(call => call.duration_seconds !== null).map(call => ({
-        id:call.call_id, name:date(call.started_at) + (call.model ? ' · ' + call.model : '')
+        id:call.call_id, name:(call.call_id.startsWith('lab-web-') ? 'דפדפן · ' : '888 · ') + date(call.started_at) + (call.model ? ' · ' + call.model : '')
       }))], $('compare').value);
     }
     const call = calls.find(item => item.call_id === pinned) ?? calls[0];
@@ -363,10 +387,7 @@ async function refresh() {
   finally { polling = false; }
 }
 $('export').onclick = async () => {
-  if ($('speech').value !== (version.active.speech || 'inworld') || $('model').value !== version.active.model || $('voice').value !== version.active.voice ||
-      $('interruption').value !== (version.active.interruption || 'adaptive') ||
-      $('endpoint').value !== String(version.active.endpointMs ?? '') || tuningChanged() ||
-      $('capture').checked !== Boolean(version.active.capture)) {
+  if (draftChanged()) {
     write('export-status', 'שמור את השינויים לפני הייצוא.');
     return;
   }
@@ -395,14 +416,12 @@ $('download-handoff').onclick = () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 };
-$('speech').onchange = () => phoneVoices($('speech').value === (version.active.speech || 'inworld') ? version.active.voice : undefined);
-$('use-google-phone').onclick = () => {
-  $('speech').value = 'google';
-  phoneVoices($('preview-choice').value);
-  if ($('key').value.trim()) $('phone-google-key').value = $('key').value;
-  $('save').scrollIntoView({block:'center'});
-  $('save').focus();
+$('speech').onchange = () => {
+  phoneVoices($('speech').value === (version.active.speech || 'inworld') ? version.active.voice : undefined);
+  updatePreview();
 };
+${browserTrialScript}
+$('trial-toggle').onclick = toggleTrial;
 async function school(mode) {
   if (mode === 'cascade' && tuningChanged()) { write('school-status','שמור תחילה את המחוונים, ואז החל את התמהיל על שלוחה 1.'); return; }
   $('school-promote').disabled = $('school-gemini').disabled = true;
@@ -447,6 +466,6 @@ export function pilotSettingsPage(): Response {
   return new Response(html, { headers: {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src data:; frame-ancestors 'self'",
+    "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; connect-src 'self'; media-src data:; frame-ancestors 'self'",
   } });
 }

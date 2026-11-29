@@ -26,13 +26,23 @@ export default {
         if (url.searchParams.get("embedded") !== "1") return Response.redirect(url.origin + "/dashboard/crm?view=voice-lab", 302);
         return pilotSettingsPage();
       }
-      if (request.method !== "GET" && request.headers.get("Origin") !== url.origin) {
+      const trial = path === dashboardPath + "/trial";
+      if ((trial || request.method !== "GET") && request.headers.get("Origin") !== url.origin) {
         return new Response("Forbidden", { status: 403 });
       }
       if (!env.ADMIN_DB) return new Response("Pilot settings unavailable", { status: 503 });
       const identity = await adminSessionIdentity(request, env.ADMIN_DB);
       if (!identity) return new Response("Unauthorized", { status: 401 });
       if (identity.role !== "owner") return new Response("Forbidden", { status: 403 });
+      if (trial) {
+        if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });
+        if (env.PBX_CASCADE_PILOT !== "1" || !env.PBX_PILOT_ADMIN_TOKEN) return new Response("Pilot trial unavailable", { status: 503 });
+        return env.CALLS.get(env.CALLS.idFromName("extension-888"), { locationHint: "weur" }).fetch(
+          new Request(new URL("/v1/internal/voice-trial", url), {
+            headers: { Upgrade: "websocket", Authorization: "Bearer " + env.PBX_PILOT_ADMIN_TOKEN },
+          }),
+        );
+      }
       if (path !== dashboardPath + "/settings") return pilotLab(request, env, path.slice(dashboardPath.length + 1));
       if (!["GET", "PUT"].includes(request.method)) return new Response("Method not allowed", { status: 405 });
       if (!env.PBX_PILOT_ADMIN_TOKEN) return new Response("Pilot settings unavailable", { status: 503 });

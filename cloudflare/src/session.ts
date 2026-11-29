@@ -122,7 +122,7 @@ export class TutorSession {
     this.recorder?.send(frame);
   }
 
-  constructor(private pbx: WebSocket, private env: Env, private s: Settings, private ownerId: string, private authorization: string | null = null, private portal?: { customerId: string; teacherId: string }, private pilotMix?: CascadeConfig | null) {
+  constructor(private pbx: WebSocket, private env: Env, private s: Settings, private ownerId: string, private authorization: string | null = null, private portal?: { customerId: string; teacherId: string }, private pilotMix?: CascadeConfig | null, private pilotBrowser = false) {
     this.b = new BusinessStore(env.DB);
     this.progress = new ProgressStore(env.DB);
     if (portal || env.RECORD_PHONE_CALLS === "1") this.recorder = new CallRecorder(env, () => `recordings/${this.callId}.ulaw`);
@@ -237,7 +237,7 @@ export class TutorSession {
         throw error;
       }
       if (cascadePilot) await pilotLog(this.env, "start_validated");
-      if (!this.portal && this.rejectHiddenCaller(start.caller)) {
+      if (!this.portal && !this.pilotBrowser && this.rejectHiddenCaller(start.caller)) {
         if (cascadePilot) await pilotLog(this.env, "caller_not_visible");
         return;
       }
@@ -395,11 +395,11 @@ export class TutorSession {
         if (this.cascadeConfig) this.meter.useCascade();
         const ai = this.makeVoiceEngine(this.artifact.setup_message);
         this.ai = ai;
-        const playback = !this.portal && bot.role === "teacher" && !this.offerCall ? this.pacedOutput(true) : undefined;
+        const playback = !this.portal && bot.role === "teacher" && !this.offerCall ? this.pacedOutput(!this.pilotBrowser) : undefined;
         void playback?.catch(() => {});
         await ai.connect();
         if (this.abort.signal.aborted) return;
-        if (this.portal) this.pbx.send(JSON.stringify({ type: "ready" }));
+        if (this.portal || this.pilotBrowser) this.pbx.send(JSON.stringify({ type: "ready" }));
         this.meteredAt = Date.now();
         this.lastHuman = Date.now();
         await this.latency(this.cascadeConfig ? "cascade_connected" : "gemini_connected");
@@ -475,7 +475,7 @@ export class TutorSession {
         if (this.offerCall && !this.disconnected && !this.safetyMuted) this.returnPath = this.extension(SALES_EXTENSION_PATH);
         const target = this.safetyMuted || cascadePilot ? null : this.offerCall && !this.disconnected ? this.returnPath : this.finalMessage || this.reason === "customer_busy" ? null : this.returnPath || (this.controls?.session_end_action === "return_to_menu" ? (shared ? this.extension() : this.s.returnExtension) : null);
         if (!this.disconnected) {
-          this.pbx.send(this.portal ? JSON.stringify({ type: "hangup", reason: this.reason }) : target ? transferCommand(target) : JSON.stringify({ type: "hangup" }));
+          this.pbx.send(this.portal || this.pilotBrowser ? JSON.stringify({ type: "hangup", reason: this.reason }) : target ? transferCommand(target) : JSON.stringify({ type: "hangup" }));
         }
         willCallWithSummary = !cascadePilot && this.summaryCallbackRequested && !target && ["model:task_completed", "model:caller_requested", "caller_disconnected"].includes(this.reason);
       } finally {
