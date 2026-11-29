@@ -7,6 +7,8 @@ import { bearer, type Env, HttpError, nowIso, randomHex, type Settings } from ".
 import { ProgressStore, type Bot } from "./progress";
 import { SCHOOL_SESSION_FILTER } from "./school-history";
 import { grammarCatalog, grammarIds, learningChoices, LearningStore, materialTargets, RECOMMENDED_TOPIC, recommendedDomains, vocabularyCatalog, vocabularyDomains, type LessonPlan } from "./learning";
+import { yiddishMaterialTargets, yiddishMaterialsKind, yiddishPreferencesKey } from "./yiddish-lesson";
+import { yiddishVocabulary } from "./vocabulary/yiddish";
 
 const pace = z.enum(["slow", "normal", "fast"]);
 const corrections = z.enum(["gentle", "balanced", "all"]);
@@ -215,15 +217,49 @@ export async function learnerRoutes(request: Request, env: Env, path: string, cu
     return Response.json(await progress.practiceReport(customerId), { headers: { "Cache-Control": "no-store" } });
   }
   if (path === "/v1/portal/learning" && request.method === "GET") {
-    const materials = await b.list(materialsKind(customerId));
-    const custom = (await Promise.all(materials.map(m => materialTargets({ id: m.id, words: m.words })))).flat();
-    return Response.json(await new LearningStore(env.DB).report(customerId, [...vocabularyCatalog, ...custom]), { headers: { "Cache-Control": "no-store" } });
+    const language = learningLanguage(new URL(request.url).searchParams);
+    const materials = await b.list(language === "yi" ? yiddishMaterialsKind(customerId) : materialsKind(customerId));
+    const targets = language === "yi" ? yiddishMaterialTargets : materialTargets;
+    const custom = (await Promise.all(materials.map(m => targets({ id: m.id, words: m.words })))).flat();
+    const catalog = language === "yi" ? yiddishVocabulary : vocabularyCatalog;
+    return Response.json(await new LearningStore(env.DB, language).report(customerId, [...catalog, ...custom]), { headers: { "Cache-Control": "no-store" } });
   }
   if (path === "/v1/portal/learning/history" && request.method === "GET") {
     const query = new URL(request.url).searchParams;
     const kind = query.get("kind"), id = query.get("id") || "";
     if (!["vocabulary", "grammar"].includes(kind || "") || id.length > 120) throw new HttpError(422, "יעד לא תקין.");
-    return Response.json({ history: await new LearningStore(env.DB).history(customerId, kind!, id) }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ history: await new LearningStore(env.DB, learningLanguage(query)).history(customerId, kind!, id) }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (path === "/v1/portal/learning/yiddish/materials") {
+    const kind = yiddishMaterialsKind(customerId), preferences = yiddishPreferencesKey(customerId);
+    if (request.method === "GET") {
+      const [materials, active] = await Promise.all([b.list(kind), b.loadContext(preferences)]);
+      const items = await Promise.all(materials.map(async m => ({ ...m, target_count: (await yiddishMaterialTargets({ id: m.id, words: m.words })).length })));
+      return Response.json({ materials: items, active_id: active.material_id || "" }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (request.method === "POST") {
+      const input = await learnerBody(request, MaterialSchema);
+      input.words = [...new Set(input.words)];
+      const targets = await yiddishMaterialTargets({ id: "", words: input.words });
+      if (!targets.length) throw new HttpError(422, "נדרשת לפחות מילה אחת ביידיש, בכתב עברי.");
+      if ((await b.list(kind)).length >= 30) throw new HttpError(422, "אפשר לשמור עד שלושים רשימות.");
+      const saved = await b.save(kind, input);
+      await b.saveContext(preferences, { material_id: saved.id });
+      return Response.json({ ...saved, target_count: targets.length }, { status: 201 });
+    }
+    if (request.method === "PUT") {
+      const { id } = await learnerBody(request, z.object({ id: z.string().regex(/^(?:[a-f0-9]{20})?$/) }));
+      if (id && !await b.record(kind, id)) throw new HttpError(404, "הרשימה לא נמצאה.");
+      await b.saveContext(preferences, { material_id: id });
+      return Response.json({ saved: true });
+    }
+  }
+  const yiddishMaterial = path.match(/^\/v1\/portal\/learning\/yiddish\/materials\/([a-f0-9]{20})$/);
+  if (yiddishMaterial && request.method === "DELETE") {
+    const id = yiddishMaterial[1], preferences = yiddishPreferencesKey(customerId);
+    await env.DB.prepare("DELETE FROM console_records WHERE kind=? AND id=?").bind(yiddishMaterialsKind(customerId), id).run();
+    if ((await b.loadContext(preferences)).material_id === id) await b.saveContext(preferences, { material_id: "" });
+    return Response.json({ deleted: true });
   }
   const phoneLink = path.match(/^\/v1\/portal\/phones\/([a-f0-9]{24})$/);
   if (phoneLink && request.method === "DELETE") {
@@ -319,6 +355,12 @@ export async function learnerVoice(request: Request, env: Env): Promise<Response
   url.pathname = "/v1/portal/voice";
   url.search = "";
   return env.CALLS.get(env.CALLS.newUniqueId(), { locationHint: "weur" }).fetch(new Request(url, { headers }));
+}
+
+function learningLanguage(query: URLSearchParams) {
+  const language = query.get("language") ?? "en";
+  if (language !== "en" && language !== "yi") throw new HttpError(422, "שפת לימוד לא נתמכת.");
+  return language;
 }
 
 export async function requireLearner(request: Request, env: Env) {

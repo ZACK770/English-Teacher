@@ -19,6 +19,8 @@ import { BUDGET_GUARD_NAME, GeminiBudget } from "../src/gemini-budget";
 import { cleanupPortalAuth } from "../src/portal-auth";
 import worker from "../src/index";
 import { LearningStore } from "../src/learning";
+import { yiddishMaterialTargets, startYiddishLesson } from "../src/yiddish-lesson";
+import { yiddishVocabulary } from "../src/vocabulary/yiddish";
 import { PackageSchema } from "../src/business";
 import { PaymentStore } from "../src/payments";
 import { PRICING_PACKAGES, SCHOOL_FREE_POLICY } from "../../src/pricing";
@@ -1488,6 +1490,50 @@ describe("call minute reservations", () => {
 });
 
 describe("real learner portal", () => {
+  it("takes a linked caller's Yiddish list into two lessons and reports mastery only in that learner's Yiddish library", async () => {
+    const lists = "/v1/portal/learning/yiddish/materials";
+    const reportPath = "/v1/portal/learning?language=yi";
+    expect((await request(lists, "invalid")).status).toBe(401);
+    expect((await request(lists, tokenA, { name: "invalid", words: ["hello"] })).status).toBe(422);
+    expect(await startYiddishLesson(env.DB, "invalid", "untracked")).toBeUndefined();
+    const linked = await b.customerForPhone("0500000001");
+    if (!linked) db.sql.prepare("INSERT INTO customer_phones VALUES (?,?)").run("0500000001", "learner-a");
+    expect(await b.customerForPhone("0500000001")).toBe("learner-a");
+    const saved = await (await request(lists, tokenA, { name: "ברכות שלי", words: ["אַ דאַנק — תודה", "א גוטן — שלום"] })).json() as any;
+    expect(saved.target_count).toBe(2);
+    expect(await (await request(lists, tokenA)).json()).toMatchObject({ active_id: saved.id });
+    expect(await (await request(lists, tokenB)).json()).toEqual({ materials: [], active_id: "" });
+    expect((await request(lists, tokenB, { id: saved.id }, "PUT")).status).toBe(404);
+    const [target] = await yiddishMaterialTargets(saved);
+    const turn = (evidence: string) => JSON.stringify({ speech: "זייער גוט!", assessment: { word_id: target.id, score: 100, evidence } });
+    const first = await startYiddishLesson(env.DB, "0500000001", "yiddish-1");
+    expect(first?.instruction).toContain(target.id);
+    expect(await first!.respond(turn("א דאנק"), "א דאנק", "זאָג: אַ דאַנק")).toBe("זייער גוט!");
+    await first!.respond(turn("המצאה"), "א דאנק", "איך אומרים תודה?");
+    const history = "/v1/portal/learning/history?language=yi&kind=vocabulary&id=" + target.id;
+    expect(await (await request(history)).json()).toEqual({ history: [] });
+    await first!.respond(turn("א דאנק"), "א דאנק", "איך אומרים תודה?");
+    first!.heard("אַ דאַנק");
+    await first!.finish();
+    const second = await startYiddishLesson(env.DB, "0500000001", "yiddish-2");
+    expect(second?.instruction).toContain(`"meaning_he":"תודה","review":true`);
+    await second!.respond(turn("א דאנק"), "א דאנק", "מה אומרים כשמקבלים מתנה?");
+    const report = await (await request(reportPath)).json() as any;
+    expect(report.items.find((item: any) => item.id === target.id)).toMatchObject({ score: 100, attempts: 2, mastered: true, exposures: 1 });
+    expect(report.domains.reduce((sum: number, domain: any) => sum + domain.total, 0)).toBe(yiddishVocabulary.length + 2);
+    expect(report.last_lesson.call_id).toBe("yiddish-2");
+    expect((await (await request(history)).json() as any).history).toHaveLength(2);
+    expect(await (await request(history, tokenB)).json()).toEqual({ history: [] });
+    expect(await (await request(history.replace("language=yi&", ""))).json()).toEqual({ history: [] });
+    const english = await (await request("/v1/portal/learning")).json() as any;
+    expect(english.last_lesson).toBeNull();
+    expect(english.items.some((item: any) => item.id.startsWith("yi."))).toBe(false);
+    await request(lists + "/" + saved.id, tokenA, undefined, "DELETE");
+    expect(await (await request(lists, tokenA)).json()).toEqual({ materials: [], active_id: "" });
+    const removed = await (await request(reportPath)).json() as any;
+    expect(removed.domains.find((domain: any) => domain.domain === target.domain)).toMatchObject({ archived: true, mastered: 1 });
+  });
+
   it("keeps deleted-list assessments discoverable without selecting deleted material for new lessons", async () => {
     const material = await (await request("/v1/portal/materials", tokenA, { name: "A practiced list", words: ["invoice — חשבונית", "receipt — קבלה"] })).json() as any;
     await request("/v1/portal/preferences", tokenA, { material_id: material.id });

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { URL as FileURL } from "node:url";
-import { LearningStore, grammarCatalog, materialTargets, validateLearningBatch, vocabularyCatalog, vocabularyDomains, type LessonPlan } from "../src/learning";
+import { countYiddish, LearningStore, grammarCatalog, materialTargets, validateLearningBatch, vocabularyCatalog, vocabularyDomains, type LessonPlan } from "../src/learning";
+import { yiddishUnits, yiddishVocabulary } from "../src/vocabulary/yiddish";
 import { syllabus } from "../src/syllabus";
 import { VOCABULARY_BANKS } from "../src/vocabulary/index";
 import { BusinessStore } from "../src/business";
@@ -43,6 +44,20 @@ beforeEach(() => {
   for (const customer of ["alice", "dana"]) db.sql.prepare("INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at) VALUES (?,?,?,'school',?,100,0,300,'2999-01-01','2020-01-01')").run(customer, customer, "school-pace", customer);
 });
 afterEach(() => db.sql.close());
+
+describe("beginner Yiddish curriculum", () => {
+  it("has 100 distinct glossary entries in five ordered units", () => {
+    expect(yiddishUnits).toHaveLength(5);
+    expect(yiddishVocabulary).toHaveLength(100);
+    expect(new Set(yiddishVocabulary.map(item => item.id)).size).toBe(100);
+    expect(yiddishVocabulary.every(item => /^yi\.[a-z-]+\.[a-z-]+$/.test(item.id) && item.level === "beginner" && item.meaning_he && /\p{Script=Hebrew}/u.test(item.text))).toBe(true);
+  });
+
+  it("counts complete Hebrew-script words and phrases despite spelling marks", () => {
+    expect(countYiddish("אַ דאַנק! א דאנק, אַ דאַנקע; א very דאנק", "אַ דאַנק")).toBe(2);
+    expect(countYiddish("ווי גייט עס?", "ווי גייט עס?")).toBe(1);
+  });
+});
 
 describe("Pro access and free fallback", () => {
   beforeEach(() => db.sql.exec("DELETE FROM sales_receipts"));
