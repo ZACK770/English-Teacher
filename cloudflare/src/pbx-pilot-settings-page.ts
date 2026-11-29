@@ -91,10 +91,10 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <h2>מורה בשלוחה 1</h2>
 <p id="school-status" class="status" role="status"></p>
 <p class="status">ההחלה מוגבלת לכניסה הראשית לבית הספר, לא למורה אישי מסוים. הנחיות ותלמידים נשארים ללא שינוי.</p>
-<details><summary>תמהיל מבוקש מול תמהיל צפוי בחיוג הבא</summary><dl>
+<details><summary>תמהיל מבוקש מול התמהיל הצפוי אחרי החלה</summary><dl>
 <dt>טיוטה מבוקשת</dt><dd id="school-draft" dir="auto"></dd>
-<dt>תמהיל שפורסם</dt><dd id="school-requested" dir="auto"></dd>
-<dt>תמהיל צפוי בפועל</dt><dd id="school-effective" dir="auto"></dd>
+<dt>תמהיל צפוי עכשיו</dt><dd id="school-effective" dir="auto"></dd>
+<dt>תמהיל צפוי אחרי החלת התמהיל השמור</dt><dd id="school-after" dir="auto"></dd>
 </dl>
 <p class="status">זמינות הספקים נבדקת לפי החיבורים המוגדרים, לא באמצעות חיוג. שיחה שלא עוברת במסלול הראשי, או שלא מצליחה לטעון את התמהיל, משתמשת בברירת המחדל שלה.</p></details>
 <button id="school-promote" disabled>החל את התמהיל השמור על שלוחה 1</button>
@@ -225,12 +225,19 @@ function mixText(mix) {
     'כוונון ' + [tuning.energyThreshold, tuning.minSoundMs, tuning.resumeSilenceMs].join(' / '),
   ].join(' · ');
 }
+const geminiMix = 'Gemini Live · מודל מהתבנית, קול אישי או ברירת מחדל; מהירות שמע אינה נתמכת';
+function currentSchoolMix() {
+  const { production, productionEffective } = version;
+  return productionEffective ? mixText(productionEffective) : geminiMix + (production ? ' · חסר חיבור לספק בתמהיל שפורסם' : '');
+}
+function afterSchoolApply() {
+  return version.activeEffective ? mixText(version.activeEffective) : 'לא ניתן להחיל · חסר חיבור לספק בתמהיל השמור ל־888';
+}
 function showSchool() {
   const { production, productionEffective, productionCanRollback } = version;
-  const gemini = 'Gemini Live · מודל מהתבנית, קול אישי או ברירת מחדל; מהירות שמע אינה נתמכת';
   showSchoolDraft();
-  write('school-requested', production ? mixText(production) : gemini);
-  write('school-effective', productionEffective ? mixText(productionEffective) : gemini + (production ? ' · חסר חיבור לספק בתמהיל שפורסם' : ''));
+  write('school-effective', currentSchoolMix());
+  write('school-after', afterSchoolApply());
   write('school-status', production ? (productionEffective ? 'תמהיל Cascade מוגדר לשלוחה 1.' : 'התמהיל שפורסם אינו זמין; המסלול יחזור ל־Gemini Live.') : 'Gemini Live מוגדר לשלוחה 1.');
   $('school-promote').disabled = false;
   $('school-gemini').disabled = !production;
@@ -460,7 +467,9 @@ $('trial-toggle').onclick = toggleTrial;
 async function school(mode) {
   if (mode === 'cascade' && draftChanged()) { write('school-status','שמרו את הטיוטה ל־888 לפני החלה על שלוחה 1.'); return; }
   const action = mode === 'cascade' ? 'להחיל את התמהיל השמור ל־888' : mode === 'rollback' ? 'לשחזר את התמהיל הקודם' : 'לחזור ל־Gemini Live';
-  const details = mode === 'cascade' ? String.fromCharCode(10) + mixText(version.active) : '';
+  const newline = String.fromCharCode(10);
+  const details = mode === 'rollback' ? '' : newline + 'עכשיו: ' + currentSchoolMix() +
+    newline + 'אחרי החלה: ' + (mode === 'cascade' ? afterSchoolApply() : geminiMix);
   if (!confirm('האם ' + action + ' בכניסה הראשית של שלוחה 1? השינוי יחול מהחיוג הבא.' + details)) return;
   $('school-promote').disabled = $('school-gemini').disabled = $('school-rollback').disabled = true;
   try {

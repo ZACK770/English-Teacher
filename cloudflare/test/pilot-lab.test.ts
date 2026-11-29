@@ -203,7 +203,8 @@ describe("pilot voice lab", () => {
     const first = { model: "qwen/first", voice: "Amos", speed: 1.25, capture: false, base_prompt: "do not copy" };
     const second = { model: "qwen/second", voice: "Amos", speed: 0.9 };
     expect((await settings({ production: "rollback" })).status).toBe(409);
-    await settings(first);
+    expect(await (await settings(first)).json()).toMatchObject({ activeEffective: { model: first.model, speed: first.speed } });
+    expect(await (await settings()).json()).toMatchObject({ productionEffective: null, activeEffective: { model: first.model } });
     expect((await settings({ production: "cascade" })).status).toBe(409);
     expect((await settings({ production: "cascade", expectedMix: second })).status).toBe(409);
     const published = await (await settings({ production: "cascade", expectedMix: first })).json();
@@ -215,7 +216,7 @@ describe("pilot voice lab", () => {
     expect(await (await settings({ production: "rollback" })).json()).toMatchObject({ production: { model: first.model, speed: first.speed } });
     expect(await (await settings()).json()).toMatchObject({ active: { model: second.model, speed: second.speed, capture: false } });
     env.PBX_PILOT_INWORLD_KEY = "";
-    expect(await (await settings()).json()).toMatchObject({ production: { model: first.model }, productionEffective: null });
+    expect(await (await settings()).json()).toMatchObject({ production: { model: first.model }, productionEffective: null, activeEffective: null });
     env.PBX_PILOT_INWORLD_KEY = "tts";
     await settings({ production: "gemini" });
     expect(await (await settings()).json()).toMatchObject({ production: null, productionCanRollback: true });

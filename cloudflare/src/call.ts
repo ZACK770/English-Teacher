@@ -66,8 +66,10 @@ export class CallSession {
           ],
         }, { headers });
       }
-      const googleConfigured = Boolean(await this.googleKey());
-      return Response.json({ ...versions, active, googleConfigured, ...await this.productionStatus(this.ctx.storage, production) }, { headers });
+      const googleKey = await this.googleKey();
+      const activeEffective = this.effectiveMix(active, googleKey);
+      return Response.json({ ...versions, active, activeEffective, googleConfigured: Boolean(googleKey),
+        ...await this.productionStatus(this.ctx.storage, production) }, { headers });
     }
     if (request.method !== "PUT") return new Response("Expected GET or PUT", { status: 405 });
     const body = await request.json<Record<string, unknown>>().catch(() => null);
@@ -139,12 +141,13 @@ export class CallSession {
       const problem = voiceMixProblem(active, this.env.PBX_PILOT_INWORLD_KEY, googleKey);
       if (problem) return Response.json({ error: problem }, { status: 400, headers: settingsHeaders });
       if (key) await transaction.put(GOOGLE_KEY, key);
+      const activeEffective = this.effectiveMix(active, googleKey);
       if (JSON.stringify(active) === JSON.stringify({ ...resolveVoiceMix(previous), capture: previous.capture !== false })) {
-        return Response.json({ ...saved, active, googleConfigured }, { headers: settingsHeaders });
+        return Response.json({ ...saved, active, activeEffective, googleConfigured }, { headers: settingsHeaders });
       }
       const versions = { active, previous };
       await transaction.put(PILOT_SETTINGS_KEY, versions);
-      return Response.json({ ...versions, googleConfigured }, { headers: settingsHeaders });
+      return Response.json({ ...versions, activeEffective, googleConfigured }, { headers: settingsHeaders });
     });
   }
 
@@ -154,9 +157,13 @@ export class CallSession {
     const production = mix ? resolveVoiceMix(mix) : null;
     return {
       production,
-      productionEffective: production && cascadeForMix(this.env, production, googleKey) ? production : null,
+      productionEffective: production && this.effectiveMix(production, googleKey),
       productionCanRollback: previous !== undefined,
     };
+  }
+
+  private effectiveMix(mix: VoiceMix, googleKey?: string) {
+    return cascadeForMix(this.env, mix, googleKey) ? resolveVoiceMix(mix) : null;
   }
 
   private async googleKey() {
