@@ -203,7 +203,7 @@ export class CallSession {
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     const isPilot = this.env.PBX_CASCADE_PILOT === "1";
-    if (isPilot && path === "/v1/internal/voice-preview") {
+    if (isPilot && path === "/dashboard/pilot-888/preview") {
       const token = this.env.PBX_PILOT_ADMIN_TOKEN;
       if (!token || !secureEqual(request.headers.get("Authorization") ?? "", "Bearer " + token)) return new Response("Unauthorized", { status: 401 });
       return pilotLab(request, this.env, "preview", () => this.googleKey());

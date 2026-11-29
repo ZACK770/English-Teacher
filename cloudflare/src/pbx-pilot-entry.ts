@@ -46,8 +46,8 @@ export default {
       if (path === dashboardPath + "/preview" && request.method === "POST") {
         if (env.PBX_CASCADE_PILOT !== "1" || !env.PBX_PILOT_ADMIN_TOKEN) return new Response("Pilot preview unavailable", { status: 503 });
         return env.CALLS.get(env.CALLS.idFromName("extension-888"), { locationHint: "weur" }).fetch(
-          new Request(new URL("/v1/internal/voice-preview", url), {
-            method: request.method, body: request.body, headers: { Authorization: "Bearer " + env.PBX_PILOT_ADMIN_TOKEN },
+          new Request(request, {
+            headers: { Authorization: "Bearer " + env.PBX_PILOT_ADMIN_TOKEN },
           }),
         );
       }
