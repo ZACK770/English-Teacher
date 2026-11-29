@@ -16,7 +16,7 @@ export function CrmCostsPanel({ request, base }: { request: <T>(path: string, in
     void request<Report>('/v1/admin/crm/calls?' + new URLSearchParams(range), { signal: controller.signal }).then(setReport).catch(e => { if (!controller.signal.aborted) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [range, request]);
-  const columns: [keyof Row, string][] = [['customer_name', 'לקוח'], ['teacher', 'מורה'], ['started_at', 'מועד שיחה'], ['duration_seconds', 'משך בדקות'], ['engine', 'מנוע / תמהיל'], ['ai_cost_ils', 'עלות בינה מלאכותית'], ['telephony_cost_ils', 'טלפוניה'], ['total_cost_ils', 'סה״כ']];
+  const columns: [keyof Row, string][] = [['customer_name', 'לקוח'], ['teacher', 'מורה'], ['started_at', 'מועד שיחה'], ['duration_seconds', 'משך בדקות'], ['engine', 'מנוע / תמהיל'], ['ai_cost_usd', 'עלות בינה מלאכותית'], ['telephony_cost_ils', 'טלפוניה'], ['total_cost_ils', 'סה״כ']];
   const rows = [...(report?.items || [])].sort((a, b) => { const x = a[sort], y = b[sort]; return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'he')) * (ascending ? 1 : -1); });
   return <section><h1>עלויות ותובנות</h1><p className="crm-muted">שיחות בית הספר בלבד · עלויות משוערות, לא חשבונית ספק · תאריכים לפי זמן אוניברסלי</p>
     <form className="crm-tools" onSubmit={e => { e.preventDefault(); setRange({ from, to }); }}><label>מתאריך<input type="date" required value={from} max={to} onChange={e => setFrom(e.target.value)} /></label><label>עד תאריך<input type="date" required value={to} min={from} onChange={e => setTo(e.target.value)} /></label><button className="crm-primary" disabled={loading}>הצגת נתונים</button></form>
