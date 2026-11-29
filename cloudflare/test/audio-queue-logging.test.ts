@@ -49,6 +49,18 @@ it("records an empty completed turn", async () => {
   expect(tutor.progress.logLatency.mock.calls[0][5]).toEqual({ tutor_turn: 1, queued_audio_bytes: 0, queued_audio_ms: 0 });
 });
 
+it("adds the short-call allowance before starting the cascade opening", () => {
+  const tutor = session();
+  tutor.cascadeConfig = {};
+  const context: string[] = [];
+  const ai = {
+    addContext: (note: string) => context.push(note),
+    startGreeting: vi.fn(() => expect(context).toEqual([expect.stringContaining("about 5 minutes (free trial call)")])),
+  };
+  tutor.sendOpening(ai, { opening_message: "Hello" }, { mode: "free", seconds: 300 });
+  expect(ai.startGreeting).toHaveBeenCalledExactlyOnceWith("Hello");
+});
+
 it("keeps the outage unbilled through a busy notice until tutor audio resumes", async () => {
   const tutor = session();
   const now = Date.now();

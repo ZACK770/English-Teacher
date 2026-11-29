@@ -422,8 +422,7 @@ export class TutorSession {
         this.lastHuman = Date.now();
         await this.latency(this.cascadeConfig ? "cascade_connected" : "gemini_connected");
         geminiConnected = !this.cascadeConfig;
-        ai.startGreeting(this.controls.opening_message);
-        if (allowance.mode === "free" || allowance.seconds <= 360) ai.addContext("APPLICATION NOTE: this call is limited to about " + Math.round(allowance.seconds / 60) + " minutes (" + (allowance.mode === "free" ? "free trial call" : "per-call limit of the learner's plan") + "). " + (this.controls.lesson ? "Do not announce this in the opening; answer briefly if asked." : "Mention this once, briefly and warmly in Hebrew, early in the call."));
+        this.sendOpening(ai, this.controls, allowance);
         await this.latency("greeting_sent");
         clearTimeout(hardLimit);
         hardLimit = setTimeout(() => {
@@ -805,6 +804,15 @@ export class TutorSession {
         if (this.reason || this.abort.signal.aborted) return;
       }
     }
+  }
+
+  private sendOpening(ai: GeminiLive | CascadeLive, controls: TutorControls, allowance: Allowance) {
+    const note = allowance.mode === "free" || allowance.seconds <= 360
+      ? "APPLICATION NOTE: this call is limited to about " + Math.round(allowance.seconds / 60) + " minutes (" + (allowance.mode === "free" ? "free trial call" : "per-call limit of the learner's plan") + "). " + (controls.lesson ? "Do not announce this in the opening; answer briefly if asked." : "Mention this once, briefly and warmly in Hebrew, early in the call.")
+      : null;
+    if (note && this.cascadeConfig) ai.addContext(note);
+    ai.startGreeting(controls.opening_message);
+    if (note && !this.cascadeConfig) ai.addContext(note);
   }
 
   private makeVoiceEngine(setup: Record<string, unknown>) {
