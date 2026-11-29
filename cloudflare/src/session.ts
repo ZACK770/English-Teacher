@@ -34,6 +34,8 @@ import { noticePcm, type PhoneNotice } from "./phone-notice";
 
 // Extension /1 overrides the published speech speed, not the rest of the mix.
 const SCHOOL_TEACHER_SPEED = 1.3;
+const LEGACY_SCHOOL_TEACHER_COACH_MODE = undefined;
+const SCHOOL_TEACHER_COACH_MODE: ReturnType<typeof coachMode> = "active";
 
 export const SILENCE_NUDGE_MS = 7000;
 export const MAX_SILENCE_NUDGES = 2;
@@ -837,9 +839,14 @@ export class TutorSession {
     if (note && !this.cascadeConfig) ai.addContext(note);
   }
 
+  private lessonCoachMode(configured = coachMode(this.env.LESSON_COACH_MODE)) {
+    return configured ?? (this.schoolCascade && this.controls?.phone_lesson ? SCHOOL_TEACHER_COACH_MODE : LEGACY_SCHOOL_TEACHER_COACH_MODE);
+  }
+
   private makeVoiceEngine(setup: Record<string, unknown>) {
     if (!this.cascadeConfig) return new GeminiLive(this.s.geminiLiveUrl, this.s.geminiKey, setup);
-    const mode = coachMode(this.env.LESSON_COACH_MODE);
+    const configuredMode = coachMode(this.env.LESSON_COACH_MODE);
+    const mode = this.lessonCoachMode(configuredMode);
     const plan = this.controls?.lesson;
     const guardImitation = !!(this.schoolCascade && this.controls?.phone_lesson && plan && activePhoneSceneOpening(plan));
     // Only school lessons on the cascade; no translation, sales or payment flow changes.
@@ -849,7 +856,7 @@ export class TutorSession {
     // and never done when the learner has disabled transcript storage.
     const semanticMode = coachMode(this.env.LESSON_COACH_SEMANTIC_MODE);
     const model = this.env.LESSON_COACH_SEMANTIC_MODEL?.trim();
-    const semantic = mode && coach && this.controls?.store_transcripts && semanticMode && model
+    const semantic = configuredMode && coach && this.controls?.store_transcripts && semanticMode && model
       ? { model, mode: mode === "active" ? semanticMode : "shadow" as const } : undefined;
     const ai = this.env.AI;
     const fallback = this.env.PBX_CASCADE_PILOT === "1" ? undefined : {
@@ -987,7 +994,7 @@ export class TutorSession {
       try {
         const batch = validateLearningBatch(args,this.controls.lesson);
         if (!batch) return false;
-        const guarded = this.ai instanceof CascadeLive && coachMode(this.env.LESSON_COACH_MODE) === "active";
+        const guarded = this.ai instanceof CascadeLive && this.lessonCoachMode() === "active";
         const assisted = new Set(guarded && this.ai instanceof CascadeLive ? this.ai.knownAssistedOnlyTargets() : []);
         const imitation = new Set(this.ai instanceof CascadeLive ? this.ai.knownImitationOnlyTargets() : []);
         const omitted = batch.vocabulary.filter(v=>imitation.has(v.word_id) || (v.score === 100 && assisted.has(v.word_id))).map(v=>v.word_id);
