@@ -139,6 +139,7 @@ UNION ALL SELECT 'summary','repeatAdCallers',COUNT(*) FROM ad_callers WHERE call
 const repeatCallbacks = `SELECT COUNT(*) AS count FROM (
   SELECT r.phone FROM callback_requests r
   WHERE r.created_at>=? AND r.created_at<?
+    AND r.source NOT IN ('sales_offer','lesson_summary','lesson_followup')
     AND NOT EXISTS(SELECT 1 FROM customer_phones p WHERE p.phone=r.phone AND ${qaCustomerSql("p.customer_id")})
     AND NOT EXISTS(SELECT 1 FROM customers c WHERE c.primary_phone=r.phone AND ${qaCustomerSql("c.id")})
     AND NOT EXISTS(SELECT 1 FROM console_records p WHERE p.kind='customers' AND json_extract(p.body,'$.phone')=r.phone

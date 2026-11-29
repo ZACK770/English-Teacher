@@ -102,6 +102,18 @@ it("compares equal periods and summarizes measured phone activity without counti
   expect(web.ivr).toMatchObject({ calls: 0, repeatCallbacks: null });
 });
 
+it("counts repeated inbound callback requests without treating system callbacks as requests", async () => {
+  const callback = sql.prepare(`INSERT INTO callback_requests
+    (id,phone,name,for_whom,goal,timing,source,consent_at,created_at,updated_at)
+    VALUES (?,?,'','self','','now',?,?,?,?)`);
+  for (const [id, phone, source] of [
+    ["a","0500000001","landing"], ["b","0500000001","campaign"],
+    ["c","0500000002","landing"], ["d","0500000002","sales_offer"],
+    ["e","0500000002","lesson_summary"], ["f","0500000002","lesson_followup"],
+  ]) callback.run(id, phone, source, at, at, at);
+  expect(await (await get("&detail=unified")).json()).toMatchObject({ ivr: { repeatCallbacks: 1 } });
+});
+
 it("retains routed phone traffic and later payments under the recorded campaign", async () => {
   customer("learner"); lesson("root~01234567", "learner", "phone");
   const prior = "2026-06-13T10:00:00.000Z";
