@@ -14,6 +14,7 @@ export type GeminiEvent =
   | { type: "tool_call"; calls: ToolCall[] }
   | { type: "usage"; usage: Record<string, unknown> }
   | { type: "go_away"; detail: unknown }
+  | { type: "cascade_rate_limited"; attempt: "primary" | "fallback"; upstreamReported: boolean }
   | { type: "closed"; reason?: string };
 
 export interface ToolCall {

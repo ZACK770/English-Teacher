@@ -44,6 +44,7 @@ const ENDPOINTS = new Set(["<end>", "<fin>"]);
 const STT_URL = "https://stt-rt.soniox.com/transcribe-websocket";
 const LLM_URL = "https://openrouter.ai/api/v1/chat/completions";
 const SPEECH_URL = "https://api.inworld.ai/tts/v1/voice:stream";
+const RATE_LIMIT_NOTICE = "יש עומס רגעי. אפשר לנסות שוב בעוד רגע.";
 
 async function* lines(response: Response): AsyncGenerator<string> {
   if (!response.body) throw new Error("empty_body");
@@ -336,15 +337,17 @@ export class CascadeLive {
       .map(({ name, description, parameters }) => ({
         type: "function", function: { name, description, parameters: parameters ?? { type: "object" } },
       }));
-    this.history.push({ role: "user", content: text });
+    const utterance = { role: "user", content: text };
+    this.history.push(utterance);
     let spokenText = "";
+    let model = this.config.model;
     for (let step = 0; step < 5; step++) {
-      const response = await this.request(LLM_URL, {
+      const reply = (model: string) => this.request(LLM_URL, {
         method: "POST", signal, headers: {
           Authorization: "Bearer " + this.config.openrouterKey, "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: this.config.model, messages: [
+          model, messages: [
             { role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : [])].join("\n\n") }, ...this.history,
           ],
           ...(tools.length ? { tools } : {}),
@@ -352,6 +355,24 @@ export class CascadeLive {
           max_tokens: 300, stream: true, stream_options: { include_usage: true }, provider: { sort: "latency" },
         }),
       });
+      let response = await reply(model);
+      if (response.status === 429) {
+        if (model === this.config.model) {
+          await this.reportRateLimit(response, "primary");
+          if (signal.aborted) return;
+          model = model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini";
+          response = await reply(model);
+        }
+        if (!response.ok) {
+          if (response.status === 429) await this.reportRateLimit(response, "fallback");
+          else void response.body?.cancel().catch(() => {});
+          if (signal.aborted) return;
+          if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
+          await this.speak(RATE_LIMIT_NOTICE, signal);
+          if (!signal.aborted) this.events.push({ type: "turn_complete" });
+          return;
+        }
+      }
       if (!response.ok) throw new Error("openrouter_" + response.status);
       const calls = new Map<number, GeneratedTool>();
       let fullText = "";
@@ -414,6 +435,11 @@ export class CascadeLive {
       this.history.push(...toolExchange);
     }
     this.events.push({ type: "turn_complete" });
+  }
+
+  private async reportRateLimit(response: Response, attempt: "primary" | "fallback") {
+    const body = await response.json().catch(() => null) as { error?: { metadata?: { provider_name?: unknown } } } | null;
+    this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported: !!body?.error?.metadata?.provider_name });
   }
 
   private waitForTool(call: ToolCall, signal: AbortSignal): Promise<Message> {

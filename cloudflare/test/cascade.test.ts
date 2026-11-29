@@ -11,7 +11,7 @@ function sse(...chunks: object[]) {
   return new Response(chunks.map((chunk) => "data: " + JSON.stringify(chunk)).join("\n") + "\ndata: [DONE]\n");
 }
 
-function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }) {
+function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = {
     accept: vi.fn(), send: vi.fn(), close: vi.fn(),
@@ -23,6 +23,10 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
     requests.push({ url, body });
     if (url.startsWith("https://stt-rt")) return { webSocket: socket } as unknown as Response;
     if (url.startsWith("https://openrouter")) {
+      if (rateLimits > 0) {
+        const metadata = rateLimits-- === 2 ? {} : { provider_name: "mock-provider" };
+        return Response.json({ error: { metadata } }, { status: 429 });
+      }
       if (!body.messages.some((message: any) => message.role === "tool")) {
         return sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: "t1",
           function: { name: "record_lesson_summary", arguments: '{"points":3}' } }] } }] });
@@ -67,6 +71,52 @@ describe("isolated Technoline cascade", () => {
     await engine.connect();
     result({ error_type: "rate_limit", error_code: 429 });
     expect(await engine.next()).toEqual({ type:"closed", reason:"soniox_provider_error" });
+  });
+  it("tries a different model on HTTP 429 without restarting speech or losing tool calls", async () => {
+    const { engine, requests, socket } = fixture(false, false, undefined, 1);
+    await engine.connect();
+    try {
+      engine.startGreeting("Hello");
+      expect(await engine.next()).toEqual({ type: "cascade_rate_limited", attempt: "primary", upstreamReported: true });
+      const call = await engine.next();
+      expect(call.type).toBe("tool_call");
+      if (call.type === "tool_call") engine.submitToolResult(call.calls[0], true);
+      const events = [];
+      for (let i = 0; i < 8; i++) {
+        const event = await engine.next();
+        events.push(event.type);
+        if (event.type === "turn_complete") break;
+      }
+      expect(events).toContain("audio");
+      expect(socket.close).not.toHaveBeenCalled();
+      const replies = requests.filter(({ url }) => url.startsWith("https://openrouter"));
+      expect(replies.map(({ body }) => body.model)).toEqual(["mock", "openai/gpt-4.1-mini", "openai/gpt-4.1-mini"]);
+      expect(replies[1].body.messages).toEqual(replies[0].body.messages);
+      expect(replies[1].body.tools).toEqual(replies[0].body.tools);
+    } finally {
+      engine.close();
+    }
+  });
+  it("plays a notice and keeps the same call available after both models return 429", async () => {
+    const { engine, requests, socket } = fixture(false, false, undefined, 2);
+    await engine.connect();
+    try {
+      engine.startGreeting("Hello");
+      expect(await engine.next()).toMatchObject({ type: "cascade_rate_limited", attempt: "primary", upstreamReported: false });
+      expect(await engine.next()).toMatchObject({ type: "cascade_rate_limited", attempt: "fallback" });
+      expect(await engine.next()).toMatchObject({ type: "usage" });
+      expect(await engine.next()).toMatchObject({ type: "audio" });
+      expect(await engine.next()).toMatchObject({ type: "turn_complete" });
+      expect(requests.find(({ url }) => url.startsWith("https://api.inworld"))?.body.text).toContain("עומס");
+      engine.prompt("Try again");
+      const next = await engine.next();
+      expect((next.type === "interrupted" ? await engine.next() : next).type).toBe("tool_call");
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter")).at(-1)?.body.messages.at(-1)).toEqual({ role: "user", content: "Try again" });
+      expect(requests.filter(({ url }) => url.startsWith("https://openrouter")).at(-1)?.body.messages).toHaveLength(2);
+      expect(socket.close).not.toHaveBeenCalled();
+    } finally {
+      engine.close();
+    }
   });
   it("enforces local content blocking without production alert credentials", () => {
     expect(() => contentPolicy({ CONTENT_SAFETY_MODE: "on" } as Env)).toThrow();

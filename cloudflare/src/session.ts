@@ -286,11 +286,19 @@ export class TutorSession {
       const callContext = await this.b.loadContext(this.callId);
       this.offerCall = !!callContext.offer_call && !this.portal;
       const adCall = callContext.entry === "ad";
+      let schoolVoiceSource = "cascade_not_applicable";
       if (!cascadePilot && shared && !this.portal && bot.role === "teacher" && callContext.primary_teacher_entry &&
-          callContext.quick_entry === "school" && !adCall && !this.offerCall && this.env.SCHOOL_VOICE_SETTINGS) {
-        const selected = await this.env.SCHOOL_VOICE_SETTINGS.fetch("https://internal.invalid/settings", {
+          callContext.quick_entry === "school" && !adCall && !this.offerCall) {
+        schoolVoiceSource = "settings_binding_missing";
+        const selected = await this.env.SCHOOL_VOICE_SETTINGS?.fetch("https://internal.invalid/settings", {
           signal: AbortSignal.timeout(1500),
-        }).then(response => response.ok ? response.json<CascadeConfig | null>() : null).catch(() => null);
+        }).then(async response => {
+          schoolVoiceSource = "settings_unavailable";
+          if (!response.ok) return null;
+          const config = await response.json<CascadeConfig | null>();
+          schoolVoiceSource = config ? "cascade_configured" : "no_effective_cascade";
+          return config;
+        }).catch(() => { schoolVoiceSource = "settings_unavailable"; return null; });
         if (selected) {
           this.cascadeConfig = selected;
           await this.latency("school_voice_selected", { model: selected.model, voice: selected.voice,
@@ -390,7 +398,7 @@ export class TutorSession {
           this.s = { ...this.s, geminiKey: selected.key };
           await this.latency("gemini_connect_started", { tier: selected.tier });
           if (callContext.primary_teacher_entry && !this.portal) {
-            await this.latency("school_voice_selected", { model: this.controls.model, voice: this.controls.voice, speech: "Gemini Live" });
+            await this.latency("school_voice_selected", { model: this.controls.model, voice: this.controls.voice, speech: "Gemini Live", source: schoolVoiceSource });
           }
         } else await this.latency("cascade_connect_started", {
           tuning: resolveTurnTuning(this.cascadeConfig.tuning),
@@ -653,7 +661,9 @@ export class TutorSession {
         if (this.reason || this.abort.signal.aborted) return;
         continue;
       }
-      if (event.type === "lesson_coach") {
+      if (event.type === "cascade_rate_limited") {
+        await this.latency("cascade_openrouter_429", { attempt: event.attempt, upstream_reported: event.upstreamReported }).catch(() => {});
+      } else if (event.type === "lesson_coach") {
         await this.latency("lesson_coach_turn", event.details).catch(() => {});
       } else if (event.type === "lesson_coach_semantic") {
         await this.latency("lesson_coach_semantic", event.details).catch(() => {});
