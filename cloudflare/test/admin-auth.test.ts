@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { URL as FileURL } from "node:url";
 import worker from "../src/index";
 import type { Env } from "../src/env";
+import type { ProviderBalanceReport } from "../../src/components/dashboard/providerBalanceData";
 
 class SqlD1 {
   sql = new DatabaseSync(":memory:");
@@ -53,6 +54,98 @@ describe("dashboard authentication", () => {
     }
     expect((await request("/v1/admin/business/customers", "GET", undefined, undefined, secret)).status).toBe(200);
     expect((await request("/v1/admin/users", "GET", undefined, undefined, secret)).status).toBe(200);
+  });
+  it("shows scoped provider usage and OpenRouter key limits only to owners, without leaking credentials", async () => {
+    const path = "/v1/admin/crm/provider-balances";
+    const owner = await login();
+    expect((await request("/v1/admin/users", "POST", { username: "alice", password: "staff-password" }, owner)).status).toBe(201);
+    const staff = await login("alice", "staff-password");
+    expect((await request(path)).status).toBe(401);
+    expect((await request(path, "GET", undefined, staff)).status).toBe(403);
+
+    const now = Date.parse("2026-11-26T12:00:00Z");
+    const recent = "2026-11-19T00:00:00.000+00:00";
+    const session = db.sql.prepare(`INSERT INTO sessions (student_id,call_id,started_at,ended_at,duration_seconds,
+      learner_turns,tutor_turns,observations_json,cost_basis,estimated_cost_usd) VALUES ('student',?,?,?,60,1,1,'[]',?,?)`);
+    for (const [id, time, basis, cost] of [
+      ["paid", recent, "gemini_usage_metadata", 0.2],
+      ["default", recent, "gemini_usage_metadata", 0.3],
+      ["web-paid", recent, "gemini_usage_metadata", 0.125],
+      ["old", "2026-11-18T23:59:59.000Z", "gemini_usage_metadata", 99],
+      ["today", "2026-11-26T00:00:00.000+00:00", "gemini_usage_metadata", 99],
+      ["cascade", recent, "cascade_llm_reported_audio_estimated", 0.4],
+      ["tts-fallback", recent, "cascade_llm_reported_audio_estimated", 0.4],
+      ["stt-fallback", recent, "cascade_llm_reported_audio_estimated", 0.4],
+    ] as const) session.run(id, time, time, basis, cost);
+    const event = db.sql.prepare(`INSERT INTO latency_events (created_at,profile_id,call_id,event_name,since_call_start_ms,since_previous_ms,details_json)
+      VALUES (?,'teacher',?,?,0,0,?)`);
+    for (const tier of ["default", "paid"]) event.run(recent, tier, "gemini_connect_started", JSON.stringify({ tier }));
+    event.run(recent, "web-paid", "session_started", '{"channel":"web","tier":"paid"}');
+    event.run(recent, "default", "session_started", '{"channel":"phone"}');
+    for (const [id, stt, tts] of [["cascade", 0.01, 0.02], ["tts-fallback", 0.04, 0.5], ["stt-fallback", 0.6, 0.03]] as const) {
+      event.run(recent, id, "school_voice_selected", '{"speech":"Google Standard"}');
+      event.run(recent, id, "cascade_usage", JSON.stringify({ stt_estimated_usd: stt, tts_estimated_usd: tts }));
+    }
+    event.run(recent, "tts-fallback", "cascade_speech_recovery", '{"provider":"soniox","reason":"tts_fallback_selected"}');
+    event.run(recent, "stt-fallback", "cascade_speech_recovery", '{"provider":"soniox","reason":"soniox_switched_to_whisper"}');
+    const receipt = db.sql.prepare(`INSERT INTO sales_receipts (id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at,payment_reversed_at)
+      VALUES (?,'student','package','school',?,40,0,1,?,?,?)`);
+    const order = db.sql.prepare(`INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,
+      transaction_id,receipt_id,created_at,updated_at) VALUES (?,?,'student','package','{}',4000,0,'paid',?,?,?,?)`);
+    for (const id of ["verified", "manual", "reversed"]) {
+      receipt.run(id, id, recent, recent, id === "reversed" ? recent : null);
+      if (id !== "manual") order.run(id, id, id, id, recent, recent);
+    }
+
+    env.PBX_PILOT_OPENROUTER_KEY = "mock-worker-key";
+    env.TLIVR_SYSTEM_API_KEY = "mock-technoline-key";
+    env.SCHOOL_VOICE_SETTINGS = { fetch: async () => Response.json({ openrouterKey: "mock-school-key", inworldKey: "mock-inworld-key" }) } as unknown as Fetcher;
+    const external = vi.fn(async (input: string, init: RequestInit) => {
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      if (input === "https://openrouter.ai/api/v1/key") {
+        const key = new Headers(init.headers).get("Authorization");
+        return Response.json({ data: key === "Bearer mock-school-key"
+          ? { limit: 0.5, limit_remaining: 0.1, usage: 0.4, usage_weekly: 0.35, limit_reset: null, include_byok_in_limit: false }
+          : { limit: null, limit_remaining: null, usage: 0.2, usage_weekly: 0 } });
+      }
+      if (input.startsWith("https://api.inworld.ai/")) return new Response("provider unavailable", { status: 503 });
+      expect(input).toBe("https://api.tlivr.com/campaignApi.php");
+      expect(JSON.parse(String(init.body))).toMatchObject({
+        action: "campaignsHistory", fromDate: "2026-11-19", toDate: "2026-11-25",
+      });
+      return Response.json([{ billing: "1,234.5" }, { billing: "0" }]);
+    });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.stubGlobal("fetch", external);
+    try {
+      const read = () => request(path, "GET", undefined, undefined, secret);
+      const response = await read();
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      const report = await response.json<ProviderBalanceReport>();
+      expect(report).toMatchObject({ windowStart: "2026-11-19T00:00:00.000Z", windowEnd: "2026-11-26T00:00:00.000Z" });
+      expect(JSON.stringify(report)).not.toMatch(/mock-.*-key|provider unavailable/);
+      expect(report.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: "openrouter", account: "school-voice", status: "key-limit", balance: 0.1, keyLimit: 0.5, keyUsage: 0.4, daysLeft: expect.closeTo(1) }),
+        expect.objectContaining({ id: "openrouter", account: "worker", status: "no-key-limit", balance: null, daysLeft: null }),
+        expect.objectContaining({ id: "openrouter", account: "yiddish", status: "unavailable", balance: null, daysLeft: null }),
+        expect.objectContaining({ id: "gemini-paid", usage: { kind: "estimated-usd", amount: 0.325 }, daysLeft: null }),
+        expect.objectContaining({ id: "gemini", usage: { kind: "estimated-usd", amount: 0.3 }, daysLeft: null }),
+        expect.objectContaining({ id: "google-tts", usage: { kind: "estimated-usd", amount: 0.05 } }),
+        expect.objectContaining({ id: "soniox", status: "permission-required", usage: { kind: "estimated-usd", amount: 0.05 } }),
+        expect.objectContaining({ id: "technoline", usage: { kind: "campaign-units", amount: 1234.5 } }),
+        expect.objectContaining({ id: "nedarim", usage: { kind: "collections-ils", amount: 40 } }),
+      ]));
+      expect(report.items.some(row => row.id === "gemini-unclassified")).toBe(false);
+      expect(await (await read()).json()).toEqual(report);
+      expect(external).toHaveBeenCalledTimes(4);
+      clock.mockReturnValue(now + 301_000);
+      await read();
+      expect(external).toHaveBeenCalledTimes(8);
+    } finally {
+      vi.unstubAllGlobals();
+      clock.mockRestore();
+    }
   });
   it("bootstraps the owner with the existing secret, hashes session tokens and logs out", async () => {
     const response = await request("/v1/admin/auth/login", "POST", { username: "OWNER", password: secret });

@@ -7,6 +7,7 @@ import { VoicemailInbox } from './VoicemailInbox';
 import { SubscriptionPanel } from '../portal/SubscriptionPanel';
 import { CrmBehaviorPanel } from './CrmBehaviorPanel';
 import { CrmCostsPanel } from './CrmCostsPanel';
+import { ProviderBalancesPanel } from './ProviderBalancesPanel';
 import { CrmAiCostDetails, CrmCallMix, type CallEngineDetails } from './CrmCallMix';
 import { PracticeCard, type Practice } from './CrmPractice';
 import { TeacherSettingsPanel } from './TeacherSettingsPanel';
@@ -270,6 +271,7 @@ export function CrmPage() {
     {view === 'active-calls' && <><div className="crm-title-row"><div><div className="crm-eyebrow">בזמן אמת</div><h1>שיחות פעילות</h1><p className="crm-muted">תמלול ומדידות מהשיחה · רענון בכל 3 שניות</p></div></div><ActiveVoiceCalls /></>}
     {view === 'today' && <><div className="crm-title-row"><div><div className="crm-eyebrow">מרכז העבודה</div><h1>לטיפול היום</h1><p className="crm-muted">הלקוחות, המשימות וההמשך שדורשים תשומת לב.</p></div><a className="crm-button" href={base+'?view=people'}>כל הלקוחות ←</a></div><CarePanel request={api} base={base} /></>}
     {view === 'costs' && <CrmCostsPanel request={api} base={base} />}
+    {view === 'provider-balances' && (identity?.role === 'owner' ? <ProviderBalancesPanel request={api} /> : <p className="crm-empty">יתרות ספקים זמינות לבעלי החשבון בלבד.</p>)}
     {view === 'payments' && <PaymentsWorkspace key={location.search} base={base} />}
     {view === 'teachers' && <><TeacherSettingsPanel request={api} />{identity?.role === 'owner' && <ContentSafetyPanel request={api} />}</>}
     {view === 'voice-lab' && (identity?.role === 'owner' ? <><div className="crm-title-row"><div><div className="crm-eyebrow">ניסוי · מדידה · פרסום</div><h1>מעבדת הקול</h1><p className="crm-muted">כוונון שלוחה 888, מעקב שיחות ובחירת הגרסה לשלוחה 1.</p></div><a className="crm-button" href={base+'?view=teachers'}>הנחיות המורים ←</a></div><iframe className="sc-voice-lab" title="מעבדת הקול — הגדרות ושיחות אמת" src={prefix+'/dashboard/pilot-888?'+new URLSearchParams({embedded:'1',...(new URLSearchParams(location.search).get('channel') ? {channel:new URLSearchParams(location.search).get('channel')!} : {})})} /></> : <p className="crm-empty">מעבדת הקול זמינה לבעלי החשבון.</p>)}
