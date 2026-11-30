@@ -17,9 +17,12 @@ export function providerTime(value: unknown) {
   const day = providerDay(match[1]);
   if (!day) return "";
   const wall = day.slice(0, 10) + "T" + match[2] + ":" + (match[3] ?? "00");
-  const offset = offsetAt(new Date(wall + "Z"));
-  const date = new Date(wall + offset);
-  return offsetAt(date) === offset ? date.toISOString().replace("Z", "+00:00") : "";
+  const utc = new Date(wall + "Z");
+  for (const offset of new Set([offsetAt(utc), offsetAt(new Date(+utc - 86400_000))])) {
+    const date = new Date(wall + offset);
+    if (offsetAt(date) === offset) return date.toISOString().replace("Z", "+00:00");
+  }
+  return "";
 }
 
 export async function manageKeva(env: Env, fields: Record<string, string>) {

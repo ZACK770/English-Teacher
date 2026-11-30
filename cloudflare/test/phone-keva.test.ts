@@ -227,6 +227,13 @@ describe("dedicated phone promotions", () => {
     TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/",
   }));
 
+  it("keeps the full 30 days when the first eligible renewal date crosses Israel's spring clock change", () => {
+    const firstCharge = "2026-02-24T20:30:00Z";
+    const renewal = phoneRenewalSchedule(firstCharge, true);
+    expect(renewal).toEqual({ end: "2026-03-26T22:00:00.000+00:00", nextDate: "27/03/2026" });
+    expect(Date.parse(renewal.end) - Date.parse(firstCharge)).toBeGreaterThanOrEqual(30 * 86400_000);
+  });
+
   it("leaves both offers off by default and preserves the existing key 5 until the Yiddish notice is enabled", async () => {
     for (const route of ["offer-hanukkah", "offer-month"]) expect(await callback(route)).toEqual({ type: "hangup" });
     expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "goTo", goTo: "/6" });
