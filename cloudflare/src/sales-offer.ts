@@ -1,6 +1,6 @@
 import { BusinessStore } from "./business";
 import { fromLocal, localDate, nextCallingSlot, normalizePhone } from "./callbacks";
-import { type Env, HttpError, nowIso } from "./env";
+import { type Env, HttpError, extensionPath, nowIso } from "./env";
 import { ExistingMonthlyEnrollmentError, PaymentStore, paymentResponse } from "./payments";
 import { SCHOOL_FREE_POLICY } from "../../src/pricing";
 import { isQaCustomer, qaCustomerSql } from "./qa-customers";
@@ -282,12 +282,16 @@ export async function enterSalesOffer(b: BusinessStore, env: Env, callId: string
   const offer = await b.record("sales-offers", row.id);
   if (offer?.customer_id !== customerId) return;
   if (offer.call_id && offer.call_id !== callId) {
-    if (offer.test === true) {
-      await b.db.prepare(`UPDATE payment_orders SET snapshot=json_set(snapshot,'$.test_payment',json('true'))
-        WHERE call_id=? AND customer_id=? AND package_id=? AND COALESCE(json_extract(snapshot,'$.test_payment'),0)<>1`)
-        .bind(offer.call_id, customerId, SALES_OFFER_PACKAGE).run();
+    const store = new PaymentStore(b);
+    const previous = await store.orderForCall(offer.call_id);
+    if (previous?.package_id !== HANUKKAH_PACKAGE && JSON.parse(previous?.snapshot ?? "{}").promotion_month !== true) {
+      if (offer.test === true) {
+        await b.db.prepare(`UPDATE payment_orders SET snapshot=json_set(snapshot,'$.test_payment',json('true'))
+          WHERE call_id=? AND customer_id=? AND package_id=? AND COALESCE(json_extract(snapshot,'$.test_payment'),0)<>1`)
+          .bind(offer.call_id, customerId, SALES_OFFER_PACKAGE).run();
+      }
+      await store.cancelSelection(offer.call_id);
     }
-    await new PaymentStore(b).cancelSelection(offer.call_id);
     await b.saveContext(offer.call_id, { offer_call: null });
   }
   await b.save("sales-offers", { ...offer, status: "answered", answered_at: nowIso(), call_id: callId }, row.id);
@@ -310,12 +314,10 @@ export async function offerGift(b: BusinessStore, env: Env, offerId: string, cus
 export async function salesOfferResponse(b: BusinessStore, env: Env, base: string, p: Record<string, string>, customerId: string): Promise<Record<string, any> | null> {
   const context = await b.loadContext(p.PBXcallId);
   if (!context.offer_call) return null;
-  const promotion = env.PHONE_PROMOTIONS === "on" ? "month" : undefined;
-  const pay = () => paymentResponse(new PaymentStore(b), env, base, p, customerId, [SALES_OFFER_PACKAGE], promotion);
+  const pay = () => paymentResponse(new PaymentStore(b), env, base, p, customerId, [SALES_OFFER_PACKAGE]);
   const offer = await b.record("sales-offers", context.offer_call);
   if (!offer || offer.customer_id !== customerId || offer.call_id !== p.PBXcallId || offer.expires_at <= nowIso() ||
-    !salesOfferAllowed(env, offer.phone) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId) &&
-      !(promotion && offer.status === "accepted" && (await new PaymentStore(b).orderForCall(p.PBXcallId))?.state === "paid")) return null;
+    !salesOfferAllowed(env, offer.phone) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId)) return null;
   if (p.PBXcallStatus === "HANGUP") {
     await new PaymentStore(b).cancelSelection(p.PBXcallId);
     return { type: "hangup" };
@@ -348,32 +350,48 @@ export async function salesOfferResponse(b: BusinessStore, env: Env, base: strin
       if (error instanceof ExistingMonthlyEnrollmentError) return offerMenu("כבר קיים מנוי פעיל בחשבון. לסיום הקישו 0.", "isaacOfferUnavailable", "0");
       return withFailureRecording(offerMenu("החבילה אינה זמינה לרכישה. לסיום הקישו 0.", "isaacOfferUnavailable", "0"), env.PUBLIC_BASE_URL, "לסיום הקישו 0.");
     }
-    return promotion ? paymentResponse(new PaymentStore(b), env, base, { PBXcallId: p.PBXcallId }, customerId, [SALES_OFFER_PACKAGE], promotion) : pay();
+    return pay();
   }
   if (!await b.db.prepare(`SELECT 1 WHERE ${SALES_OFFER_CAP_SQL}`).first()) return { type: "hangup" };
   await b.save("sales-offers", { ...offer, status: "offered" }, context.offer_call);
-  return promotion ? offerMenu(MONTH_AD) : recordedOfferMenu(env);
+  return recordedOfferMenu(env);
 }
 
-export async function hanukkahOfferResponse(b: BusinessStore, env: Env, base: string, p: Record<string, string>, customerId: string) {
-  const callId = p.PBXcallId;
-  const store = new PaymentStore(b);
+export async function dedicatedOfferResponse(b: BusinessStore, env: Env, base: string, p: Record<string, string>, customerId: string, promotion: "month" | "hanukkah") {
   if (env.PHONE_PROMOTIONS !== "on") return { type: "hangup" };
+  const callId = p.PBXcallId;
+  const month = promotion === "month";
+  const binding = month ? "month_offer" : "hanukkah_offer";
+  const packageId = month ? SALES_OFFER_PACKAGE : HANUKKAH_PACKAGE;
+  const choice = month ? "isaacOffer" : "isaacHanukkah";
+  const unavailable = month ? "isaacOfferUnavailable" : "isaacHanukkahUnavailable";
+  const ad = () => offerMenu(month ? MONTH_AD : HANUKKAH_AD, choice);
+  const store = new PaymentStore(b);
   const context = await b.loadContext(callId);
-  if (context.hanukkah_offer === customerId) {
-    if (await store.orderForCall(callId) || p.PBXcallStatus === "HANGUP") {
-      return paymentResponse(store, env, base, p, customerId, [HANUKKAH_PACKAGE], "hanukkah");
+  if (context[binding] === customerId) {
+    if (p[unavailable] && p.PBXcallStatus !== "HANGUP") {
+      if (p[unavailable] !== "0") return { type: "hangup" };
+      await b.saveContext(callId, { [binding]: null });
+      return { type: "goTo", goTo: extensionPath(base), removeParams: [choice, unavailable] };
     }
-    if (p.isaacHanukkah === "1") {
+    const order = await store.orderForCall(callId);
+    if (month && order?.state === "paid" && ["0", "9", "ERROR"].includes(p.isaacPayExit)) {
+      await b.saveContext(callId, { [binding]: null });
+    }
+    if (p.PBXcallStatus === "HANGUP" || order && !(month && order.state === "cancelled")) {
+      return paymentResponse(store, env, base, p, customerId, [packageId], promotion);
+    }
+    if (p[choice] === "1") {
       try {
-        await store.create(callId, customerId, HANUKKAH_PACKAGE, false, env);
-      } catch {
-        return offerMenu("לא ניתן לפתוח רכישה נוספת. אם כבר שילמתם, אין לשלם שוב. לסיום הקישו 0.", "isaacHanukkahUnavailable", "0");
+        await store.create(callId, customerId, packageId, false, env, month);
+      } catch (error) {
+        if (month && error instanceof ExistingMonthlyEnrollmentError) return offerMenu("כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0.", unavailable, "0");
+        return offerMenu("לא ניתן לפתוח רכישה נוספת. אם כבר שילמתם, אין לשלם שוב. לחזרה הקישו 0.", unavailable, "0");
       }
-      return paymentResponse(store, env, base, { PBXcallId: callId }, customerId, [HANUKKAH_PACKAGE], "hanukkah");
+      return paymentResponse(store, env, base, { PBXcallId: callId }, customerId, [packageId], promotion);
     }
   }
-  if (p.isaacHanukkah || p.isaacHanukkahUnavailable || p.PBXcallStatus === "HANGUP") return { type: "hangup" };
-  await b.saveContext(callId, { hanukkah_offer: customerId });
-  return offerMenu(HANUKKAH_AD, "isaacHanukkah");
+  if (p[choice] || p[unavailable] || p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+  await b.saveContext(callId, { [binding]: customerId });
+  return ad();
 }

@@ -14,7 +14,7 @@ import { ProgressStore } from "../src/progress";
 import { controlsFromSettings } from "../src/controls";
 import { buildSetupPayload } from "../src/prompt";
 import { salesOfferResponse } from "../src/sales-offer";
-import { SALES_OFFER_PACKAGE, SALES_OFFER_TERMS_TEXT } from "../src/sales-offer-product";
+import { SALES_OFFER_BUYERS_SQL, SALES_OFFER_PACKAGE, SALES_OFFER_TERMS_TEXT, SALES_OFFER_TEXT } from "../src/sales-offer-product";
 import { CheckoutStore } from "../src/checkout";
 import { HANUKKAH_PACKAGE } from "../src/phone-promotion-copy";
 
@@ -225,6 +225,7 @@ describe("dedicated phone promotions", () => {
 
   beforeEach(() => Object.assign(env, {
     TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/",
+    SALES_OFFER_MODE: "off", SALES_OFFER_AUDIENCE: "rolling",
   }));
 
   it("keeps the full 30 days when the first eligible renewal date crosses Israel's spring clock change", () => {
@@ -294,16 +295,13 @@ describe("dedicated phone promotions", () => {
 
   it.each([["0", "/"], ["9", "/4"]])("charges the monthly offer, preserves the 30-day window, and exits via key %s", async (key, target) => {
     env.PHONE_PROMOTIONS = "on";
-    env.SALES_OFFER_MODE = "allowlist";
-    env.SALES_OFFER_ALLOWLIST = "+972500000001";
-    await b.save("sales-offers", { customer_id: "c1", phone: "0500000001", status: "dialed", expires_at: "2026-11-22T21:59:59Z" }, "offer");
-    db.sql.prepare(`INSERT INTO callback_requests(id,phone,name,for_whom,goal,timing,consent_at,source,status,attempts,created_at,updated_at)
-      VALUES ('offer','0500000001','','self','offer','now','','sales_offer','dialed',1,?,?)`)
-      .run("2026-11-22T11:01:00Z", "2026-11-22T11:01:00Z");
+    await expect(store.create("unbound", "c1", SALES_OFFER_PACKAGE, false, env, true)).rejects.toThrow("dedicated call");
     expect(await callback("offer-month")).toMatchObject({ name: "isaacOffer", files: [{ fileName: expect.stringMatching(/^call-month-ad-/) }] });
     expect(await callback("offer-month", { isaacOffer: "1", isaacPayConfirm: "1" })).toMatchObject({
       name: "isaacPayConfirm", files: [{ fileName: expect.stringMatching(/^call-month-details-/) }],
     });
+    expect(await callback("sales", { isaacPayConfirm: "1" })).toMatchObject({ name: "isaacPayExit" });
+    expect((await store.orderForCall("phone-hk"))?.state).toBe("selected");
     const module = await callback("offer-month", { isaacPayConfirm: "1" });
     expect(module).toMatchObject({ type: "creditCard", sum: 20, paymentsMode: "kevaMonthly" });
     immediateProvider(String(module.category), "20");
@@ -318,17 +316,47 @@ describe("dedicated phone promotions", () => {
     });
     expect(db.sql.prepare("SELECT next_date, monthly_agorot FROM standing_orders").get()).toEqual({ next_date: "23/12/2026", monthly_agorot: 5900 });
     expect(db.sql.prepare("SELECT amount_ils FROM sales_receipts").get()).toEqual({ amount_ils: 20 });
+    expect(db.sql.prepare(SALES_OFFER_BUYERS_SQL).all()).toEqual([]);
     expect(await callback("offer-month", { isaacPayExit: key })).toMatchObject({ type: "goTo", goTo: target });
-    expect(await b.loadContext("phone-hk")).toMatchObject({ offer_call: null });
+    expect(await b.loadContext("phone-hk")).toMatchObject({ month_offer: null });
     const feb = "2026-02-20T22:30:00Z";
     expect(Date.parse(phoneRenewalSchedule(feb, true).end) - Date.parse(feb)).toBeGreaterThanOrEqual(30 * 86400000);
+  });
+
+  it("can back out and reselect the dedicated monthly offer without touching the legacy campaign", async () => {
+    env.PHONE_PROMOTIONS = "on";
+    await callback("offer-month");
+    await callback("offer-month", { isaacOffer: "1" });
+    expect(await callback("offer-month", { isaacPayConfirm: "0" })).toMatchObject({
+      name: "isaacOffer", files: [{ fileName: expect.stringMatching(/^call-month-ad-/) }],
+    });
+    expect(await callback("offer-month", { isaacOffer: "1" })).toMatchObject({ name: "isaacPayConfirm" });
+    const order = await store.orderForCall("phone-hk");
+    expect(order?.state).toBe("selected");
+    expect(JSON.parse(order!.snapshot)).toMatchObject({ promotion_month: true });
+    expect(await b.list("sales-offers")).toEqual([]);
+  });
+
+  it("returns an existing subscriber to the main menu despite the retained offer selection", async () => {
+    env.PHONE_PROMOTIONS = "on";
+    db.sql.prepare(`INSERT INTO standing_orders(id,customer_id,package_id,snapshot,monthly_agorot,first_order_id,state,created_at,updated_at)
+      VALUES ('existing','c1','school-step','{}',5900,'first','active','2026-11-22','2026-11-22')`).run();
+    await callback("offer-month");
+    expect(await callback("offer-month", { isaacOffer: "1" })).toMatchObject({
+      name: "isaacOfferUnavailable", enabledKeys: "0", files: [{ text: expect.stringContaining("כבר קיים מנוי פעיל") }],
+    });
+    expect(await callback("offer-month", { isaacOffer: "1", isaacOfferUnavailable: "0" })).toMatchObject({
+      type: "goTo", goTo: "/", removeParams: ["isaacOffer", "isaacOfferUnavailable"],
+    });
+    expect(await b.loadContext("phone-hk")).toMatchObject({ month_offer: null });
+    expect(await store.orderForCall("phone-hk")).toBeNull();
   });
 });
 
 describe("bound monthly sales offer billing", () => {
   it.each(["dialed", "offered", "accepted"])("simulates POST offer1 → terms1 → card after %s, including a return within two hours", async status => {
     Object.assign(env, {
-      SALES_OFFER_MODE: "on", SALES_OFFER_SKIP_PRACTICE: "1", SALES_OFFER_AUDIENCE: "rolling",
+      PHONE_PROMOTIONS: "on", SALES_OFFER_MODE: "on", SALES_OFFER_SKIP_PRACTICE: "1", SALES_OFFER_AUDIENCE: "rolling",
       SALES_OFFER_ROLLING_START_AT: "2026-11-22T10:00:00.000Z",
       TLIVR_CALLBACK_BODY_SECRET: "cb", TLIVR_PROJECT_ENABLED: "true", TLIVR_PROJECT_PATH: "/", TLIVR_SYSTEM_PHONE: "0765673575",
     });
@@ -345,12 +373,15 @@ describe("bound monthly sales offer billing", () => {
       method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ callback_key: "cb", PBXnum: "0765673575", PBXextensionPath: "/", PBXphone: "0500000001", PBXcallId: callId, ...params }),
     });
-    expect(await handleCallback(request({}), env, settings(env), "main")).toMatchObject({ name: "isaacOffer", enabledKeys: "1" });
+    expect(await handleCallback(request({}), env, settings(env), "main")).toMatchObject({
+      name: "isaacOffer", enabledKeys: "1", files: [{ text: SALES_OFFER_TEXT }],
+    });
     expect(await handleCallback(request({ isaacOffer: "1" }), env, settings(env), "main"))
       .toMatchObject({ name: "isaacPayConfirm", files: [{ text: SALES_OFFER_TERMS_TEXT }] });
     expect(await handleCallback(request({ isaacOffer: "1", isaacPayConfirm: "1" }), env, settings(env), "main"))
       .toMatchObject({ type: "creditCard", name: "isaacPayStatus", sum: 20, paymentsMode: "kevaMonthly" });
     expect((await store.orderForCall(callId))!.amount_agorot).toBe(2000);
+    expect(JSON.parse((await store.orderForCall(callId))!.snapshot)).not.toHaveProperty("promotion_month");
     expect(fetch).not.toHaveBeenCalled();
   });
   it.each(["main", "school"])("returns a paid direct offer on %s to main without reopening confirmation", async route => {

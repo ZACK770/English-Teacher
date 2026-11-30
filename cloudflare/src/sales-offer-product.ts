@@ -27,13 +27,13 @@ export async function recordedOfferMenu(env: Env) {
 /** Read the exact amounts from the order snapshot before explicit payment consent. */
 export const salesOfferTerms = (firstPrice: number, renewalPrice: number) => `החודש הראשון רק ${firstPrice} שקלים. לאחר מכן המנוי מתחדש אוטומטית במחיר ${renewalPrice} שקלים לחודש באשראי. אפשר לבטל בשלוחה 3 בתוך שלושים הימים הראשונים כדי שלא להתחייב לחודש נוסף. לאישור והמשך לתשלום הקישו 1. לחזרה הקישו 0.`;
 export const SALES_OFFER_TERMS_TEXT = salesOfferTerms(20,59);
-export const SALES_OFFER_BUYERS_SQL = "SELECT DISTINCT customer_id FROM payment_orders WHERE package_id='school-offer-week' AND state='paid'";
+export const SALES_OFFER_BUYERS_SQL = "SELECT DISTINCT customer_id FROM payment_orders WHERE package_id='school-offer-week' AND state='paid' AND COALESCE(json_extract(snapshot,'$.promotion_month'),0)<>1";
 export const SALES_OFFER_CAP_SQL = `(SELECT COUNT(*) FROM (${SALES_OFFER_BUYERS_SQL}))<100`;
 export const isSalesOfferPackage = (id: string) => id === SALES_OFFER_PACKAGE;
 export const isPhonePromotionPackage = (id: string) => isSalesOfferPackage(id) || id === HANUKKAH_PACKAGE;
 export const testPaymentOrderSql = (order: string) => `(
   COALESCE(json_extract(${order}.snapshot,'$.test_payment'),0)=1
-  OR (${order}.package_id='${SALES_OFFER_PACKAGE}' AND EXISTS (
+  OR (${order}.package_id='${SALES_OFFER_PACKAGE}' AND COALESCE(json_extract(${order}.snapshot,'$.promotion_month'),0)<>1 AND EXISTS (
     SELECT 1 FROM console_records offer WHERE offer.kind='sales-offers'
       AND json_extract(offer.body,'$.test')=1
       AND json_extract(offer.body,'$.call_id')=${order}.call_id

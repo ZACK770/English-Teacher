@@ -687,6 +687,20 @@ describe("sales offers", () => {
     expect(sql.prepare("SELECT id,json_extract(snapshot,'$.test_payment') AS test FROM payment_orders ORDER BY id").all())
       .toEqual([{ id: "legacy-test", test: 1 }, { id: "other-call-order", test: null }]);
   });
+  it("leaves a dedicated monthly order alone when a legacy test offer reconnects", async () => {
+    await answered();
+    env.SALES_OFFER_TEST_PHONES = "0501111111";
+    const offer = await b.record("sales-offers", offerId);
+    await b.save("sales-offers", { ...offer, test: true }, offerId);
+    sql.prepare(`INSERT INTO payment_orders
+      (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at)
+      VALUES ('dedicated','call','learner','school-offer-week','{"promotion_month":true}',2000,0,'selected',?,?)`)
+      .run(now.toISOString(), now.toISOString());
+    await enterSalesOffer(b, env, "new-call", "learner");
+    expect(await b.loadContext("new-call")).toMatchObject({ offer_call: offerId });
+    expect(sql.prepare("SELECT state,json_extract(snapshot,'$.test_payment') AS test FROM payment_orders").get())
+      .toEqual({ state: "selected", test: null });
+  });
   it.each([30, 45, 119])("attributes provider retries answered %s minutes after campaign submission", async minutes => {
     await selectSalesOffers(env);
     await dispatchCallbacks(env);

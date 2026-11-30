@@ -4,12 +4,12 @@
 
 The authenticated Technoline callbacks are `/v1/technoline/ivr/offer-month`
 and `/v1/technoline/ivr/offer-hanukkah`. Both are disabled until
-`PHONE_PROMOTIONS=on`. The former reuses the existing bound campaign
-(including its eligibility and cap); it does not turn the intro rate into a
-public catalog price. With the flag on, existing eligible campaign calls
-also use the new opening. The latter is only available via its dedicated
-callback. Use the callback body's existing authentication and wire the offers
-to their respective extensions in Technoline after approval.
+`PHONE_PROMOTIONS=on`. Each uses its own dedicated callback and does not
+require a campaign callback record or depend on `SALES_OFFER_MODE`. Turning
+on the flag does not change the recording, terms, or billing used by the
+existing rolling campaign. Neither offer is in the public catalog. Use the
+callback body's existing authentication and wire the offers to their
+respective extensions in Technoline after approval.
 
 In both offers, ad key 1 opens details; details key 1 is the payment consent.
 The month offer charges ₪20 immediately and sets the first ₪59 renewal no
