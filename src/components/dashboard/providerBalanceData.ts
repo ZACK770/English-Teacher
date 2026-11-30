@@ -7,6 +7,7 @@ export type ProviderBalance = {
   status: BalanceStatus;
   balance: number | null;
   daysLeft: number | null;
+  forecastExcludesByok?: boolean;
   usage?: { kind: UsageKind; amount: number };
   keyLimit?: number | null;
   keyUsage?: number;
@@ -38,8 +39,9 @@ export function openRouterKeyBalance(data: Record<string, unknown> | undefined, 
   if (weekly === undefined || (reset !== null && !row.keyReset)) return row;
 
   const byok = nonnegative(data.byok_usage_weekly);
+  const publicUsageOnly = account === 'yiddish' && byok === undefined && data.include_byok_in_limit === undefined;
   const spend = data.include_byok_in_limit === false || byok === 0 ? weekly :
-    data.include_byok_in_limit === true && byok !== undefined ? weekly + byok : undefined;
+    data.include_byok_in_limit === true && byok !== undefined ? weekly + byok : publicUsageOnly ? weekly : undefined;
   const day = 86_400_000;
   const date = new Date(now);
   const midnight = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
@@ -49,6 +51,9 @@ export function openRouterKeyBalance(data: Record<string, unknown> | undefined, 
   const resetAt = reset === 'daily' ? midnight + day : reset === 'weekly' ? monday + 7 * day :
     reset === 'monthly' ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1) : null;
   const forecast = row.balance * elapsedDays / spend;
-  if (Number.isFinite(forecast) && (!resetAt || forecast < (resetAt - now) / day)) row.daysLeft = forecast;
+  if (Number.isFinite(forecast) && (!resetAt || forecast < (resetAt - now) / day)) {
+    row.daysLeft = forecast;
+    if (publicUsageOnly) row.forecastExcludesByok = true;
+  }
   return row;
 }

@@ -79,7 +79,7 @@ export function ProviderBalancesPanel({ request }: { request: <T>(path: string, 
         <tbody>{report.items.map(entry => entry.account === 'yiddish' && yiddish ? yiddish : entry).map(row => <tr key={row.id + ':' + (row.account ?? '')}>
           <th scope="row">{labels[row.id]}{row.account && <><br /><small>{accounts[row.account]}</small></>}</th>
           <td>{balanceText(row)}</td><td>{usageText(row)}</td>
-          <td>{row.daysLeft === null ? 'אין צפי זמין' : row.daysLeft === 0 ? 'המכסה מוצתה' : row.daysLeft < 1 ? 'פחות מיום' : `כ־${number(row.daysLeft)} ימים`}</td>
+          <td>{row.daysLeft === null ? 'אין צפי זמין' : row.daysLeft === 0 ? 'המכסה מוצתה' : row.daysLeft < 1 ? 'פחות מיום' : `כ־${number(row.daysLeft)} ימים`}{row.forecastExcludesByok && <><br /><small>לפי קצב קרדיט OpenRouter בלבד; שימוש ב־BYOK עשוי לקצר את הצפי</small></>}</td>
         </tr>)}</tbody>
       </table></div>
     </>}
