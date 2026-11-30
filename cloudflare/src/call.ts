@@ -6,11 +6,13 @@ import { ProgressStore } from "./progress";
 import { pilotLab } from "./pbx-pilot-lab";
 
 import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
+import { fallbackVoicesInput, type FallbackVoice } from "./tts-fallback";
 import { cascadeForMix, managerMode, pilotActive, pilotCallEnv, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix, type VoiceMix } from "./voice-mix";
 
 type PilotVersions = { active: PilotMix; previous?: PilotMix };
 const PILOT_SETTINGS_KEY = "pilot-settings";
 const SCHOOL_SETTINGS = "school-teacher-settings";
+const SCHOOL_FALLBACKS = "school-teacher-fallback-voices";
 const SCHOOL_PREVIOUS = "school-teacher-previous";
 const GOOGLE_KEY = "pilot-google-tts-key";
 const settingsHeaders = { "Cache-Control": "no-store" };
@@ -34,8 +36,8 @@ export class CallSession {
       const versions = saved ?? { active: defaults };
       const production = await this.ctx.storage.get<VoiceMix>(SCHOOL_SETTINGS);
       if (new URL(request.url).pathname === "/v1/internal/school-voice") {
-        const googleKey = production?.speech === "google" ? await this.googleKey() : undefined;
-        return Response.json(production ? cascadeForMix(this.env, production, googleKey) : null, { headers: settingsHeaders });
+        const fallbackVoices = (await this.ctx.storage.get<FallbackVoice[] | null>(SCHOOL_FALLBACKS)) ?? undefined;
+        return Response.json(production ? cascadeForMix(this.env, { ...production, fallbackVoices }, await this.googleKey()) : null, { headers: settingsHeaders });
       }
       const active = pilotActive(versions.active);
       const headers = settingsHeaders;
@@ -74,6 +76,20 @@ export class CallSession {
     if (request.method !== "PUT") return new Response("Expected GET or PUT", { status: 405 });
     const body = await request.json<Record<string, unknown>>().catch(() => null);
     const mode = body?.production;
+    if (mode === "fallbacks" || mode === "pilot-fallbacks") {
+      const parsed = fallbackVoicesInput.nullable().safeParse(body?.fallbackVoices);
+      if (!parsed.success) return Response.json({ error: "רשימת קולות הגיבוי אינה תקינה." }, { status: 400, headers: settingsHeaders });
+      return this.ctx.storage.transaction(async transaction => {
+        if (mode === "pilot-fallbacks") {
+          const saved = await transaction.get<PilotVersions>(PILOT_SETTINGS_KEY);
+          const versions = { ...saved, active: { ...(saved?.active ?? defaults), fallbackVoices: parsed.data ?? undefined } };
+          await transaction.put(PILOT_SETTINGS_KEY, versions);
+          return Response.json({ active: pilotActive(versions.active) }, { headers: settingsHeaders });
+        }
+        await transaction.put(SCHOOL_FALLBACKS, parsed.data);
+        return Response.json(await this.productionStatus(transaction, await transaction.get<VoiceMix>(SCHOOL_SETTINGS)), { headers: settingsHeaders });
+      });
+    }
     if (mode !== undefined && mode !== "cascade" && mode !== "rollback") {
       return Response.json({ error: "שלוחה 1 תומכת רק בתמהילי Cascade." }, { status: 400, headers: settingsHeaders });
     }
@@ -88,6 +104,7 @@ export class CallSession {
           if (!expected.success || JSON.stringify(resolveVoiceMix(expected.data)) !== JSON.stringify(target)) {
             return Response.json({ error: "טענו את התמהיל השמור ובדקו אותו לפני החלה." }, { status: 409, headers: settingsHeaders });
           }
+          target.fallbackVoices = undefined;
         } else {
           const previous = await transaction.get<{ mix: VoiceMix | null }>(SCHOOL_PREVIOUS);
           if (!previous?.mix) return Response.json({ error: "אין תמהיל קודם לשחזור." }, { status: 409, headers: settingsHeaders });
@@ -139,7 +156,7 @@ export class CallSession {
         semantic: managerMode(body.semantic) ?? previous.semantic,
       } : saved?.previous;
       if (!selected) return Response.json({ error: "No previous settings" }, { status: 409 });
-      const active = pilotActive(selected);
+      const active = pilotActive({ ...selected, fallbackVoices: saved?.active.fallbackVoices });
       const googleKey = key || ((await transaction.get<string>(GOOGLE_KEY)) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY);
       const googleConfigured = Boolean(googleKey);
       const problem = voiceMixProblem(active, this.env.PBX_PILOT_INWORLD_KEY, googleKey);
@@ -163,6 +180,7 @@ export class CallSession {
       production,
       productionEffective: production && this.effectiveMix(production, googleKey),
       productionCanRollback: !!previous?.mix,
+      productionFallbackVoices: await storage.get<FallbackVoice[] | null>(SCHOOL_FALLBACKS) ?? null,
     };
   }
 
@@ -177,7 +195,7 @@ export class CallSession {
   private async pilotCallConfig() {
     const versions = await this.ctx.storage.get<PilotVersions>(PILOT_SETTINGS_KEY);
     const mix = versions?.active ?? pilotDefaults(this.env);
-    return { mix, cascade: cascadeForMix(this.env, mix, mix.speech === "google" ? await this.googleKey() : undefined) };
+    return { mix, cascade: cascadeForMix(this.env, mix, await this.googleKey()) };
   }
 
   private voiceTrial(request: Request) {
@@ -216,7 +234,7 @@ export class CallSession {
         if (!parsed.success) return reject("invalid_voice_mix");
         const mix = parsed.data;
         const trialKey = typeof draft.googleKey === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(draft.googleKey) ? draft.googleKey : undefined;
-        const cascade = cascadeForMix(this.env, mix, mix.speech === "google" ? trialKey ?? await this.googleKey() : undefined);
+        const cascade = cascadeForMix(this.env, mix, trialKey ?? await this.googleKey());
         if (closed) return;
         if (!cascade) return reject("provider_unavailable");
         clearTimeout(timer);

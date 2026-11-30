@@ -38,10 +38,10 @@ export async function workersAiReply(ai: NonNullable<Env["AI"]>, input: Record<s
   return new Response("data: " + JSON.stringify({ choices: [{ delta }] }) + "\n");
 }
 
-export async function googleFallbackSpeech(env: Env, text: string, signal: AbortSignal, speed?: number) {
+export async function googleFallbackSpeech(env: Env, text: string, signal: AbortSignal, speed?: number, voice?: string) {
   const { token, project } = await within(signal, () => googleToken(env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON, env.GOOGLE_TTS_PROJECT));
-  const languageCode = /\p{Script=Hebrew}/u.test(text) ? "he-IL" : "en-US";
-  const name = languageCode === "he-IL" ? "he-IL-Standard-B" : "en-US-Standard-J";
+  const languageCode = voice?.slice(0, 5) ?? (/\p{Script=Hebrew}/u.test(text) ? "he-IL" : "en-US");
+  const name = voice ?? (languageCode === "he-IL" ? "he-IL-Standard-B" : "en-US-Standard-J");
   const headers: Record<string, string> = { Authorization: "Bearer " + token };
   if (project) headers["x-goog-user-project"] = project;
   const data = await postJson("https://texttospeech.googleapis.com/v1/text:synthesize", {

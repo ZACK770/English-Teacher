@@ -32,6 +32,9 @@ describe("pilot voice lab", () => {
     expect(html).toContain('<option value="ydd">');
     expect(html).toContain('<option value="inworld-tts-2">');
     expect(html).toContain('id="english-settings-panel"');
+    expect(html).toContain('קולות גיבוי · לפי סדר הניסיון');
+    expect(html).toContain("save('pilot-fallbacks')");
+    expect(html).toContain("save('fallbacks')");
     expect(html).toContain('id="english-preview-panel"');
     expect(html).toContain('id="english-calls-panel"');
     expect(html).toContain('id="trial-toggle"');
@@ -195,6 +198,40 @@ describe("pilot voice lab", () => {
     values.set("school-teacher-previous", { mix: null });
     expect((await choose("rollback")).status).toBe(409);
     expect(await (await readPrivate()).json()).toMatchObject({ model: "qwen/test", openrouterKey: "test-openrouter" });
+  });
+
+  it("keeps school and pilot fallback settings separate through promotion, saves and resets", async () => {
+    const values = new Map<string, unknown>();
+    const storage = {
+      get: async (key: string) => values.get(key),
+      put: async (key: string, value: unknown) => { values.set(key, value); },
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(storage),
+    };
+    const env = { ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin", PBX_PILOT_SONIOX_KEY: "mock-stt",
+      PBX_PILOT_OPENROUTER_KEY: "mock-llm", PBX_PILOT_INWORLD_KEY: "mock-tts" };
+    const session = new CallSession({ storage } as unknown as DurableObjectState, env);
+    const headers = { Authorization: "Bearer test-admin" };
+    const settings = (body?: object) => session.fetch(new Request(origin + "/v1/admin/pilot/settings", {
+      headers, method: body ? "PUT" : "GET", body: body ? JSON.stringify(body) : undefined,
+    }));
+    const school = async () => (await session.fetch(new Request(origin + "/v1/internal/school-voice", { headers }))).json();
+    const mix = { model: "qwen/test", voice: "Amos" };
+    const schoolVoices = [{ provider: "google", voice: "he-IL-Standard-B" }, { provider: "soniox", voice: "Adrian" }];
+    const pilotVoices = [...schoolVoices].reverse();
+    expect((await settings(mix)).status).toBe(200);
+    expect((await settings({ production: "fallbacks", fallbackVoices: [schoolVoices[0], schoolVoices[0]] })).status).toBe(400);
+    expect((await settings({ production: "fallbacks", fallbackVoices: [{ provider: "soniox", voice: "unknown" }] })).status).toBe(400);
+    expect((await settings({ production: "fallbacks", fallbackVoices: schoolVoices })).status).toBe(200);
+    expect((await settings({ production: "pilot-fallbacks", fallbackVoices: pilotVoices })).status).toBe(200);
+    expect((await settings({ ...mix, speed: 0.9 })).status).toBe(200);
+    const view = await (await settings()).json<any>();
+    expect(view).toMatchObject({ productionFallbackVoices: schoolVoices, active: { fallbackVoices: pilotVoices } });
+    expect((await settings({ production: "cascade", expectedMix: view.active })).status).toBe(200);
+    expect(await school()).toMatchObject({ voice: "Amos", fallbackVoices: schoolVoices });
+    expect((await settings({ production: "fallbacks", fallbackVoices: [] })).status).toBe(200);
+    expect(await school()).toMatchObject({ fallbackVoices: [] });
+    expect((await settings({ production: "fallbacks", fallbackVoices: null })).status).toBe(200);
+    expect(await school()).not.toHaveProperty("fallbackVoices");
   });
 
   it("persists tuning, restores it and promotes the saved snapshot", async () => {

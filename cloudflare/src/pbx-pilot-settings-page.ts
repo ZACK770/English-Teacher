@@ -1,5 +1,6 @@
 import { DEFAULT_TURN_TUNING } from "./turn-tuning";
 import { browserTrialScript } from "./pbx-pilot-browser";
+import { sonioxVoices } from "./tts-fallback";
 const recommendedYiddishPrompt = `You are the male-voiced Yiddish tutor at SpeakCall for a Hebrew-speaking beginner. Teach idiomatic everyday Polish-Hasidic Yiddish. The learner is not yet expected to understand Yiddish. If the latest learner asks in Hebrew or explicitly requests Hebrew, answer the question FIRST in clear modern Hebrew; never ignore a request for Hebrew, even if earlier turns were Yiddish. Then, when relevant, give ONE accurate short Yiddish example and ONE simple practice instruction. Keep Hebrew and Yiddish sentences separate. Example: ביידיש אומרים בוקר טוב: גוט מאָרגן. נסה לחזור: גוט מאָרגן. Do not create a hybrid phrase such as an invented mixture of Hebrew and Yiddish. When the learner speaks Yiddish, respond naturally and correct at most one clear error. The automatic transcript may be inaccurate: if it is garbled or ambiguous, ask the learner politely to repeat rather than inventing or correcting an uncertain phrase. Do not guess a personal name; if asked who you are say אני המורה שלך ליידיש unless the school explicitly defines a name. Be warm, address the learner naturally, one question at a time, maximum 35 spoken words. No markdown, annotations, or labels; output only the words to speak. Stay within the school's language-learning scope and redirect unrelated topics to practice.`;
 const html = `<!doctype html>
 <html lang="he" dir="rtl">
@@ -169,6 +170,7 @@ const base = '/dashboard/pilot-888/';
 const tuningDefaults = ${JSON.stringify(DEFAULT_TURN_TUNING)};
 const recommendedYiddishPrompt = ${JSON.stringify(recommendedYiddishPrompt)};
 const tuningKeys = Object.keys(tuningDefaults);
+const sonioxVoices = ${JSON.stringify(sonioxVoices)};
 function readDraft() {
   return {
     model:$('model').value, voice:$('voice').value, capture:$('capture').checked, speech:$('speech').value,
@@ -230,6 +232,71 @@ function options(id, entries, selected) {
   if (selected && !entries.some(item => item.id === selected)) $(id).add(new Option(selected + ' · הגדרה שמורה', selected));
   if (selected) $(id).value = selected;
 }
+function fallbackEditor(panel, initial, save) {
+  panel.querySelector('.fallback-editor')?.remove();
+  const list = [...(initial ?? [])];
+  const editor = document.createElement('fieldset');
+  editor.className = 'fallback-editor';
+  const legend = document.createElement('legend');
+  legend.textContent = 'קולות גיבוי · לפי סדר הניסיון';
+  const status = document.createElement('p');
+  status.setAttribute('role','status');
+  const voice = document.createElement('select');
+  voice.setAttribute('aria-label','קול גיבוי חדש');
+  const choices = [
+    ...sonioxVoices.map(voice => ({provider:'soniox',voice,label:'Soniox · '+voice})),
+    ...catalog.voices.google.map(item => ({provider:'google',voice:item.id,label:'Google · '+item.name})),
+  ];
+  voice.replaceChildren(...choices.map((item, i) => new Option(item.label, String(i))));
+  const same = (a,b) => a.provider === b.provider && a.voice === b.voice;
+  const rows = document.createElement('ol');
+  const button = (label, action) => {
+    const node = document.createElement('button');
+    node.type = 'button';
+    node.textContent = label;
+    node.onclick = action;
+    return node;
+  };
+  const add = button('הוסף קול גיבוי', () => {
+    const selected = choices[Number(voice.value)];
+    if (list.length >= 4 || list.some(item => same(item, selected))) return;
+    list.push({provider:selected.provider,voice:selected.voice});
+    render();
+  });
+  function render() {
+    add.disabled = list.length >= 4;
+    rows.replaceChildren(...list.map((item,i) => {
+      const row = document.createElement('li');
+      const move = delta => { [list[i],list[i+delta]] = [list[i+delta],list[i]]; render(); };
+      const up = button('העלה', () => move(-1));
+      const down = button('הורד', () => move(1));
+      up.disabled = i === 0;
+      down.disabled = i === list.length - 1;
+      row.append(choices.find(choice => same(item,choice))?.label || item.voice, up, down,
+        button('הסר', () => { list.splice(i,1); render(); }));
+      return row;
+    }));
+  }
+  const persist = async value => {
+    editor.disabled = true;
+    try {
+      await save(value);
+      if (value === null) { list.length = 0; render(); }
+      status.textContent = value === null ? 'התנהגות ברירת המחדל שוחזרה.' : 'נשמר לחיוג הבא.';
+    } catch (error) { status.textContent = error.message; }
+    finally { editor.disabled = false; }
+  };
+  status.textContent = initial == null ? 'התנהגות ברירת המחדל פעילה.' : initial.length ? 'רשימת הגיבוי השמורה.' : 'גיבויים כבויים.';
+  editor.append(legend, rows, voice, add, button('שמור גיבויים', () => persist([...list])),
+    button('שחזר ברירת מחדל', () => persist(null)), status);
+  panel.append(editor);
+  render();
+}
+function englishFallbackEditors() {
+  const save = mode => async fallbackVoices => Object.assign(version, await api('settings','PUT',{production:mode,fallbackVoices}));
+  fallbackEditor($('school-panel'), version.productionFallbackVoices, save('fallbacks'));
+  fallbackEditor($('english-settings-panel'), version.active.fallbackVoices, save('pilot-fallbacks'));
+}
 function phoneVoices(selected) {
   const speech = $('speech').value;
   options('voice', catalog.voices[speech], selected);
@@ -264,6 +331,7 @@ function showSchool() {
   write('school-status', productionEffective ? 'תמהיל Cascade מוגדר לשלוחה 1.' : production ? 'התמהיל שפורסם אינו זמין.' : 'לא הוחל תמהיל על שלוחה 1.');
   $('school-promote').disabled = false;
   $('school-rollback').disabled = !productionCanRollback;
+  englishFallbackEditors();
 }
 function showSchoolDraft() {
   if (version) write('school-draft', mixText(readDraft()));
@@ -564,7 +632,17 @@ function selectChannel(id){clearLiveAudio();liveSignature='';activeChannel=id;if
 function updateChannelVoices(test=false,selected){const mode=$(test?'channel-test-speech':'channel-speech').value;options(test?'channel-test-voice':'yiddish-voice',catalog.voices[mode],selected);if(!test)$('channel-inworld-options').hidden=mode!=='inworld';}
 $('channel-speech').onchange=()=>updateChannelVoices();$('channel-test-speech').onchange=()=>updateChannelVoices(true);
 function showChannelSettings(settings){channelSettings=settings;$('channel-speech').value=$('channel-test-speech').value=settings.speech||'yiddish';updateChannelVoices(false,settings.voice);updateChannelVoices(true,settings.voice);$('channel-inworld-language').value=settings.speechLanguage||'auto';$('channel-inworld-model').value=settings.inworldModel||'inworld-tts-2-flash';$('yiddish-model').value=settings.model;$('channel-stt').value=settings.stt||'yiddish-tools';$('channel-interruption').value=settings.interruption||'adaptive';$('channel-endpoint').value=String(settings.endpointMs||700);$('channel-capture').checked=settings.capture!==false;$('live-capture').checked=settings.capture!==false;$('live-compare').checked=settings.compareStt===true;$('live-audio-opt').checked=settings.diagnosticAudio===true;$('live-options-save').disabled=false;for(const key of tuningKeys){$('channel-'+key).value=settings.tuning?.[key]??tuningDefaults[key];showChannelTuning(key);}$('channel-rollback').disabled=!settings.previousAvailable;$('yiddish-prompt').value=settings.prompt;$('yiddish-greeting').value=settings.greeting;$('yiddish-wss').value=settings.wss;for(const id of ['yiddish-channel-token','yiddish-speech-key','yiddish-model-key','channel-inworld-key','channel-google-key'])$(id).value='';$('yiddish-channel-token').placeholder=settings.tokenConfigured?'✓ טוקן שמור · ריק לשמירתו':'הזן מזהה ערוץ';$('yiddish-speech-key').placeholder=settings.speechKeySaved?'✓ מפתח שמור · ריק לשמירתו':'הדבק כאן מפתח Yiddish Tools';$('yiddish-model-key').placeholder=settings.modelKeySaved?'✓ מפתח שמור · ריק לשמירתו':'אופציונלי · מפתח השרת';$('channel-inworld-key').placeholder=settings.inworldKeySaved?'✓ מפתח שמור':'אופציונלי · מפתח השרת';$('channel-google-key').placeholder=settings.googleKeySaved?'✓ מפתח שמור':'הזן מפתח אם נדרש';$('yiddish-save').disabled=$('channel-connect-save').disabled=false;write('channel-connect-status',(settings.speechKeySaved?'מפתח Yiddish Tools שנשמר בערוץ':'מפתח ערוץ טרם נשמר · הזן את המפתח כאן')+(settings.tokenConfigured?' · טוקן מוגדר':' · טוקן חסר')+(settings.lastError?' · תקלה אחרונה: '+settings.lastError:''));}
-async function loadYiddish(){const id=currentChannel;$('yiddish-save').disabled=$('channel-connect-save').disabled=true;try{const settings=await api(channelApi('settings'));if(activeChannel===id)showChannelSettings(settings);}catch(error){write('channel-connect-status',error.message);}}
+async function loadYiddish(){const id=currentChannel;$('channel-teacher-panel').querySelector('.fallback-editor')?.remove();$('yiddish-save').disabled=$('channel-connect-save').disabled=true;try{const settings=await api(channelApi('settings'));if(activeChannel===id){showChannelSettings(settings);showChannelFallbacks(settings);}}catch(error){write('channel-connect-status',error.message);}}
+function showChannelFallbacks(settings) {
+  const path = channelApi('settings');
+  fallbackEditor($('channel-teacher-panel'), settings.fallbackVoices, async fallbackVoices => {
+    const updated = await api(path,'PUT',{fallbackVoices});
+    if (activeChannel === currentChannel && path === channelApi('settings')) {
+      channelSettings = updated;
+      $('channel-rollback').disabled = !updated.previousAvailable;
+    }
+  });
+}
 $('toggle-create').onclick=()=>{$('create-panel').hidden=!$('create-panel').hidden;const from=$('new-channel-from');from.replaceChildren(new Option('ערוץ ריק (ברירת מחדל)',''),...registry.map(c=>new Option(c.name+' ('+c.id+')',c.id,false,c.id===currentChannel)));};
 const copyField=id=>()=>{navigator.clipboard.writeText($(id).value).catch(()=>{$(id).select();});};
 $('copy-created-page').onclick=copyField('created-page');$('copy-created-wss').onclick=copyField('created-wss');
@@ -600,9 +678,9 @@ $('model-test-run').onclick=async()=>{const channel=currentChannel;const button=
 function showChannelTuning(key){write('channel-'+key+'-value',$('channel-'+key).value+(key==='energyThreshold'?'':' ms'));}
 for(const key of tuningKeys)$('channel-'+key).oninput=()=>showChannelTuning(key);
 $('channel-reset-tuning').onclick=()=>{for(const key of tuningKeys){$('channel-'+key).value=tuningDefaults[key];showChannelTuning(key);}write('teacher-status','ערכי ברירת המחדל הוצגו. לחץ שמור להגדרות החיוג הבא.');};
-$('channel-rollback').onclick=async()=>{try{showChannelSettings(await api(channelApi('settings'),'PUT',{rollback:true}));write('teacher-status','הגרסה הקודמת שוחזרה לחיוג הבא.');}catch(error){write('teacher-status',error.message);}};
+$('channel-rollback').onclick=async()=>{const path=channelApi('settings');try{const settings=await api(path,'PUT',{rollback:true});if(activeChannel===currentChannel&&path===channelApi('settings')){showChannelSettings(settings);showChannelFallbacks(settings);write('teacher-status','הגרסה הקודמת שוחזרה לחיוג הבא.');}}catch(error){write('teacher-status',error.message);}};
 $('use-recommended-prompt').onclick=()=>{$('yiddish-prompt').value=recommendedYiddishPrompt;write('teacher-status','ההנחיה המוצעת מוצגת. לחץ שמור רק אם תרצה להחיל אותה בחיוג הבא.');};
-$('channel-export').onclick=()=>{if(!channelSettings)return;const fields=['voice','speech','speechLanguage','inworldModel','stt','model','prompt','greeting','capture','compareStt','diagnosticAudio','tuning','endpointMs','interruption'];const config=Object.fromEntries(fields.map(k=>[k,channelSettings[k]]));const url=URL.createObjectURL(new Blob([JSON.stringify({channel:currentChannel,...config},null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='speakcall-'+currentChannel+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),10000);};
+$('channel-export').onclick=()=>{if(!channelSettings)return;const fields=['voice','speech','fallbackVoices','speechLanguage','inworldModel','stt','model','prompt','greeting','capture','compareStt','diagnosticAudio','tuning','endpointMs','interruption'];const config=Object.fromEntries(fields.map(k=>[k,channelSettings[k]]));const url=URL.createObjectURL(new Blob([JSON.stringify({channel:currentChannel,...config},null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='speakcall-'+currentChannel+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),10000);};
 $('model-status-check').onclick=async()=>{try{const d=await api(channelApi('model-status'));write('model-status-result',d.status===200?'המפתח תקין · שימוש $'+Number(d.usage||0).toFixed(3)+(typeof d.limit_remaining==='number'?' · מגבלה שנותרה $'+d.limit_remaining.toFixed(3):' · לא הוצגה מגבלת מפתח'):'OpenRouter: '+(d.status||d.error||'מפתח לא מוגדר'));}catch(error){write('model-status-result',error.message);}};
 
 $('stt-compare').onclick=async()=>{const button=$('stt-compare');const result=$('stt-compare-result');const file=$('stt-sample-file').files[0];if(!file){result.textContent='בחר הקלטה קצרה תחילה';return;}button.disabled=true;result.textContent='מתמלל במנועים שבחרת…';let context;try{if(file.size>8*1024*1024)throw new Error('קובץ גדול מדי');context=new AudioContext();const decoded=await context.decodeAudioData(await file.arrayBuffer());if(decoded.duration>12||decoded.duration<0.1)throw new Error('יש לבחור הקלטה של עד 12 שניות');const offline=new OfflineAudioContext(1,Math.ceil(decoded.duration*8000),8000);const src=offline.createBufferSource();src.buffer=decoded;src.connect(offline.destination);src.start();const floats=(await offline.startRendering()).getChannelData(0);const pcm=new Int16Array(floats.length);for(let i=0;i<floats.length;i++)pcm[i]=Math.round(Math.max(-1,Math.min(1,floats[i]))*32767);const bytes=new Uint8Array(pcm.buffer);let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));const id=currentChannel;const modes=[...$('stt-test-options').querySelectorAll('input:checked')].map(x=>x.value);if(!modes.length)throw new Error('בחר לפחות מנוע תמלול אחד');const data=await api(channelApi('stt-test'),'POST',{pcm:btoa(binary),modes});if(activeChannel!==id)return;result.replaceChildren(...data.results.map(r=>{const p=document.createElement('p');const title=document.createElement('strong');title.textContent=providerName(r.mode)+' · '+(r.ms/1000).toFixed(2)+' שניות';p.append(title,document.createElement('br'),document.createTextNode(r.error||r.text||'לא זוהה דיבור'));return p;}));}catch(error){result.textContent=error.message;}finally{if(context)await context.close().catch(()=>{});button.disabled=false;}};
