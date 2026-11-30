@@ -46,6 +46,23 @@ describe("independent final-transcript lesson coach", () => {
     expect(assisted.directive).not.toContain("seek an independent use later");
     expect(c.knownAssistedOnlyTargets()).toEqual(["travel.reservation"]);
   });
+  it.each(["intermediate", "fluent"] as const)("honors %s trial delivery after intake without grading imitation", level => {
+    const c = new TranscriptCoach(plan, "active", true, true, true);
+    c.updateDelivery({ ...plan, level });
+    c.tutorCompleted("What would you tell the hotel if your room was not ready?");
+    expect(c.observeLearner("לא הבנתי")).toMatchObject({
+      outcome: "help",
+      directive: expect.stringContaining("last misunderstood English sentence into Hebrew"),
+    });
+    c.tutorCompleted(phrase);
+    const copy = c.observeLearner("I have a reservation.");
+    expect(copy).toMatchObject({ outcome: "repeated", immediate_imitation: true });
+    expect(copy.directive).toContain("not a word drill or a repeat request");
+    expect(c.knownImitationOnlyTargets()).toEqual(["travel.reservation"]);
+    c.updateDelivery(plan);
+    c.tutorCompleted(phrase);
+    expect(c.observeLearner("לא הבנתי").directive).toContain("one simpler, natural opening within the scene");
+  });
   it("escapes repeated non-target sentence demands without grading the learner", () => {
     const c = new TranscriptCoach(plan, "active", true);
     c.tutorCompleted('ננסה לומר את המשפט: "How long ago did you do that?" אפשר לחזור אחריי?');

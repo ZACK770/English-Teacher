@@ -1,3 +1,4 @@
+import { trialConversation } from "./trial-lesson";
 import type { LessonPlan, LearningTarget } from "./learning";
 import type { SemanticInput } from "./lesson-semantic-observer";
 
@@ -142,7 +143,11 @@ export class TranscriptCoach {
   private readonly evidence = new Map<string, Set<"repeated" | "independent_word">>();
   private readonly immediateImitations = new Set<string>();
   private readonly supportedRecall = new Set<string>();
-  constructor(private plan: LessonPlan, readonly mode: CoachDecision["mode"], private guardImitation = mode === "imitation") {}
+  private advancedTrial: boolean;
+
+  constructor(private plan: LessonPlan, readonly mode: CoachDecision["mode"], private guardImitation = mode === "imitation", private trial = false, intakePending = false) {
+    this.advancedTrial = trial && trialConversation(plan.level, intakePending);
+  }
 
   /** Only completed tutor text is eligible; a partial/aborted reply cannot be assessed. */
   tutorCompleted(text: string) {
@@ -158,6 +163,7 @@ export class TranscriptCoach {
   /** Preserve original assessment targets; only the accepted live delivery preferences change. */
   updateDelivery(plan: Pick<LessonPlan, "level" | "conversation_mode" | "correction_policy">) {
     this.plan = { ...this.plan, ...plan };
+    this.advancedTrial = this.trial && trialConversation(plan.level);
     this.lastTarget = undefined;
     this.unsuccessful = 0;
     this.priorUncompletedPhrase = undefined;
@@ -179,6 +185,13 @@ export class TranscriptCoach {
     const finish = (outcome: Outcome, action: Action = "none", instruction?: string): CoachDecision => {
       const immediateImitation = instruction === imitationInstruction;
       if (this.guardImitation) instruction = dialogueDirective(outcome, action, instruction);
+      if (this.advancedTrial && instruction && outcome !== "name_correction" && outcome !== "feedback_request") {
+        instruction = outcome === "help"
+          ? "Translate the tutor's last misunderstood English sentence into Hebrew and wait for an answer. Resume the same guided exchange in English after the clarification."
+          : (outcome === "repeated" || outcome === "assisted_word" ? "Do not score or praise copied or supplied English as an independent answer. " : "") +
+            "Continue the structured scenario with one level-appropriate question or response in English, not a word drill or a repeat request." +
+            (outcome === "pace_request" ? " Speak more slowly." : outcome === "too_easy" ? " Increase the complexity of the exchange." : "");
+      }
       // A target in an unclassified learner turn may be valid independent speech.
       // Never let a conservative observer's abstention disqualify it.
       if (outcome === "unknown") for (const word of this.plan.vocabulary) {
@@ -221,6 +234,7 @@ export class TranscriptCoach {
         case "too_easy": return finish(explicit, "raise_challenge", "Acknowledge the explicit request for a harder exercise. Stop isolated-word repetition now. Use the assigned vocabulary in a meaningful situation and ask one open-ended question requiring a short self-composed English sentence. Increase complexity further when the learner answers well; do not change saved level without a clear request.");
         case "pace_request": return finish(explicit, "slow_down", "Acknowledge the pace request and rephrase the last task simply in Hebrew; use the existing settings tool if the learner requests a persistent change.");
         case "feedback_request": return finish(explicit, "give_feedback", "Address the request first with a specific observed strength and one useful, honest improvement if supported. No generic or invented praise.");
+        case "help": if (this.advancedTrial) return finish("help", "explain", "Translate the sentence.");
       }
     }
     // Two consecutive demands for the same full phrase, even when the phrase is
@@ -257,7 +271,7 @@ export class TranscriptCoach {
     if (!hasTutor || !exercise || !text) {
       // An unambiguous open practice question is eligible for an optional independent
       // semantic assessment; never grade a service/intake answer or an obvious yes/no.
-      if (hasTutor && !explicit && text.split(" ").length >= 2 && !acknowledgment.test(text) &&
+      if (!this.advancedTrial && hasTutor && !explicit && text.split(" ").length >= 2 && !acknowledgment.test(text) &&
           /(?:\?|ספר|tell me|describe)/i.test(previousTutor) &&
           !/(?:שמך|איך לקרוא|מה הרמה|מה המטרה שלך בלימוד|תפריט|סיכום|תזכורת|your name|your level|callback|reminder)/i.test(previousTutor)) {
         this.semanticCandidate = { tutor: previousTutor, learner: utterance, mode: this.plan.conversation_mode, correction: this.plan.correction_policy };
@@ -327,7 +341,7 @@ export class TranscriptCoach {
     // Uncertain speech, synonyms, longer answers, pronunciation, and free conversation are
     // semantic judgments. The local monitor cannot reliably determine correctness.
     this.unsuccessful = 0;
-    this.semanticCandidate = { tutor: previousTutor, learner: utterance, target: target?.text, meaning: target?.meaning_he, mode: this.plan.conversation_mode, correction: this.plan.correction_policy };
+    if (!this.advancedTrial) this.semanticCandidate = { tutor: previousTutor, learner: utterance, target: target?.text, meaning: target?.meaning_he, mode: this.plan.conversation_mode, correction: this.plan.correction_policy };
     return finish("unknown");
   }
 

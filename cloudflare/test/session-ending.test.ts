@@ -13,6 +13,43 @@ function session() {
 
 const complete = { name: "end_session", args: { reason: "task_completed" } };
 
+it("only opens the phone trial wrap-up within the deadline window and permits completion with pending intake", async () => {
+  const tutor = session();
+  tutor.ai = { prompt: vi.fn(), addContext: vi.fn() };
+  tutor.meteredAt = 1000;
+  tutor.allowanceMs = 240_000;
+  tutor.controls.intake_pending = true;
+  const deadline = tutor.meteredAt + tutor.allowanceMs;
+  tutor.maybeWrapUpTrial(deadline - 34_000);
+  expect(tutor.ai.prompt).not.toHaveBeenCalled();
+  tutor.controls.trial_phone = true;
+  tutor.maybeWrapUpTrial(deadline - 35_001);
+  tutor.output.push(new Uint8Array(160));
+  tutor.maybeWrapUpTrial(deadline - 35_000);
+  expect(tutor.ai.prompt).not.toHaveBeenCalled();
+  tutor.output.length = 0;
+  tutor.maybeWrapUpTrial(deadline - 34_000);
+  tutor.maybeWrapUpTrial(deadline - 32_000);
+  expect(tutor.ai.prompt).toHaveBeenCalledTimes(1);
+  expect(tutor.ai.addContext).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("SpeakCall subscription"));
+  expect(tutor.ai.addContext.mock.calls[0][0]).toContain("complete, brief goodbye");
+  expect(await tutor.recordTool(complete)).toBe(true);
+});
+
+it("keeps the ad milestone internal on trials without changing it for other ad calls", () => {
+  const tutor = session();
+  tutor.ai = { addContext: vi.fn() };
+  tutor.practiceStarted = { at: 1000, failureGapMs: 0 };
+  tutor.controls.trial_phone = true;
+  tutor.maybeOpenSalesWindow(91_000);
+  expect(tutor.salesWindowOpen).toBe(true);
+  expect(tutor.ai.addContext).not.toHaveBeenCalled();
+  tutor.salesWindowOpen = false;
+  tutor.controls.trial_phone = false;
+  tutor.maybeOpenSalesWindow(91_000);
+  expect(tutor.ai.addContext).toHaveBeenCalledWith(expect.stringContaining("offer tomorrow's lesson"));
+});
+
 it("refuses empty and repeated unconfirmed completion with a tool response", async () => {
   const tutor = session();
   for (let i = 0; i < 2; i++) {

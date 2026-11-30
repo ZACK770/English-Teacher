@@ -91,9 +91,18 @@ export function hasEligibleSummaryCallResponse(speech: string) {
   return /\p{L}/u.test(response) && !/^(?:לא(?: תודה)?|no(?: thanks| thank you)?|nope)$/i.test(response) && !revokesSummaryCall(response);
 }
 
-export function adRuntimeContext(context: Record<string, any>, sceneLeads = false, nameKnown = false): string {
+const AD_EMAIL_GUIDANCE = '- Do not offer to email the lesson summary or collect an email address unprompted. Only on explicit email-delivery request, accept letters/digits, preserving all digits and leading zeros; clarify only ambiguous characters. Call prepare_email with the full address, then say only "הכתובת היא [address]. הכתובת נכונה?", digits/symbols in English (zero, one, at, dot). Await explicit yes; corrections require preparing/reading back again. Failed confirmation: retry read-back once or say email was not sent. On accepted read-back, call save_email with the identical address, practised English words and one Hebrew summary sentence before continuing. Only its saved=true permits claiming saved/sent; prepare_email does neither.';
+
+export function adRuntimeContext(context: Record<string, any>, sceneLeads = false, nameKnown = false, trial = false): string {
   if (context.entry !== "ad") return "";
   const plans = (Object.entries(SALES_PLANS) as [PlanId, { name: string; price: string }][]).map(([id, p]) => `${p.name} (${id}): ${p.price}`).join("; ");
+  if (trial) return [
+    "Ad trial flow: if intake is pending, ask in Hebrew only for the learner's name if unknown, then English level (רמת בסיס, ביניים או רמה מתקדמת). Save the stated level immediately using save_intake (goal other unless volunteered), then begin practice. Returning learners with saved intake start practising immediately.",
+    "- Call start_ad_practice once after the first actual English-practice response, never during intake.",
+    "- Do not initiate scheduling or a pitch during practice. Only use schedule_next_lesson if the learner directly asks to schedule and provides a time; confirm only on saved=true.",
+    AD_EMAIL_GUIDANCE,
+    `- If asked about pricing, recommend at most one relevant plan at its listed price: ${plans}. All plans are at speakool.net. Never invent a discount or guarantee. Only if the learner asks for a payment link by email or SMS, call request_payment_link for that channel. Never claim an SMS was already sent.`,
+  ].join("\n");
   return [
     "Ad caller flow (authoritative for this call; it replaces the longer first-call intake):",
     context.ad_new_caller
@@ -104,7 +113,7 @@ export function adRuntimeContext(context: Record<string, any>, sceneLeads = fals
     '- Do not pitch or describe the method during practice. Connect one concrete successful response or a useful correction to a new, achievable challenge. Use actual evidence, not generic flattery; if the learner has not succeeded yet, show the next attainable step without claiming improvement. Do not make proficiency guarantees.',
     '- Only after the application signals 90 seconds of practice and the learner shows interest, ask "באיזו שעה נוח להמשיך מחר?" Call schedule_next_lesson only with explicit agreement and a time/part of day. Only on saved=true, confirm the time and invite registration at speakool.net to practise with saved progress. Never request registration email or claim to register them here.',
     "- Closing: give a short Hebrew recap with one actual result from this call. Do not inflate counts, interrupt practice or hold someone on the line to sell.",
-    "- Do not offer to email the lesson summary or collect an email address unprompted. Only on explicit email-delivery request, accept letters/digits, preserving all digits and leading zeros; clarify only ambiguous characters. Call prepare_email with the full address, then say only \"הכתובת היא [address]. הכתובת נכונה?\", digits/symbols in English (zero, one, at, dot). Await explicit yes; corrections require preparing/reading back again. Failed confirmation: retry read-back once or say email was not sent. On accepted read-back, call save_email with the identical address, practised English words and one Hebrew summary sentence before continuing. Only its saved=true permits claiming saved/sent; prepare_email does neither.",
+    AD_EMAIL_GUIDANCE,
     PHONE_TUTOR_PITCH,
     `- If asked about pricing, answer briefly and recommend at most one relevant plan with its price and one reason to subscribe: ${plans}. All plans are at speakool.net. Do not announce a session length or assume free minutes remain.`,
     "- At the end, you may recommend one plan (price and one reason tied to what the caller just practised or their stated goal). A concise invitation to continue progress is better than another drill or a long sales monologue. Only if the learner asks for a payment link by email or SMS, call request_payment_link for that channel. Never claim an SMS was already sent.",
