@@ -515,7 +515,10 @@ export class TutorSession {
         if (!this.disconnected) {
           this.pbx.send(this.portal || this.pilotBrowser ? JSON.stringify({ type: "hangup", reason: this.reason }) : target ? transferCommand(target) : JSON.stringify({ type: "hangup" }));
         }
-        willCallWithSummary = !cascadePilot && this.summaryCallbackRequested && !target && ["model:task_completed", "model:caller_requested", "caller_disconnected"].includes(this.reason);
+        willCallWithSummary = !cascadePilot && this.summaryCallbackRequested && !target && !this.safetyMuted && [
+          "model:task_completed", "model:caller_requested", "caller_disconnected",
+          "hard_time_limit", "idle_timeout", "pbx_input_timeout", "cascade_llm_unavailable", "gemini_reconnect_exhausted",
+        ].includes(this.reason);
       } finally {
         await budgetRelease;
         if (claimed) await this.progress.releaseCall(this.leaseCallId, this.ownerId).catch(() => {});
@@ -724,7 +727,6 @@ export class TutorSession {
         this.safety?.interrupt();
         const queued = this.audioQueueDetails();
         this.pendingEmail = null;
-        this.summaryCallbackSpeech = "";
         this.reminderSpeech = "";
         this.output = [];
         this.partial = new Uint8Array();
@@ -774,7 +776,7 @@ export class TutorSession {
         if (event.role === "learner") {
           if (this.practiceReminders) this.reminderSpeech = (this.reminderSpeech + " " + (event.rawText ?? event.text)).trim().slice(-512);
           if (this.controls?.summary_callback) {
-            this.summaryCallbackSpeech = (this.summaryCallbackSpeech + (event.rawText ?? event.text)).slice(0, 512);
+            this.summaryCallbackSpeech = (this.summaryCallbackSpeech + (event.rawText ?? event.text)).slice(-512);
             if (revokesSummaryCall(this.summaryCallbackSpeech)) this.summaryCallbackRequested = false;
           }
           this.lastHuman = Date.now();
@@ -998,8 +1000,9 @@ export class TutorSession {
       return saved;
     }
     if (call.name === "request_summary_callback") {
-      if (!this.controls?.summary_callback || !hasEligibleSummaryCallResponse(this.summaryCallbackSpeech) ||
-        !canCallWithLessonSummary(this.env, this.callerPhone)) return false;
+      if (!this.controls?.summary_callback || !canCallWithLessonSummary(this.env, this.callerPhone)) return false;
+      if (this.summaryCallbackRequested) return true;
+      if (!hasEligibleSummaryCallResponse(this.summaryCallbackSpeech)) return false;
       this.summaryCallbackRequested = true;
       return true;
     }
