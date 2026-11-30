@@ -776,10 +776,7 @@ export class TutorSession {
         if (event.role === "learner") {
           if (this.practiceReminders) this.reminderSpeech = (this.reminderSpeech + " " + (event.rawText ?? event.text)).trim().slice(-512);
           if (this.controls?.summary_callback) {
-            const spoken = event.rawText ?? event.text;
-            this.summaryCallbackSpeech = event.finished
-              ? spoken.trim().slice(0, 512)
-              : (this.summaryCallbackSpeech + spoken).slice(0, 512);
+            this.summaryCallbackSpeech = (this.summaryCallbackSpeech + (event.rawText ?? event.text)).slice(-512);
             if (revokesSummaryCall(this.summaryCallbackSpeech)) this.summaryCallbackRequested = false;
           }
           this.lastHuman = Date.now();
