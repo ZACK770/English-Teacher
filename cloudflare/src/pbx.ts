@@ -358,8 +358,14 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     result = await startTranslation(b, progress, s, callId, customerId);
   } else if (route === "teachers" || route === "bots") result = await chooseTeacher(b, progress, s, p, callId, customerId, route === "bots");
   else result = ivrResponse(route, p, copy, s.projectPath);
-  if (result.goTo === extensionPath(s.projectPath, "/7") && s.systemPhone === SPEAKCALL_PHONE && canCallWithLessonSummary(env, p.PBXphone ?? "")) {
-    await b.saveContext(callId, { summary_callback_caller: await sha256Hex(normalizePhone(p.PBXphone)!) });
+  if (result.goTo === extensionPath(s.projectPath, "/7") && s.systemPhone === SPEAKCALL_PHONE) {
+    if ((route === "teachers" && path === extensionPath(s.projectPath, "/2/1")) ||
+        (route === "mode" && path === extensionPath(s.projectPath, "/2/2"))) {
+      await b.saveContext(callId, { primary_teacher_entry: true });
+    }
+    if (canCallWithLessonSummary(env, p.PBXphone ?? "")) {
+      await b.saveContext(callId, { summary_callback_caller: await sha256Hex(normalizePhone(p.PBXphone)!) });
+    }
   }
   const qaPhone = env.QA_PHONE_TRIAL_CALLER;
   if (qaPhone && route === "school" && result.goTo === extensionPath(s.projectPath, "/7") &&

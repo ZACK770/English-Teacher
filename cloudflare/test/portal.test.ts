@@ -2002,7 +2002,10 @@ describe("real learner portal", () => {
     { lead: "regular", context: {}, primary: true, config: "unavailable" },
     { lead: "regular", context: {}, primary: true, config: "missing" },
     { lead: "regular", context: {}, primary: true, config: "empty", basic: true },
-  ])("selects voice for a $lead call (primary=$primary, config=$config, basic=$basic)", async ({ context, primary, config, basic }) => {
+    { lead: "/2 teacher selection", context: {}, primary: true, config: "saved", option: "teachers" },
+    { lead: "/2 lesson type", context: {}, primary: true, config: "saved", option: "mode" },
+    { lead: "/2 teacher selection", context: {}, primary: true, config: "empty", option: "teachers" },
+  ])("selects voice for a $lead call (primary=$primary, config=$config, basic=$basic)", async ({ context, primary, config, basic, option }) => {
     const fault = primary && config !== "saved" && !basic;
     vi.useFakeTimers();
     const callId = "school-voice";
@@ -2016,8 +2019,21 @@ describe("real learner portal", () => {
       return Response.json(config === "saved" ? publishedMix : null);
     });
     if (config !== "missing") env.SCHOOL_VOICE_SETTINGS = { fetch: voiceSettings } as unknown as Fetcher;
-    await b.identifyCall("0500000001", callId, "ivr");
-    await b.saveContext(callId, { selected_bot: "student", quick_entry: "school", primary_teacher_entry: primary, ...context });
+    if (option) {
+      Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" });
+      const call = (route: string, path: string, selection: Record<string, string> = {}) => handleCallback(
+        new Request("https://x/v1/technoline/ivr/" + route + "?" + new URLSearchParams({
+          key: "cb", PBXcallId: callId, PBXnum: "0765673575", PBXextensionPath: path, PBXphone: "0500000001", ...selection,
+        })), env, settings(env), route);
+      const path = option === "teachers" ? "/2/1" : "/2/2";
+      expect((await call("main", "/", { isaacMain: "2" })).goTo).toBe("/2");
+      expect((await call("options", "/2", { isaacOptions: option === "teachers" ? "1" : "2" })).goTo).toBe(path);
+      expect((await call(option, path)).type).toBe("simpleMenu");
+      expect((await call(option, path, option === "teachers" ? { isaacBotChoice: "1" } : { isaacMode: "2" })).goTo).toBe("/7");
+    } else {
+      await b.identifyCall("0500000001", callId, "ivr");
+      await b.saveContext(callId, { selected_bot: "student", quick_entry: "school", primary_teacher_entry: primary, ...context });
+    }
     vi.spyOn(BusinessStore.prototype, "reserveCall").mockResolvedValue({ seconds: 240, mode: basic ? "basic" : "free" });
     const cascade = vi.spyOn(CascadeLive.prototype, "connect").mockResolvedValue();
     const gemini = vi.spyOn(GeminiLive.prototype, "connect").mockResolvedValue();
