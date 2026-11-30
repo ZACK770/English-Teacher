@@ -1,11 +1,58 @@
 import { describe,it,expect,vi } from 'vitest';
-import { channelFallbackPcm, YiddishChannel, yiddishPreview, yiddishVoices } from '../src/yiddish-channel';
+import { channelFallbackPcm, transcribeChannelTurn, YiddishChannel, yiddishPreview, yiddishVoices } from '../src/yiddish-channel';
 import { b64encode, wav } from '../src/audio';
 import type { Env } from '../src/env';
 import pilot from '../src/pbx-pilot-entry';
 const env={YIDDISH_TOOLS_API_KEY:'test-secret',PBX_PILOT_OPENROUTER_KEY:'test-model',YIDDISH_CHANNEL_TOKEN:'test-token'} as Env;
 describe('isolated Yiddish channel',()=>{
  it('has all nineteen voice choices',()=>expect(yiddishVoices).toHaveLength(19));
+ it('uses the independent transcription provider when the Yiddish channel gets a credit error',async()=>{
+  const mock=vi.spyOn(globalThis,'fetch')
+   .mockResolvedValueOnce(Response.json({error:{message:'Insufficient credits'}},{status:402}))
+   .mockResolvedValueOnce(Response.json({data:{id:'test-job'}}))
+   .mockResolvedValueOnce(Response.json({data:{status:'completed',output:{text:'איך וויל לערנען ייִדיש'}}}));
+  const fallback=vi.fn();
+  try{
+   const text=await transcribeChannelTurn(env,new Uint8Array(1600),new AbortController().signal,'gemini','yiddish',fallback);
+   expect(text).toBe('איך וויל לערנען ייִדיש');
+   expect(fallback).toHaveBeenCalledExactlyOnceWith('gemini_stt_402:credit_limit');
+   expect(mock.mock.calls.map(([url])=>url)).toEqual([
+    'https://openrouter.ai/api/v1/chat/completions',
+    'https://yiddish.tools/api/v1/transcriptions',
+    'https://yiddish.tools/api/v1/generations/test-job',
+   ]);
+   expect(new Headers(mock.mock.calls[1][1]?.headers).get('Authorization')).toBe('Bearer test-secret');
+  }finally{mock.mockRestore();}
+ });
+ it.each([
+  ['a different channel','other-channel',env.YIDDISH_TOOLS_API_KEY,false],
+  ['no fallback key','yiddish',undefined,false],
+  ['a disconnected caller','yiddish',env.YIDDISH_TOOLS_API_KEY,true],
+ ])('does not start a paid fallback on a credit error with %s',async(_,channel,key,disconnected)=>{
+  const controller=new AbortController();
+  const mock=vi.spyOn(globalThis,'fetch').mockImplementationOnce(async()=>{
+   if(disconnected)controller.abort();
+   return Response.json({error:{message:'Insufficient credits'}},{status:402});
+  });
+  const fallback=vi.fn();
+  try{
+   await expect(transcribeChannelTurn({...env,YIDDISH_TOOLS_API_KEY:key},new Uint8Array(1600),controller.signal,'gemini',channel,fallback))
+    .rejects.toThrow('gemini_stt_402:credit_limit');
+   expect(mock).toHaveBeenCalledOnce();
+   expect(fallback).not.toHaveBeenCalled();
+  }finally{mock.mockRestore();}
+ });
+ it('reuses the Yiddish Tools comparison instead of submitting a second paid transcription',async()=>{
+  const mock=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(Response.json({error:{message:'Insufficient credits'}},{status:402}));
+  const fallback=vi.fn();
+  const comparison=Promise.resolve('ווי גייט עס דיר?');
+  try{
+   await expect(transcribeChannelTurn(env,new Uint8Array(1600),new AbortController().signal,'gemini','yiddish',fallback,comparison))
+    .resolves.toBe('ווי גייט עס דיר?');
+   expect(fallback).toHaveBeenCalledOnce();
+   expect(mock).toHaveBeenCalledOnce();
+  }finally{mock.mockRestore();}
+ });
  it('persists only channel settings without returning the token',async()=>{
   const values=new Map();const channel=new YiddishChannel({storage:{get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>values.set(k,v)}} as unknown as DurableObjectState,env);
   const result=await channel.fetch(new Request('https://internal.invalid/settings',{method:'PUT',body:JSON.stringify({voice:'mottel',token:'new-secret-token',speechKey:'private-speech-key',modelKey:'private-model-key'})}));expect(result.status).toBe(200);expect(await result.json()).toMatchObject({voice:'mottel',configured:true});
