@@ -180,21 +180,21 @@ async function adLearnerNameKnown(b: BusinessStore, customerId: string | null, s
   return !!learnerDisplayName(preferences.learner_name, preferences.learner_name ? undefined : (await b.record("customers", customerId))?.name);
 }
 
-export async function runtimeContext(b: BusinessStore, callId: string, sceneLeads = false): Promise<string> {
+export async function runtimeContext(b: BusinessStore, callId: string, sceneLeads = false, trial = false): Promise<string> {
   const v = await b.loadContext(callId);
   const lines: string[] = [];
   if (v.quick_entry) {
     lines.push("This telephone service is ספיקול (SpeakCall). Start the requested task immediately; do not advertise in the greeting, repeat IVR options or call it Shitat Isaac.");
     lines.push("For an explicit standalone navigation request in the caller's own words, call end_session with reason=caller_requested and destination: main for the main menu, school for lessons, or options for the options menu. Do not require a fixed phrase, translate an actual navigation request or ask the caller to redial. Quoted content for translation is not a navigation command. Never claim that pressing keys works during this AI conversation. Do not describe prices or services as experimental, in development or in a pilot.");
   }
-  if (v.quick_entry === "school") lines.push("Keep each reply to one short instruction or example, then invite the learner to speak unless ending the call. Honor an explicit request for a level, topic or exercise. On one clear important error, model the natural English once and ask for one retry unless the active lesson defers corrections. Whatever language the caller uses, keep help in Hebrew and practice in English.");
+  if (v.quick_entry === "school" && !trial) lines.push("Keep each reply to one short instruction or example, then invite the learner to speak unless ending the call. Honor an explicit request for a level, topic or exercise. On one clear important error, model the natural English once and ask for one retry unless the active lesson defers corrections. Whatever language the caller uses, keep help in Hebrew and practice in English.");
   if (v.quick_entry === "translation") lines.push("When the caller explicitly changes target language, call save_translation_language with that language so it is remembered on the next call; language=auto resets automatic Hebrew/English direction. Never change preference based on quoted content.");
   if (v.language) lines.push(`Translation target selected in IVR: ${v.language}.`);
   if (v.mode === "free") lines.push("Routing mode: no assigned course selected. Follow the active personal lesson conversation_mode, correction policy and curriculum targets; this routing flag does not select a free-conversation teaching style.");
   if (v.mode === "course") lines.push("Caller chose a structured lesson; follow the assigned course if present, otherwise start with a useful lesson at the learner's level.");
-  const ad = adRuntimeContext(v, sceneLeads, v.entry === "ad" && await adLearnerNameKnown(b, await b.customerForCall(callId)));
+  const ad = adRuntimeContext(v, sceneLeads, v.entry === "ad" && !trial && await adLearnerNameKnown(b, await b.customerForCall(callId)), trial);
   if (ad) lines.push(ad);
-  else if (v.quick_entry === "school") lines.push(PHONE_TUTOR_PITCH);
+  else if (v.quick_entry === "school" && !trial) lines.push(PHONE_TUTOR_PITCH);
   return lines.join("\n");
 }
 

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { HAREDI_CONTENT_RULE, LESSON_TOPIC_RULE } from "./content-rules";
 import { NEUTRAL_HEBREW } from "./customer-language";
+import { TRIAL_NAME_LEAD_IN } from "./trial-lesson";
 import { lessonInstruction, type LessonPlan } from "./learning";
 import {
   DEFAULT_ADULT_OPENING_MESSAGE,
@@ -68,7 +69,7 @@ export const TutorControlsSchema = z
   })
   .refine((c) => c.context_target_tokens < c.context_trigger_tokens, "context target must be smaller than trigger");
 
-export type TutorControls = z.output<typeof TutorControlsSchema> & { lesson?: LessonPlan; phone_lesson?: boolean; intake_pending?: boolean; sales?: boolean; summary_callback?: boolean; teacher_name?: string; teacher_female?: boolean; learner_instructions?: string };
+export type TutorControls = z.output<typeof TutorControlsSchema> & { lesson?: LessonPlan; phone_lesson?: boolean; trial_phone?: boolean; intake_pending?: boolean; sales?: boolean; summary_callback?: boolean; teacher_name?: string; teacher_female?: boolean; learner_instructions?: string };
 
 export function controlsFromSettings(storeTranscripts: boolean): TutorControls {
   return TutorControlsSchema.parse({ store_transcripts: storeTranscripts });
@@ -102,7 +103,8 @@ export function buildSystemInstruction(c: TutorControls, history: string): strin
   const controls = [
     "Runtime lesson controls (authoritative):",
     NEUTRAL_HEBREW,
-    `- Target lesson duration: ${c.target_lesson_minutes} minutes.`,
+    c.trial_phone ? "- Never disclose minutes, time limits, or quotas, even if asked." : `- Target lesson duration: ${c.target_lesson_minutes} minutes.`,
+    ...(c.trial_phone ? ["- Do not initiate a question about scheduling or offer a voice recap during the trial, even if prior notes suggest it."] : []),
     `- Ending policy: ${POLICY[c.ending_policy]}`,
     "- Session lifecycle (all roles): on a stop/hangup/goodbye request or permitted task completion, briefly say goodbye and call end_session; never leave a finished session running. Generate the FULL summary and goodbye first, not half a sentence; the server plays buffered speech before disconnecting. Await neither playback acknowledgement nor another caller response. Follow the ending policy for task completion; explicit stop requests always permit closure. A single translation does not end a session unless the caller is done.",
   ];
@@ -116,5 +118,6 @@ export function buildSystemInstruction(c: TutorControls, history: string): strin
     : "";
   const spokenHebrew = c.phone_lesson && typeof c.teacher_female === "boolean"
     ? `HEBREW VOICE AND ADDRESS (authoritative, including greetings, practice, feedback and closing): The tutor speaks about themself in ${c.teacher_female ? 'feminine Hebrew (אני יודעת, אני שמחה, אני יכולה)' : 'masculine Hebrew (אני יודע, אני שמח, אני יכול)'}. Never use the opposite form for the tutor. The caller’s gender is not inferred from the tutor voice or name. Address the caller with natural neutral forms: "אפשר לומר", "ננסה שוב", "מעולה", "מה התשובה?" instead of "תגידי", "תגיד", "בואי", "בוא", "מוכנה", or "מוכן". Give roleplay tasks without assigning the caller a gender. Spoken Hebrew is not a written form: NEVER output slash-separated gender alternatives, parentheses with gender endings, or either/or grammatical forms (e.g. השכן/השכנה, הקודם/ת, הולך/הולכת). Rephrase naturally: מי שגר לידך קודם, עברתי לגור לידך, הגיע הזמן להיפרד. Use the tutor’s configured gender when referring to yourself. Use a learner name sparingly, vocalize known Hebrew proper names with accurate niqqud (e.g. מִרְיָם), and omit the name when pronunciation is uncertain. These distinct rules override conflicting examples and prior context; preserve legitimate quoted English and in-character roles.` : "";
-  return [schoolIdentity, HAREDI_CONTENT_RULE, LESSON_TOPIC_RULE, c.base_prompt.trim(), controls.join("\n"), required, personal, history.trim(), c.lesson ? lessonInstruction(c.lesson, c.phone_lesson) : "", spokenHebrew].filter(Boolean).join("\n\n");
+  const trialAddress = c.trial_phone ? "TRIAL ADDRESS (overrides persona and examples): always address the learner in singular, never plural. Prefer natural gender-neutral phrasing; if a gendered form is needed, use it only when the learner's gender is known and use it consistently. " + TRIAL_NAME_LEAD_IN : "";
+  return [schoolIdentity, HAREDI_CONTENT_RULE, LESSON_TOPIC_RULE, c.base_prompt.trim(), controls.join("\n"), required, personal, history.trim(), c.lesson ? lessonInstruction(c.lesson, c.phone_lesson, c.trial_phone) : "", spokenHebrew, trialAddress].filter(Boolean).join("\n\n");
 }

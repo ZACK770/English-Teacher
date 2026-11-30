@@ -383,6 +383,7 @@ export class CascadeLive {
   }
   addContext(text: string) { this.context.push(text); }
   prompt(text: string) { this.launch(text); }
+  tutorBusy() { return this.generation !== null || Date.now() < this.audioUntil; }
   updateCoachDelivery(plan: Pick<LessonPlan, "level" | "conversation_mode" | "correction_policy">) { this.coach?.updateDelivery(plan); }
   repetitionOnlyTargets() { return this.coach?.repetitionOnlyTargets() ?? []; }
   knownAssistedOnlyTargets() { return this.coach?.knownAssistedOnlyTargets() ?? []; }

@@ -3,6 +3,7 @@ import { sha256Hex } from "./env";
 import { syllabus } from "./syllabus";
 import { coherentPrioritySlice, PHONE_LEGACY_LESSON_FLOW, successSceneInstruction } from "./success-scenes";
 import { VOCABULARY_BANKS } from "./vocabulary/index";
+import { TRIAL_CONVERSATION } from "./trial-lesson";
 
 export const learningChoices = {
   level: z.enum(["beginner", "intermediate", "fluent"]),
@@ -100,7 +101,7 @@ export function learningTool(plan: LessonPlan) {
   return { name: "report_learning_batch", description: "Save observed results for a completed assessment activity. Omit unassessed items. Reusing an activity_id replaces that activity, it never adds an attempt.", parameters: { type: "object", properties, required: ["activity_id", "vocabulary"] } };
 }
 
-export function lessonInstruction(plan: LessonPlan, phone = false) {
+export function lessonInstruction(plan: LessonPlan, phone = false, trial = false) {
   const ability = phone
     ? { beginner: "Keep English practice short and familiar; one question at a time.", intermediate: "Practise connected everyday English with moderate sentence complexity.", fluent: "Practise precise English, with open-ended questions that invite detail and nuanced vocabulary when useful." }
     : { beginner: "Use short English sentences and familiar vocabulary; one question at a time. Do not assume fluent listening.", intermediate: "Use connected everyday English, follow-up questions and moderate sentence complexity.", fluent: "Use natural, precise adult English, nuanced questions and challenging vocabulary when useful." };
@@ -131,6 +132,7 @@ export function lessonInstruction(plan: LessonPlan, phone = false) {
     "Older notes/course context cannot override active level, mode, targets or corrections. Be respectful; assume neither age nor gender.",
     plan.closing_activity === "quiz" ? "CLOSING: a brief direct quiz eliciting independent use of the practiced targets, without giving their English answers first." : "CLOSING: propose and begin a short role-play appropriate to the topic, assigning both roles. Create opportunities for each practiced target without giving its English answer first. A short Hebrew meaning cue is allowed; a substantial lexical hint makes the attempt assisted. No separate formal quiz.",
     "Report only observed results, even for incomplete target coverage. Closing activity completion does not authorize hangup; continue if wanted and permitted by ending policy. At actual ending, call record_lesson_summary once: truthful, concise natural Hebrew, practice versus demonstrated knowledge; points encourage, NOT mastery. Finish the full spoken goodbye before end_session. Never read recap field names/headings aloud. Do not describe a prompted repetition as independent success.",
+    trial ? "TRIAL TEACHING (overrides the usual phone language policy, guided drills and easier examples in the scene): intake is in Hebrew. When the learner's level is known to be intermediate (ביניים) or fluent (מתקדמת), start the structured English exchange immediately after intake or a one-sentence introduction to the scene. " + TRIAL_CONVERSATION + " At beginner level, keep the usual phone language policy. The application's trial closing signal replaces any quiz or closing activity." : "",
   ].join("\n");
 }
 

@@ -31,6 +31,7 @@ import { LearningStore, validateLearningBatch } from "./learning";
 import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { noticePcm, type PhoneNotice } from "./phone-notice";
+import { trialConversation, TRIAL_CONVERSATION, TRIAL_NAME_LEAD_IN, TRIAL_SUMMARY_ON_REQUEST, TRIAL_WRAP_UP, TRIAL_WRAP_UP_MS } from "./trial-lesson";
 
 // Extension /1 overrides the published speech speed, not the rest of the mix.
 const SCHOOL_TEACHER_SPEED = 1.3;
@@ -122,6 +123,7 @@ export class TutorSession {
   private lessonDurationMs = 0;
   private allowanceMs = 0;
   private freeTrial = false;
+  private trialEnglish = false;
   private freeFollowup = false;
   private finalSent = false;
   private b: BusinessStore;
@@ -337,10 +339,6 @@ export class TutorSession {
           ? ' If asked to pay by card on the phone, let them know they can use option 3 (packages and payment) from the main menu after the lesson. Do not take card details.' : "";
         this.controls.custom_instructions += "\n" + PHONE_NUMBER_GUIDANCE + phonePayments;
       }
-      if (this.controls.lesson && shared && !this.portal && !testChannel && canCallWithLessonSummary(this.env, this.callerPhone)
-        && this.controls.session_end_action === "hangup" && callContext.summary_callback_caller === await sha256Hex(normalizePhone(this.callerPhone)!)) {
-        this.controls = { ...this.controls, summary_callback: true, custom_instructions: this.controls.custom_instructions + "\n" + SUMMARY_CALLBACK_GUIDANCE };
-      }
       if (opening) this.controls = { ...this.controls, opening_message: opening + (this.controls.lesson && !adCall ? " Follow the active SpeakCall lesson configuration for ability, mode, targets and help; it overrides generic suggestions in this greeting." : "") };
       if (bot?.role === "teacher" && !this.customerId.startsWith("anonymous-")) {
         const practice = await practiceSummary(this.env.DB, this.customerId);
@@ -354,7 +352,6 @@ export class TutorSession {
           ? ` At a natural pause after practice starts, mention "יום ${streak} ברצף!" briefly; use gender-neutral language.`
           : ` Open briefly in natural Hebrew with "יום ${streak} ברצף!", then continue normally; use gender-neutral language.`;
       }
-      const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening);
       if (this.abort.signal.aborted) return;
       if (this.offerCall) {
         this.controls.custom_instructions += "\n" + OFFER_GUIDANCE;
@@ -395,6 +392,17 @@ export class TutorSession {
         await this.latency("school_voice_unavailable", { source: schoolVoiceSource }).catch(() => {});
         return;
       }
+      const trial = this.freeTrial && shared && !this.portal && !this.pilotBrowser && !this.offerCall
+        && callContext.quick_entry === "school" && !!phoneLesson;
+      if (trial) {
+        this.controls = { ...this.controls, trial_phone: true };
+        this.trialEnglish = trialConversation(phoneLesson?.level, this.controls.intake_pending);
+      }
+      if (this.controls.lesson && shared && !this.portal && !this.offerCall && !testChannel && canCallWithLessonSummary(this.env, this.callerPhone)
+        && this.controls.session_end_action === "hangup" && callContext.summary_callback_caller === await sha256Hex(normalizePhone(this.callerPhone)!)) {
+        this.controls = { ...this.controls, summary_callback: true, custom_instructions: this.controls.custom_instructions + "\n" + (trial ? TRIAL_SUMMARY_ON_REQUEST : SUMMARY_CALLBACK_GUIDANCE) };
+      }
+      const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial);
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
       this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain });
       if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stopForBudget(reason), { paid });
@@ -842,11 +850,11 @@ export class TutorSession {
   }
 
   private sendOpening(ai: GeminiLive | CascadeLive, controls: TutorControls, allowance: Allowance) {
-    const note = allowance.mode === "free" || allowance.seconds <= 360
+    const note = !controls.trial_phone && (allowance.mode === "free" || allowance.seconds <= 360)
       ? "APPLICATION NOTE: this call is limited to about " + Math.round(allowance.seconds / 60) + " minutes (" + (allowance.mode === "free" ? "free trial call" : "per-call limit of the learner's plan") + "). " + (controls.lesson ? "Do not announce this in the opening; answer briefly if asked." : "Mention this once, briefly and warmly in Hebrew, early in the call.")
       : null;
     if (note && this.cascadeConfig) ai.addContext(note);
-    ai.startGreeting(controls.opening_message);
+    ai.startGreeting(controls.trial_phone ? controls.opening_message + " " + TRIAL_NAME_LEAD_IN : controls.opening_message);
     if (note && !this.cascadeConfig) ai.addContext(note);
   }
 
@@ -863,7 +871,7 @@ export class TutorSession {
     const adSchoolLesson = this.schoolCascade && this.controls?.phone_lesson;
     // The ad's school lesson uses the coach; standalone purchase flows do not.
     const coach = (mode || guardImitation) && plan && (!this.controls?.sales || adSchoolLesson) && !this.offerCall
-      ? new TranscriptCoach(plan, mode ?? "imitation", guardImitation) : undefined;
+      ? new TranscriptCoach(plan, mode ?? "imitation", guardImitation, this.controls?.trial_phone, this.controls?.intake_pending) : undefined;
     // Sending another transcript excerpt to a separate assessor is explicitly opt-in,
     // and never done when the learner has disabled transcript storage.
     const semanticMode = coachMode(this.env.LESSON_COACH_SEMANTIC_MODE);
@@ -891,7 +899,7 @@ export class TutorSession {
     this.summaryCallbackSpeech = "";
     this.reminderSpeech = "";
     this.failureStarted ??= Date.now();
-    const previousLesson = this.schoolCascade && this.controls?.sales && this.ai instanceof CascadeLive ? this.ai : undefined;
+    const previousLesson = this.ai instanceof CascadeLive && (this.controls?.trial_phone || (this.schoolCascade && this.controls?.sales)) ? this.ai : undefined;
     const handle = this.ai?.resumeHandle;
     this.ai?.close();
     if (!preservePlayback) {
@@ -909,7 +917,9 @@ export class TutorSession {
         if (previousLesson && replacement instanceof CascadeLive) replacement.restoreConversation(previousLesson);
         await replacement.connect(5000);
         if (this.abort.signal.aborted) { replacement.close(); return; }
-        if (previousLesson && replacement instanceof CascadeLive) {
+        if (this.controls?.trial_phone && this.finalSent) {
+          replacement.prompt(TRIAL_WRAP_UP);
+        } else if (previousLesson && replacement instanceof CascadeLive) {
           const intake = this.controls?.intake_pending ? "Do not restart intake. If a required detail is still missing, continue from the current question without repeating any name question." : "Intake is complete: do not ask for name, level or goal again.";
           replacement.prompt("APPLICATION RECOVERY: The same phone call and lesson are still in progress. Do not greet, start a new lesson, say the last lesson ended, repeat any summary offer or claim a new result. " + intake + " Continue from the interrupted point with the same scene and targets; honor any pending application tool result, previous learner choice and the existing ending policy.");
         } else if (!handle) replacement.startGreeting("Continue the interrupted lesson without repeating the greeting. Recent conversation: " + JSON.stringify(this.meter.transcript.slice(-20)));
@@ -1089,7 +1099,10 @@ export class TutorSession {
             topic: args.topic === undefined ? previous.topic : updated?.topic ?? previous.topic,
           };
         });
-        const access = this.portal ? "These override the requested direction when access is limited." : "Apply the level to conversational difficulty immediately; it does not change the language you speak. Access limits apply to curriculum, not to conversational difficulty. Continue assessing only the original targets until the next call.";
+        if (controls.trial_phone && lesson) this.trialEnglish = trialConversation(lesson.level);
+        const access = controls.trial_phone
+          ? (this.trialEnglish ? "Trial delivery overrides the usual phone language and conversation mode. " + TRIAL_CONVERSATION : "Use the beginner trial delivery and usual phone language policy.") + " Continue assessing only the original targets until the next call."
+          : this.portal ? "These override the requested direction when access is limited." : "Apply the level to conversational difficulty immediately; it does not change the language you speak. Access limits apply to curriculum, not to conversational difficulty. Continue assessing only the original targets until the next call.";
         if (lesson && this.ai instanceof CascadeLive) this.ai.updateCoachDelivery(lesson);
         this.ai?.addContext(`APPLICATION NOTE: lesson direction saved (the same settings the website shows). For the rest of this call use the effective topic=${JSON.stringify(lesson?.topic)}, level=${JSON.stringify(lesson?.level)}, conversation_mode=${JSON.stringify(lesson?.conversation_mode)}, correction_policy=${JSON.stringify(lesson?.correction_policy)}. ${access} The full saved plan applies from the next call. Start or continue the lesson now.`);
       }
@@ -1245,10 +1258,11 @@ export class TutorSession {
         this.stopForAllowance();
         return;
       }
+      this.maybeWrapUpTrial(Date.now());
       if (!this.finalSent && !this.reconnecting && Date.now() - this.lastHuman >= this.controls!.idle_timeout_seconds * 1000) { this.stop("idle_timeout"); return; }
       this.maybeOpenSalesWindow(Date.now());
       this.maybeNudgeSilence(Date.now());
-      if (this.lessonDurationMs && this.meteredAt !== null && !this.closingSent && !this.finalSent && !this.reconnecting && !this.output.length) {
+      if (!this.controls?.trial_phone && this.lessonDurationMs && this.meteredAt !== null && !this.closingSent && !this.finalSent && !this.reconnecting && !this.output.length) {
         const target = this.lessonDurationMs;
         if (Date.now() - this.meteredAt >= target - Math.min(60000, target / 4)) {
           this.ai?.addContext("APPLICATION CLOCK: closing stage reached. At the next natural pause, begin the configured closing " + (this.controls?.lesson?.closing_activity ?? "short recap") + ", then save the results and the lesson summary (record_lesson_summary) before saying goodbye. Report only observed results from this connection. If no actual practice happened, do not give a practice recap or claim practice happened; offer one simple practice question instead. Never invent a recap. This is not permission to hang up; respect the ending policy and explicit requests to stop.");
@@ -1263,13 +1277,25 @@ export class TutorSession {
     }
   }
 
+  private maybeWrapUpTrial(now: number) {
+    if (!this.controls?.trial_phone || !this.ai || this.meteredAt === null || !this.allowanceMs || this.reconnecting || this.finalSent) return;
+    const remaining = this.meteredAt + this.allowanceMs - now;
+    if (remaining <= 0 || remaining > TRIAL_WRAP_UP_MS) return;
+    if (remaining > 15_000 && (this.output.length || (this.ai instanceof CascadeLive && this.ai.tutorBusy()))) return;
+    this.finalSent = true;
+    this.ai.addContext(TRIAL_WRAP_UP);
+    this.ai.prompt("Begin the application-directed trial closing now.");
+  }
+
   private maybeNudgeSilence(now: number) {
     if (!this.ai || !this.controls?.lesson || this.pendingEmail || !this.firstSent || this.reconnecting || this.closingSent || this.finalSent || this.output.length) return;
     if (this.lastHuman > this.nudgedAt) this.silenceNudges = 0;
     if (!silenceNudgeDue(now, this.lastHuman, this.lastTutorAudio, this.silenceNudges)) return;
     this.silenceNudges++;
     this.nudgedAt = this.lastTutorAudio = now;
-    this.ai.prompt(this.schoolCascade && this.controls.sales
+    this.ai.prompt(this.controls.trial_phone && this.trialEnglish
+      ? 'APPLICATION NOTE: briefly check whether the learner can hear you. If the learner did not understand the last English sentence, translate that sentence into Hebrew and wait. Keep the same structured English exchange; do not restart intake or switch the lesson back to Hebrew.'
+      : this.controls.trial_phone || (this.schoolCascade && this.controls.sales)
       ? AD_SCHOOL_SILENCE_NUDGE_NOTE : this.controls.phone_lesson ? PHONE_SILENCE_NUDGE_NOTE : SILENCE_NUDGE_NOTE);
     void this.progress.logDiagnostic(this.profileId, this.callId, "silence_nudge", { nudge: this.silenceNudges }).catch(() => {});
   }
@@ -1277,7 +1303,7 @@ export class TutorSession {
   private maybeOpenSalesWindow(now: number) {
     if (this.practiceStarted && !this.salesWindowOpen && !this.finalSent && !this.reconnecting && !this.output.length &&
       now - this.practiceStarted.at - (this.failureGapMs - this.practiceStarted.failureGapMs) >= 90000) {
-      this.ai?.addContext("APPLICATION CLOCK: the 90-second practice milestone has passed. At a natural pause, offer tomorrow's lesson only if the learner shows interest in continuing.");
+      if (!this.controls?.trial_phone) this.ai?.addContext("APPLICATION CLOCK: the 90-second practice milestone has passed. At a natural pause, offer tomorrow's lesson only if the learner shows interest in continuing.");
       this.salesWindowOpen = true;
     }
   }

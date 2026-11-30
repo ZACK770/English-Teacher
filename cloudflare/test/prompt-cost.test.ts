@@ -109,4 +109,17 @@ describe("compact application instruction contracts", () => {
     expect(returning).toContain("Returning caller: skip the introductory questionnaire");
     expect(returning).not.toContain("Ask nothing else before practice");
   });
+
+  it("gives the phone trial precedence over scene defaults without soliciting scheduling", () => {
+    const ad = adRuntimeContext({ entry: "ad", ad_new_caller: true }, true, false, true);
+    const prompt = buildSystemInstruction({ ...controls, phone_lesson: true, trial_phone: true }, ad);
+    expect(prompt).toContain("עוד רגע מתחילים לדבר אנגלית");
+    expect(prompt).toContain("Then ask the configured soft, gender-neutral name question once");
+    expect(prompt).toContain("always address the learner in singular, never plural");
+    expect(prompt).toContain("Never disclose minutes, time limits, or quotas");
+    expect(prompt).toContain("overrides the usual phone language policy, guided drills and easier examples");
+    expect(prompt).toContain("translate the exact sentence they did not understand into Hebrew");
+    expect(ad).toContain("Only use schedule_next_lesson if the learner directly asks");
+    expect(ad).not.toContain("באיזו שעה נוח להמשיך מחר");
+  });
 });
