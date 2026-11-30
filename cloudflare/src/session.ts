@@ -35,6 +35,8 @@ import { trialConversation, TRIAL_CONVERSATION, TRIAL_NAME_LEAD_IN, TRIAL_SUMMAR
 
 // Extension /1 overrides the published speech speed, not the rest of the mix.
 const SCHOOL_TEACHER_SPEED = 1.3;
+const RADIO_PREBUFFER_FRAMES = 100;
+const RADIO_MAX_FRAMES = 300;
 const LEGACY_SCHOOL_TEACHER_COACH_MODE = undefined;
 const SCHOOL_TEACHER_COACH_MODE: ReturnType<typeof coachMode> = "active";
 
@@ -197,6 +199,50 @@ export class TutorSession {
     this.ai?.close();
   }
 
+  private async relayRadio(url: string) {
+    const response = await fetch(url, { signal: this.abort.signal });
+    if (!response.ok || !response.body) throw new Error("Radio relay unavailable");
+    const reader = response.body.getReader();
+    const frames: Uint8Array[] = [];
+    let rest = new Uint8Array(0);
+    let ended = false;
+    const pull = (async () => {
+      try {
+        while (!this.abort.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const data = concat([rest, value]);
+          let offset = 0;
+          for (; offset + FRAME_BYTES <= data.length; offset += FRAME_BYTES) frames.push(data.slice(offset, offset + FRAME_BYTES));
+          rest = data.slice(offset);
+          if (frames.length > RADIO_MAX_FRAMES) frames.splice(0, frames.length - RADIO_MAX_FRAMES);
+        }
+      } finally {
+        ended = true;
+      }
+    })();
+    const drain = (async () => {
+      while (await this.input.next(this.abort.signal) !== null) { /* Callers do not talk to the radio. */ }
+    })();
+    try {
+      while (!ended && frames.length < RADIO_PREBUFFER_FRAMES) await sleep(FRAME_MS, this.abort.signal);
+      let next = Date.now();
+      while (!(ended && !frames.length)) {
+        next += FRAME_MS;
+        await sleep(Math.max(0, next - Date.now()), this.abort.signal);
+        this.sendAudio(frames.shift() ?? SILENCE_FRAME);
+      }
+      this.reason ||= "radio_stream_ended";
+    } catch (error) {
+      if (!this.abort.signal.aborted) throw error;
+    } finally {
+      await reader.cancel().catch(() => {});
+      await pull.catch(() => {});
+      this.input.end();
+      await drain.catch(() => {});
+    }
+  }
+
   async run(raw: string, requestedProfile: string | null, shared: boolean) {
     let claimed = false;
     let reserved = false;
@@ -263,8 +309,10 @@ export class TutorSession {
       }
       this.callerPhone = this.portal ? "" : start.caller;
       this.leaseCallId = start.callId;
-      if (this.s.radioStreams[profileId]) {
-        throw new Error("This test endpoint currently supports teachers and translators only");
+      const radio = this.s.radioStreams[profileId];
+      if (radio) {
+        await this.relayRadio(radio);
+        return;
       }
       claimed = await this.progress.claimCall(start.callId, profileId, this.ownerId);
       if (!claimed) {
