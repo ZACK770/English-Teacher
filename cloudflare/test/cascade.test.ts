@@ -308,6 +308,46 @@ describe("isolated Technoline cascade", () => {
       vi.useRealTimers();
     }
   });
+  it.each([["שלום.", "he", false], ["Hello.", "en", true]] as const)("tries Soniox for %s before Google", async (text, language, refused) => {
+    const pcm = Uint8Array.of(1, 0, 2, 0);
+    const order: string[] = [];
+    const request = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.includes("inworld")) {
+        order.push("inworld");
+        return new Response(null, { status: 429, headers: { "Retry-After": "2" } });
+      }
+      if (url.includes("tts-rt.soniox")) {
+        order.push("soniox");
+        expect(init.headers).toMatchObject({ Authorization: "Bearer mock-stt" });
+        expect(JSON.parse(String(init.body))).toMatchObject({
+          text, language, model: "tts-rt-v2", voice: "Adrian", audio_format: "pcm_s16le", sample_rate: 24000,
+        });
+        return refused ? new Response(null, { status: 429 }) : new Response(pcm);
+      }
+      return sse({ choices: [{ delta: { content: text } }] });
+    });
+    const speak = vi.fn(async () => { order.push("google"); return pcm; });
+    const report = vi.fn();
+    const engine = new CascadeLive({ ...config, fallbackVoices: [
+      { provider: "soniox", voice: "Adrian" }, { provider: "google", voice: "en-US-Standard-J" },
+    ] }, {}, request as typeof fetch, undefined, undefined, undefined, { speak, report });
+    try {
+      engine.startGreeting("Hello");
+      const events = [];
+      for (let i = 0; i < 10; i++) {
+        const event = await engine.next();
+        events.push(event);
+        if (event.type === "turn_complete" || event.type === "closed") break;
+      }
+      expect(events).toContainEqual({ type: "audio", pcm24k: pcm });
+      expect(order).toEqual(refused ? ["inworld", "soniox", "google"] : ["inworld", "soniox"]);
+      expect(report).toHaveBeenCalledWith(refused ? "google" : "soniox", "tts_fallback_selected");
+      if (refused) expect(speak).toHaveBeenCalledWith(text, expect.any(AbortSignal), "en-US-Standard-J");
+    } finally {
+      engine.close();
+    }
+  });
+
   it.each([["HTTP", 429], ["SSE", 429], ["HTTP", 503], ["SSE", 502]] as const)("tries a different model on %s %i without restarting speech or losing tool calls", async (format, code) => {
     const primary = format === "SSE" ? sse({ provider: "Google AI Studio", error: { code } })
       : code === 429 ? undefined : new Response(null, { status: code });

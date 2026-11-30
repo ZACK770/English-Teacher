@@ -2,6 +2,7 @@ import { spokenHebrewText } from "./spoken-hebrew";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
 import { b64decode, concat, meanSquare } from "./audio";
 import { synthesizeGoogleStandard } from "./pbx-pilot-google";
+import { estimateSonioxSpeechUsd, synthesizeSoniox, type FallbackVoice } from "./tts-fallback";
 import type { PilotInterruption } from "./env";
 import { AsyncQueue, sleep } from "./async";
 import type { GeminiEvent, ToolCall } from "./gemini";
@@ -16,6 +17,8 @@ export type CascadeConfig = {
   openrouterKey: string;
   inworldKey: string;
   googleKey?: string;
+  fallbackGoogleKey?: string;
+  fallbackVoices?: FallbackVoice[];
   interruption?: PilotInterruption;
   endpointMs?: number;
   tuning?: TurnTuning;
@@ -41,8 +44,8 @@ type GeneratedTool = { id: string; type: "function"; function: { name: string; a
 type CascadeFallback = {
   reply?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
   transcribe?: (pcm: Uint8Array, signal: AbortSignal) => Promise<string>;
-  speak?: (text: string, signal: AbortSignal) => Promise<Uint8Array>;
-  report: (provider: "soniox" | "inworld" | "whisper", reason: string) => void;
+  speak?: (text: string, signal: AbortSignal, voice?: string) => Promise<Uint8Array>;
+  report: (provider: "soniox" | "inworld" | "whisper" | "google", reason: string) => void;
 };
 
 // Acoustic evidence alone needs sustained sound; recognized speech may interrupt sooner.
@@ -135,7 +138,7 @@ export class CascadeLive {
   private whisperSilenceBytes = 0;
   private whisperPending = 0;
   private whisperQueue = Promise.resolve();
-  private googleFallback = false;
+  private speechFallbackIndex: number | null = null;
 
   private get adaptive() {
     return this.config.interruption === "adaptive" || this.config.interruption === "adaptive_clear";
@@ -703,25 +706,35 @@ export class CascadeLive {
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
       this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     };
-    if (this.config.googleKey) {
-      const pcm24k = await synthesizeGoogleStandard(
-        this.request, this.config.googleKey, this.config.voice, text,
-        AbortSignal.any([signal, AbortSignal.timeout(12000)]), this.config.speed,
-      );
-      if (signal.aborted) return;
-      this.events.push({ type: "usage", usage: { cascade_tts_usd: Array.from(text).length * 4 / 1_000_000 } });
-      emitAudio(pcm24k);
-      return;
+    const configured = this.config.fallbackVoices;
+    const voices = configured?.filter(v => !this.config.googleKey || v.provider !== "google" || v.voice !== this.config.voice);
+    const legacy = configured === undefined && !this.config.googleKey ? this.fallback?.speak : undefined;
+    const canFallback = !!(voices?.length || legacy);
+    if (this.speechFallbackIndex === null && this.config.googleKey) {
+      try {
+        const pcm24k = await synthesizeGoogleStandard(
+          this.request, this.config.googleKey, this.config.voice, text,
+          AbortSignal.any([signal, AbortSignal.timeout(12000)]), this.config.speed,
+        );
+        if (signal.aborted) return;
+        this.events.push({ type: "usage", usage: { cascade_tts_usd: Array.from(text).length * 4 / 1_000_000 } });
+        emitAudio(pcm24k);
+        return;
+      } catch (error) {
+        if (signal.aborted) return;
+        if (!canFallback) throw error;
+        this.speechFallbackIndex = -1;
+        this.fallback?.report("google", "google_tts_primary_failed");
+      }
     }
-    const backup = this.fallback?.speak;
-    if (!this.googleFallback) {
+    if (this.speechFallbackIndex === null) {
       for (let attempt = 0; ; attempt++) {
         let played = false;
         let retryDelay = 350;
         const firstAudio = new AbortController();
-        const timeout = backup ? setTimeout(() => firstAudio.abort(), 4000) : undefined;
+        const timeout = canFallback ? setTimeout(() => firstAudio.abort(), 4000) : undefined;
         try {
-          const requestSignal = backup ? AbortSignal.any([signal, firstAudio.signal]) : signal;
+          const requestSignal = canFallback ? AbortSignal.any([signal, firstAudio.signal]) : signal;
           const response = await this.request(SPEECH_URL, {
             method: "POST", signal: requestSignal, headers: { Authorization: "Basic " + this.config.inworldKey, "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -749,20 +762,20 @@ export class CascadeLive {
             played = true;
             emitAudio(pcm24k);
           }
-          if (!played && backup) throw new Error("inworld_empty");
+          if (!played && canFallback) throw new Error("inworld_empty");
           return;
         } catch (error) {
           clearTimeout(timeout);
           if (signal.aborted) return;
-          if (!backup) throw error;
+          if (!canFallback) throw error;
           const reason = error instanceof Error && /^inworld_(?:\d{3}|stream|empty)$/.test(error.message) ? error.message : "inworld_request_failed";
           this.fallback?.report("inworld", reason);
           if (!played && attempt === 0 && retryDelay <= 500) {
             await sleep(retryDelay, signal);
             continue;
           }
-          this.googleFallback = true;
-          this.fallback?.report("inworld", "inworld_switched_to_google");
+          this.speechFallbackIndex = -1;
+          if (legacy) this.fallback?.report("inworld", "inworld_switched_to_google");
           if (played) return;
           break;
         } finally {
@@ -770,9 +783,30 @@ export class CascadeLive {
         }
       }
     }
-    const pcm24k = await backup!(text, signal);
-    if (signal.aborted) return;
-    this.events.push({ type: "usage", usage: { cascade_tts_usd: Array.from(text).length * 4 / 1_000_000 } });
-    emitAudio(pcm24k);
+    const chain = voices ?? (legacy ? [{ provider: "google" as const, voice: undefined }] : []);
+    for (let index = Math.max(0, this.speechFallbackIndex ?? 0); index < chain.length; index++) {
+      const { provider, voice } = chain[index];
+      try {
+        const deadline = legacy ? signal : AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+        const pcm24k = provider === "soniox"
+          ? await synthesizeSoniox(this.request, this.config.sonioxKey, voice!, text, deadline, this.config.speed)
+          : voice && (this.config.fallbackGoogleKey || this.config.googleKey)
+            ? await synthesizeGoogleStandard(this.request, (this.config.fallbackGoogleKey || this.config.googleKey)!, voice, text, deadline, this.config.speed)
+            : await this.fallback?.speak?.(text, deadline, voice);
+        if (signal.aborted) return;
+        if (!pcm24k?.length) throw new Error("tts_empty");
+        if (!legacy && this.speechFallbackIndex !== index) this.fallback?.report(provider, "tts_fallback_selected");
+        this.speechFallbackIndex = index;
+        const cost = provider === "soniox" ? estimateSonioxSpeechUsd(pcm24k.byteLength) : Array.from(text).length * 4 / 1_000_000;
+        this.events.push({ type: "usage", usage: { cascade_tts_usd: cost } });
+        emitAudio(pcm24k);
+        return;
+      } catch (error) {
+        if (signal.aborted) return;
+        if (legacy) throw error;
+        this.fallback?.report(provider, "tts_fallback_failed");
+      }
+    }
+    throw new Error("tts_fallback_exhausted");
   }
 }

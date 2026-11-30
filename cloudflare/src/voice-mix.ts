@@ -2,11 +2,13 @@ import { z } from "zod";
 import type { Env } from "./env";
 import { googleStandardVoices } from "./pbx-pilot-google";
 import { resolveTurnTuning, TurnTuningSchema } from "./turn-tuning";
+import { fallbackVoicesInput } from "./tts-fallback";
 
 export const voiceMixInput = z.object({
   model: z.string().max(150).regex(/^[\w.-]+\/[\w.:-]+$/),
   voice: z.string().trim().min(1).max(100),
   speech: z.enum(["inworld", "google"]).optional(),
+  fallbackVoices: fallbackVoicesInput.nullable().optional(),
   interruption: z.enum(["legacy", "observe", "adaptive", "adaptive_clear"]).optional(),
   endpointMs: z.preprocess(value => typeof value === "string" ? Number(value) : value,
     z.union([z.literal(500), z.literal(700), z.literal(1000), z.literal(1500)]).nullable().optional()),
@@ -43,6 +45,7 @@ export function resolveVoiceMix(mix: VoiceMix) {
     model: mix.model,
     voice: mix.voice,
     speech: mix.speech ?? "inworld",
+    fallbackVoices: mix.fallbackVoices ?? undefined,
     interruption: mix.interruption ?? "adaptive",
     endpointMs: mix.endpointMs ?? undefined,
     tuning: resolveTurnTuning(mix.tuning),
@@ -63,5 +66,6 @@ export function cascadeForMix(env: Env, mix: VoiceMix, configuredGoogleKey?: str
   const { PBX_PILOT_SONIOX_KEY: sonioxKey, PBX_PILOT_OPENROUTER_KEY: openrouterKey, PBX_PILOT_INWORLD_KEY: inworldKey } = env;
   const googleKey = mix.speech === "google" ? configuredGoogleKey : undefined;
   if (!sonioxKey || !openrouterKey || voiceMixProblem(mix, inworldKey, googleKey)) return null;
-  return { ...resolveVoiceMix(mix), sonioxKey, openrouterKey, inworldKey: inworldKey ?? "", googleKey };
+  return { ...resolveVoiceMix(mix), sonioxKey, openrouterKey, inworldKey: inworldKey ?? "", googleKey,
+    fallbackGoogleKey: mix.fallbackVoices?.some(voice => voice.provider === "google") ? configuredGoogleKey : undefined };
 }

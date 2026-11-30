@@ -878,7 +878,7 @@ export class TutorSession {
       } : undefined,
       transcribe: ai ? (pcm: Uint8Array, signal: AbortSignal) => whisperTurn(ai, pcm, signal) : undefined,
       speak: this.env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON
-        ? (text: string, signal: AbortSignal) => googleFallbackSpeech(this.env, text, signal, this.cascadeConfig?.speed) : undefined,
+        ? (text: string, signal: AbortSignal, voice?: string) => googleFallbackSpeech(this.env, text, signal, this.cascadeConfig?.speed, voice) : undefined,
       report: (provider: string, reason: string) => {
         void this.latency("cascade_speech_recovery", { provider, reason }).catch(() => {});
       },
