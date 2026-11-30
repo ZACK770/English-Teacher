@@ -71,6 +71,7 @@ export interface Env {
   GOOGLE_TTS_PROJECT?: string;
   PUBLIC_BASE_URL?: string;
   STORE_TRANSCRIPTS?: string;
+  CH14_RELAY_URL?: string;
   TECHNOLINE_CHANNEL_ID?: string;
   TECHNOLINE_ADULT_CHANNEL_ID?: string;
   TECHNOLINE_BEARER_SECRET?: string;
@@ -159,10 +160,7 @@ export function settings(env: Env): Settings {
     basicTranslatorModel: "models/gemini-3.1-flash-lite",
     studentId: "student",
     adultStudentId: "adult",
-    radioStreams: {
-      "voice-navigator":
-        "https://n-121-7.il.cdn-redge.media/livehls/oil/ch14/live/ch14/live.livx/playlist.m3u8",
-    },
+    radioStreams: env.CH14_RELAY_URL ? { "voice-navigator": env.CH14_RELAY_URL } : {},
     storeTranscripts: env.STORE_TRANSCRIPTS === undefined ? true : flag(env.STORE_TRANSCRIPTS),
     channelId: env.TECHNOLINE_CHANNEL_ID || "2614d922d06b4f",
     adultChannelId: env.TECHNOLINE_ADULT_CHANNEL_ID || null,
