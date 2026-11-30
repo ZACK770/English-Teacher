@@ -13,6 +13,10 @@ type PilotVersions = { active: PilotMix; previous?: PilotMix };
 const PILOT_SETTINGS_KEY = "pilot-settings";
 const SCHOOL_SETTINGS = "school-teacher-settings";
 const SCHOOL_FALLBACKS = "school-teacher-fallback-voices";
+const SCHOOL_DEFAULT_FALLBACKS: FallbackVoice[] = [
+  { provider: "soniox", voice: "Adrian" },
+  { provider: "google", voice: "he-IL-Standard-B" },
+];
 const SCHOOL_PREVIOUS = "school-teacher-previous";
 const GOOGLE_KEY = "pilot-google-tts-key";
 const settingsHeaders = { "Cache-Control": "no-store" };
@@ -36,7 +40,7 @@ export class CallSession {
       const versions = saved ?? { active: defaults };
       const production = await this.ctx.storage.get<VoiceMix>(SCHOOL_SETTINGS);
       if (new URL(request.url).pathname === "/v1/internal/school-voice") {
-        const fallbackVoices = (await this.ctx.storage.get<FallbackVoice[] | null>(SCHOOL_FALLBACKS)) ?? undefined;
+        const fallbackVoices = (await this.ctx.storage.get<FallbackVoice[] | null>(SCHOOL_FALLBACKS)) ?? SCHOOL_DEFAULT_FALLBACKS;
         return Response.json(production ? cascadeForMix(this.env, { ...production, fallbackVoices }, await this.googleKey()) : null, { headers: settingsHeaders });
       }
       const active = pilotActive(versions.active);
