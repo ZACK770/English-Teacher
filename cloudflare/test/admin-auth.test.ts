@@ -70,6 +70,7 @@ describe("dashboard authentication", () => {
     for (const [id, time, basis, cost] of [
       ["paid", recent, "gemini_usage_metadata", 0.2],
       ["default", recent, "gemini_usage_metadata", 0.3],
+      ["web-paid", recent, "gemini_usage_metadata", 0.125],
       ["old", "2026-11-18T23:59:59.000Z", "gemini_usage_metadata", 99],
       ["today", "2026-11-26T00:00:00.000+00:00", "gemini_usage_metadata", 99],
       ["cascade", recent, "cascade_llm_reported_audio_estimated", 0.4],
@@ -78,6 +79,8 @@ describe("dashboard authentication", () => {
     const event = db.sql.prepare(`INSERT INTO latency_events (created_at,profile_id,call_id,event_name,since_call_start_ms,since_previous_ms,details_json)
       VALUES (?,'teacher',?,?,0,0,?)`);
     for (const tier of ["default", "paid"]) event.run(recent, tier, "gemini_connect_started", JSON.stringify({ tier }));
+    event.run(recent, "web-paid", "session_started", '{"channel":"web","tier":"paid"}');
+    event.run(recent, "default", "session_started", '{"channel":"phone"}');
     for (const id of ["cascade", "fallback"]) {
       event.run(recent, id, "school_voice_selected", '{"speech":"Google Standard"}');
       event.run(recent, id, "cascade_usage", '{"stt_estimated_usd":0.01,"tts_estimated_usd":0.02}');
@@ -124,13 +127,14 @@ describe("dashboard authentication", () => {
         expect.objectContaining({ id: "openrouter", account: "school-voice", status: "key-limit", balance: 0.1, keyLimit: 0.5, keyUsage: 0.4, daysLeft: expect.closeTo(1) }),
         expect.objectContaining({ id: "openrouter", account: "worker", status: "no-key-limit", balance: null, daysLeft: null }),
         expect.objectContaining({ id: "openrouter", account: "yiddish", status: "unavailable", balance: null, daysLeft: null }),
-        expect.objectContaining({ id: "gemini-paid", usage: { kind: "estimated-usd", amount: 0.2 }, daysLeft: null }),
+        expect.objectContaining({ id: "gemini-paid", usage: { kind: "estimated-usd", amount: 0.325 }, daysLeft: null }),
         expect.objectContaining({ id: "gemini", usage: { kind: "estimated-usd", amount: 0.3 }, daysLeft: null }),
         expect.objectContaining({ id: "google-tts", usage: { kind: "estimated-usd", amount: 0.02 } }),
         expect.objectContaining({ id: "soniox", status: "permission-required", usage: { kind: "estimated-usd", amount: 0.01 } }),
         expect.objectContaining({ id: "technoline", usage: { kind: "campaign-units", amount: 1234.5 } }),
         expect.objectContaining({ id: "nedarim", usage: { kind: "collections-ils", amount: 40 } }),
       ]));
+      expect(report.items.some(row => row.id === "gemini-unclassified")).toBe(false);
       expect(await (await read()).json()).toEqual(report);
       expect(external).toHaveBeenCalledTimes(4);
       clock.mockReturnValue(now + 301_000);

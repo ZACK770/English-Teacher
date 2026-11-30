@@ -46,7 +46,9 @@ async function meteredSpend(env: Env, start: string, end: string) {
       SELECT s.cost_basis, s.estimated_cost_usd,
         (SELECT CASE WHEN json_valid(e.details_json) THEN json_extract(e.details_json,'$.tier') END
          FROM latency_events e WHERE s.cost_basis='gemini_usage_metadata' AND e.call_id=s.call_id
-          AND e.event_name='gemini_connect_started' ORDER BY e.id DESC LIMIT 1) AS tier,
+          AND e.event_name IN ('gemini_connect_started','session_started')
+          AND CASE WHEN json_valid(e.details_json) THEN json_extract(e.details_json,'$.tier') END IN ('default','paid')
+          ORDER BY e.id DESC LIMIT 1) AS tier,
         (SELECT CASE WHEN json_valid(e.details_json) THEN e.details_json END
          FROM latency_events e WHERE s.cost_basis='cascade_llm_reported_audio_estimated' AND e.call_id=s.call_id
           AND e.event_name='cascade_usage' ORDER BY e.id DESC LIMIT 1) AS cascade,

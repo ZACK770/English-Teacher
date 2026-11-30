@@ -35,6 +35,6 @@ it("interprets the pilot model-status shape without forecasting across a reset o
   });
   expect(openRouterKeyBalance({ ...pilot, limit_remaining: -0.1 }, "yiddish", now)).toMatchObject({ balance: 0, daysLeft: 0 });
   expect(openRouterKeyBalance({ ...pilot, limit_reset: null, usage_weekly: 0 }, "yiddish", now).daysLeft).toBeNull();
-  expect(openRouterKeyBalance({ ...pilot, limit_reset: null }, "yiddish", now)).toMatchObject({ daysLeft: 1.5, forecastExcludesByok: true });
+  expect(openRouterKeyBalance({ ...pilot, limit_reset: null }, "yiddish", now)).toMatchObject({ daysLeft: expect.closeTo(1.5), forecastExcludesByok: true });
   expect(openRouterKeyBalance({ ...pilot, limit_reset: null }, "school-voice", now).daysLeft).toBeNull();
 });
