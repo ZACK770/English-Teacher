@@ -74,18 +74,20 @@ describe("dashboard authentication", () => {
       ["old", "2026-11-18T23:59:59.000Z", "gemini_usage_metadata", 99],
       ["today", "2026-11-26T00:00:00.000+00:00", "gemini_usage_metadata", 99],
       ["cascade", recent, "cascade_llm_reported_audio_estimated", 0.4],
-      ["fallback", recent, "cascade_llm_reported_audio_estimated", 0.4],
+      ["tts-fallback", recent, "cascade_llm_reported_audio_estimated", 0.4],
+      ["stt-fallback", recent, "cascade_llm_reported_audio_estimated", 0.4],
     ] as const) session.run(id, time, time, basis, cost);
     const event = db.sql.prepare(`INSERT INTO latency_events (created_at,profile_id,call_id,event_name,since_call_start_ms,since_previous_ms,details_json)
       VALUES (?,'teacher',?,?,0,0,?)`);
     for (const tier of ["default", "paid"]) event.run(recent, tier, "gemini_connect_started", JSON.stringify({ tier }));
     event.run(recent, "web-paid", "session_started", '{"channel":"web","tier":"paid"}');
     event.run(recent, "default", "session_started", '{"channel":"phone"}');
-    for (const id of ["cascade", "fallback"]) {
+    for (const [id, stt, tts] of [["cascade", 0.01, 0.02], ["tts-fallback", 0.04, 0.5], ["stt-fallback", 0.6, 0.03]] as const) {
       event.run(recent, id, "school_voice_selected", '{"speech":"Google Standard"}');
-      event.run(recent, id, "cascade_usage", '{"stt_estimated_usd":0.01,"tts_estimated_usd":0.02}');
+      event.run(recent, id, "cascade_usage", JSON.stringify({ stt_estimated_usd: stt, tts_estimated_usd: tts }));
     }
-    event.run(recent, "fallback", "cascade_speech_recovery", '{"reason":"tts_fallback_selected"}');
+    event.run(recent, "tts-fallback", "cascade_speech_recovery", '{"provider":"soniox","reason":"tts_fallback_selected"}');
+    event.run(recent, "stt-fallback", "cascade_speech_recovery", '{"provider":"soniox","reason":"soniox_switched_to_whisper"}');
     const receipt = db.sql.prepare(`INSERT INTO sales_receipts (id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at,payment_reversed_at)
       VALUES (?,'student','package','school',?,40,0,1,?,?,?)`);
     const order = db.sql.prepare(`INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,
@@ -129,8 +131,8 @@ describe("dashboard authentication", () => {
         expect.objectContaining({ id: "openrouter", account: "yiddish", status: "unavailable", balance: null, daysLeft: null }),
         expect.objectContaining({ id: "gemini-paid", usage: { kind: "estimated-usd", amount: 0.325 }, daysLeft: null }),
         expect.objectContaining({ id: "gemini", usage: { kind: "estimated-usd", amount: 0.3 }, daysLeft: null }),
-        expect.objectContaining({ id: "google-tts", usage: { kind: "estimated-usd", amount: 0.02 } }),
-        expect.objectContaining({ id: "soniox", status: "permission-required", usage: { kind: "estimated-usd", amount: 0.01 } }),
+        expect.objectContaining({ id: "google-tts", usage: { kind: "estimated-usd", amount: 0.05 } }),
+        expect.objectContaining({ id: "soniox", status: "permission-required", usage: { kind: "estimated-usd", amount: 0.05 } }),
         expect.objectContaining({ id: "technoline", usage: { kind: "campaign-units", amount: 1234.5 } }),
         expect.objectContaining({ id: "nedarim", usage: { kind: "collections-ils", amount: 40 } }),
       ]));

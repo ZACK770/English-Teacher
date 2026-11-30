@@ -56,15 +56,20 @@ async function meteredSpend(env: Env, start: string, end: string) {
          FROM latency_events e WHERE s.cost_basis='cascade_llm_reported_audio_estimated' AND e.call_id=s.call_id
           AND e.event_name IN ('school_voice_selected','session_started') ORDER BY e.id DESC LIMIT 1) AS speech,
         EXISTS(SELECT 1 FROM latency_events e WHERE s.cost_basis='cascade_llm_reported_audio_estimated' AND e.call_id=s.call_id
-          AND e.event_name='cascade_speech_recovery') AS recovered
+          AND e.event_name='cascade_speech_recovery'
+          AND CASE WHEN json_valid(e.details_json) THEN json_extract(e.details_json,'$.reason') END='soniox_switched_to_whisper') AS stt_fallback,
+        EXISTS(SELECT 1 FROM latency_events e WHERE s.cost_basis='cascade_llm_reported_audio_estimated' AND e.call_id=s.call_id
+          AND e.event_name='cascade_speech_recovery'
+          AND CASE WHEN json_valid(e.details_json) THEN json_extract(e.details_json,'$.reason') END
+            IN ('tts_fallback_selected','inworld_switched_to_google')) AS tts_fallback
       FROM sessions s WHERE s.ended_at>=? AND s.ended_at<? AND s.cost_basis IN ('gemini_usage_metadata','cascade_llm_reported_audio_estimated')
     )
     SELECT SUM(CASE WHEN tier='default' THEN estimated_cost_usd END) AS gemini,
       SUM(CASE WHEN tier='paid' THEN estimated_cost_usd END) AS paid,
       SUM(CASE WHEN cost_basis='gemini_usage_metadata' AND COALESCE(tier,'') NOT IN ('default','paid') THEN estimated_cost_usd END) AS unclassified,
-      SUM(CASE WHEN speech='Google Standard' AND NOT recovered THEN json_extract(cascade,'$.tts_estimated_usd') END) AS google,
-      SUM(CASE WHEN speech='Inworld' AND NOT recovered THEN json_extract(cascade,'$.tts_estimated_usd') END) AS inworld,
-      SUM(CASE WHEN NOT recovered THEN json_extract(cascade,'$.stt_estimated_usd') END) AS soniox
+      SUM(CASE WHEN speech='Google Standard' AND NOT tts_fallback THEN json_extract(cascade,'$.tts_estimated_usd') END) AS google,
+      SUM(CASE WHEN speech='Inworld' AND NOT tts_fallback THEN json_extract(cascade,'$.tts_estimated_usd') END) AS inworld,
+      SUM(CASE WHEN NOT stt_fallback THEN json_extract(cascade,'$.stt_estimated_usd') END) AS soniox
     FROM recent
   `).bind(start.slice(0, 19), end.slice(0, 19)).first<MeterTotals>().catch(() => null);
 }
