@@ -1,6 +1,6 @@
 import { BusinessStore } from "./business";
 import { fromLocal, localDate, nextCallingSlot, normalizePhone } from "./callbacks";
-import { type Env, HttpError, nowIso } from "./env";
+import { type Env, HttpError, extensionPath, nowIso } from "./env";
 import { ExistingMonthlyEnrollmentError, PaymentStore, paymentResponse } from "./payments";
 import { SCHOOL_FREE_POLICY } from "../../src/pricing";
 import { isQaCustomer, qaCustomerSql } from "./qa-customers";
@@ -369,6 +369,11 @@ export async function dedicatedOfferResponse(b: BusinessStore, env: Env, base: s
   const store = new PaymentStore(b);
   const context = await b.loadContext(callId);
   if (context[binding] === customerId) {
+    if (p[unavailable] && p.PBXcallStatus !== "HANGUP") {
+      if (p[unavailable] !== "0") return { type: "hangup" };
+      await b.saveContext(callId, { [binding]: null });
+      return { type: "goTo", goTo: extensionPath(base), removeParams: [choice, unavailable] };
+    }
     const order = await store.orderForCall(callId);
     if (month && order?.state === "paid" && ["0", "9", "ERROR"].includes(p.isaacPayExit)) {
       await b.saveContext(callId, { [binding]: null });
@@ -380,8 +385,8 @@ export async function dedicatedOfferResponse(b: BusinessStore, env: Env, base: s
       try {
         await store.create(callId, customerId, packageId, false, env, month);
       } catch (error) {
-        if (month && error instanceof ExistingMonthlyEnrollmentError) return offerMenu("כבר קיים מנוי פעיל בחשבון. לסיום הקישו 0.", unavailable, "0");
-        return offerMenu("לא ניתן לפתוח רכישה נוספת. אם כבר שילמתם, אין לשלם שוב. לסיום הקישו 0.", unavailable, "0");
+        if (month && error instanceof ExistingMonthlyEnrollmentError) return offerMenu("כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0.", unavailable, "0");
+        return offerMenu("לא ניתן לפתוח רכישה נוספת. אם כבר שילמתם, אין לשלם שוב. לחזרה הקישו 0.", unavailable, "0");
       }
       return paymentResponse(store, env, base, { PBXcallId: callId }, customerId, [packageId], promotion);
     }

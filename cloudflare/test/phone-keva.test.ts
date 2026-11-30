@@ -336,6 +336,21 @@ describe("dedicated phone promotions", () => {
     expect(JSON.parse(order!.snapshot)).toMatchObject({ promotion_month: true });
     expect(await b.list("sales-offers")).toEqual([]);
   });
+
+  it("returns an existing subscriber to the main menu despite the retained offer selection", async () => {
+    env.PHONE_PROMOTIONS = "on";
+    db.sql.prepare(`INSERT INTO standing_orders(id,customer_id,package_id,snapshot,monthly_agorot,first_order_id,state,created_at,updated_at)
+      VALUES ('existing','c1','school-step','{}',5900,'first','active','2026-11-22','2026-11-22')`).run();
+    await callback("offer-month");
+    expect(await callback("offer-month", { isaacOffer: "1" })).toMatchObject({
+      name: "isaacOfferUnavailable", enabledKeys: "0", files: [{ text: expect.stringContaining("כבר קיים מנוי פעיל") }],
+    });
+    expect(await callback("offer-month", { isaacOffer: "1", isaacOfferUnavailable: "0" })).toMatchObject({
+      type: "goTo", goTo: "/", removeParams: ["isaacOffer", "isaacOfferUnavailable"],
+    });
+    expect(await b.loadContext("phone-hk")).toMatchObject({ month_offer: null });
+    expect(await store.orderForCall("phone-hk")).toBeNull();
+  });
 });
 
 describe("bound monthly sales offer billing", () => {
