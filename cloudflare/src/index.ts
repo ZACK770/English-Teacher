@@ -24,6 +24,7 @@ import { BusinessStore } from "./business";
 import { crmPeople } from "./crm-people";
 import { callCostReport, callReviewReport, runCallReviews, syncCallReviewPhone } from "./call-review";
 import { adminContentSafety, cleanupContentSafety } from "./content-safety";
+import { providerBalances } from "./provider-balances";
 export { CallSession } from "./call";
 export { GeminiBudget } from "./gemini-budget";
 
@@ -82,6 +83,10 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
     const ownerResponse = await adminOwners(request, env, path, identity);
     if (ownerResponse) return ownerResponse;
     if (path === "/v1/admin/gemini-budget" && request.method === "GET") return geminiBudgetStatus(env);
+    if (path === "/v1/admin/crm/provider-balances" && request.method === "GET") {
+      if (identity.role !== "owner") throw new HttpError(403, "Forbidden");
+      return providerBalances(env);
+    }
     if (request.method === "GET" && ["/v1/admin/call-reviews", "/v1/admin/call-reviews/cost"].includes(path)) {
       if (identity.role !== "owner") throw new HttpError(403, "Forbidden");
       const report = path.endsWith("/cost") ? await callCostReport(env, url.searchParams.get("call_id") ?? "") : await callReviewReport(env);
