@@ -2234,7 +2234,7 @@ describe("real learner portal", () => {
     vi.spyOn(CascadeLive.prototype, "addContext").mockImplementation(() => {});
     vi.spyOn(CascadeLive.prototype, "close").mockImplementation(() => {});
     const submitToolResult = vi.spyOn(CascadeLive.prototype, "submitToolResult").mockImplementation(() => {});
-    vi.spyOn(CascadeLive.prototype, "next").mockResolvedValue({ type: "closed", reason: "cascade_llm_unavailable" })
+    vi.spyOn(CascadeLive.prototype, "next").mockResolvedValue({ type: "cascade_llm_unavailable", since: at.getTime() })
       .mockResolvedValueOnce({ type: "transcript", role: "tutor", text: "שיחת סיכום תעזור? לשלוח?" })
       .mockResolvedValueOnce({ type: "turn_complete" })
       .mockResolvedValueOnce({ type: "transcript", role: "learner", text: "כן.", finished: true })
