@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import pilot, { CallSession } from "../src/pbx-pilot-entry";
+import { TutorSession } from "../src/session";
 
 const origin = "https://speakcall.app";
 const base = origin + "/dashboard/pilot-888";
@@ -170,6 +171,41 @@ describe("pilot voice lab", () => {
     expect(JSON.stringify(config)).not.toContain("test-provider");
     expect(JSON.stringify(config)).not.toContain("private instructions");
     expect(JSON.stringify(config)).not.toContain("teacher-only instructions");
+  });
+
+  it("starts browser trials with saved pilot fallbacks and the draft primary voice", async () => {
+    class Socket extends EventTarget { accept = vi.fn(); close = vi.fn(); }
+    const server = new Socket();
+    vi.stubGlobal("WebSocketPair", class { 0 = new Socket(); 1 = server; });
+    const OriginalResponse = Response;
+    vi.stubGlobal("Response", class extends OriginalResponse {
+      constructor(body?: BodyInit | null, init?: ResponseInit) {
+        super(body, init?.status === 101 ? { status: 200 } : init);
+      }
+    });
+    const run = vi.spyOn(TutorSession.prototype, "run").mockResolvedValue(undefined);
+    const fallbackVoices = [{ provider: "google", voice: "he-IL-Standard-B" }, { provider: "soniox", voice: "Adrian" }];
+    const storage = { get: async (key: string) => key === "pilot-settings"
+      ? { active: { model: "qwen/saved", voice: "Amos", fallbackVoices } } : undefined };
+    const jobs: Promise<unknown>[] = [];
+    const session = new CallSession({ storage, id: { toString: () => "pilot" },
+      waitUntil: (promise: Promise<unknown>) => { jobs.push(promise); } } as unknown as DurableObjectState, {
+      ...environment(), PBX_PILOT_ADMIN_TOKEN: "test-admin", TEST_TEACHER_CHANNEL_ID: "test-channel",
+      PBX_PILOT_SONIOX_KEY: "test-stt", PBX_PILOT_INWORLD_KEY: "test-tts", PBX_PILOT_OPENROUTER_KEY: "test-llm",
+    });
+    try {
+      await session.fetch(new Request(origin + "/v1/internal/voice-trial", { headers: {
+        Authorization: "Bearer test-admin", Upgrade: "websocket",
+      } }));
+      server.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({
+        model: "qwen/draft", voice: "Eitan", fallbackVoices: [],
+      }) }));
+      await Promise.all(jobs);
+      expect(run).toHaveBeenCalledOnce();
+      expect((run.mock.contexts[0] as TutorSession)["pilotMix"]).toMatchObject({ model: "qwen/draft", voice: "Eitan", fallbackVoices });
+    } finally {
+      run.mockRestore();
+    }
   });
 
   it("promotes a saved pilot snapshot and rejects returning the production teacher to Gemini", async () => {

@@ -232,7 +232,8 @@ export class CallSession {
         const draft = typeof event.data === "string" && event.data.length <= 4096 ? JSON.parse(event.data) : null;
         const parsed = voiceMixInput.safeParse(draft);
         if (!parsed.success) return reject("invalid_voice_mix");
-        const mix = parsed.data;
+        const saved = await this.ctx.storage.get<PilotVersions>(PILOT_SETTINGS_KEY);
+        const mix = { ...parsed.data, fallbackVoices: saved?.active.fallbackVoices };
         const trialKey = typeof draft.googleKey === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(draft.googleKey) ? draft.googleKey : undefined;
         const cascade = cascadeForMix(this.env, mix, trialKey ?? await this.googleKey());
         if (closed) return;
