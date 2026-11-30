@@ -1,7 +1,15 @@
 import type { IVRResponse } from "./pbx";
 import { noticeFile, type PhoneNotice } from "./phone-notice";
+import { HANUKKAH_AD, HANUKKAH_DETAILS, HANUKKAH_INSTALLMENTS, MONTH_AD, MONTH_DETAILS, PROMOTION_SUCCESS, YIDDISH_NOTICE } from "./phone-promotion-copy";
 
 const recordings = new Map<string, string>([
+  [MONTH_AD, "call-month-ad-isaac-1796040983124.wav"],
+  [MONTH_DETAILS, "call-month-details-4f5abbbaf53c.wav"],
+  [HANUKKAH_AD, "call-hanukkah-ad-isaac-1796041100394.wav"],
+  [HANUKKAH_DETAILS, "call-hanukkah-details-d20f98c99a09.wav"],
+  [HANUKKAH_INSTALLMENTS, "call-hanukkah-installments-dcd415ab8652.wav"],
+  [PROMOTION_SUCCESS, "call-promotion-success-859f567f1b1f.wav"],
+  [YIDDISH_NOTICE, "call-yiddish-notice-6a8a06dc1eae.wav"],
   ["לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0.", "options-bae4d806ce46.wav"],
   ["לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0. לשירותים נוספים הקישו 6.", "options_all-975042e435c2.wav"],
   ["להמשך הקורס הקישו 1. לשיחה חופשית הקישו 2. לחזרה הקישו 0.", "school_mode-49941f446a4d.wav"],

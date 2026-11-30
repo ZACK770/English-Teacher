@@ -12,8 +12,9 @@ import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
 import { recordedHangup, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
-import { enterSalesOffer, salesOfferResponse } from "./sales-offer";
-import { isSalesOfferPackage } from "./sales-offer-product";
+import { enterSalesOffer, hanukkahOfferResponse, salesOfferResponse } from "./sales-offer";
+import { isPhonePromotionPackage } from "./sales-offer-product";
+import { YIDDISH_NOTICE } from "./phone-promotion-copy";
 import type { LessonPlan } from "./learning";
 import { activePhoneSceneOpening } from "./success-scenes";
 
@@ -318,7 +319,8 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     await b.savePreference(customerId, values);
   }
   const copy = await getCopy(b);
-  if (["main", "school", "sales"].includes(route) && p.PBXcallStatus !== "HANGUP") await enterSalesOffer(b, env, callId, customerId);
+  if ((["main", "school", "sales"].includes(route) || route === "offer-month" && env.PHONE_PROMOTIONS === "on") &&
+    p.PBXcallStatus !== "HANGUP") await enterSalesOffer(b, env, callId, customerId);
   const offerContext = await b.loadContext(callId);
   const completedOfferExit = offerContext.offer_call && ["0", "9", "ERROR"].includes(p.isaacPayExit) &&
     (await new PaymentStore(b).orderForCall(callId))?.state === "paid";
@@ -330,11 +332,15 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   const directOffer = env.SALES_OFFER_SKIP_PRACTICE === "1" && ["main", "school"].includes(route) &&
     offerContext.offer_call;
   let result: IVRResponse;
-  if (route === "sales" || directOffer || completedOfferExit) {
+  if (route === "offer-hanukkah") {
+    result = await hanukkahOfferResponse(b, env, s.projectPath, p, customerId);
+  } else if (route === "offer-month") {
+    result = env.PHONE_PROMOTIONS === "on" ? await salesOfferResponse(b, env, s.projectPath, p, customerId) ?? { type: "hangup" } : { type: "hangup" };
+  } else if (route === "sales" || directOffer || completedOfferExit) {
     const context = await b.loadContext("payments:" + callId);
     let ids: string[] = context.package_ids;
     if (!ids) {
-      const available = (await b.list("packages")).filter((pkg) => !isSalesOfferPackage(pkg.id) && pkg.active && canPurchaseByPhone(pkg) && pkg.price_ils > 0 && (pkg.phone_enabled ?? true));
+      const available = (await b.list("packages")).filter((pkg) => !isPhonePromotionPackage(pkg.id) && pkg.active && canPurchaseByPhone(pkg) && pkg.price_ils > 0 && (pkg.phone_enabled ?? true));
       ids = SCHOOL_SALES_PACKAGE_IDS.every(id => available.some(p => p.id === id))
         ? [...SCHOOL_SALES_PACKAGE_IDS]
         : available.filter(p => p.product === "school").sort((a, b) => a.price_ils - b.price_ils).slice(0, 8).map(pkg => pkg.id);
@@ -385,9 +391,17 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     if (others && result.files[0].text) result.files[0] = { text: result.files[0].text + " " + more };
     else if (others) result.files.push({ text: more });
   }
+  if (route === "main" && s.systemPhone === SPEAKCALL_PHONE && env.PHONE_YIDDISH_NOTICE === "on") {
+    if (result.type === "simpleMenu" && result.name === "isaacMain") result.files.push({ text: YIDDISH_NOTICE });
+    if (p.isaacMain === "5" && result.type === "goTo") result.goTo = "/5";
+  }
   withRecordedAudio(result, s.publicBaseUrl);
   const inputs = Object.fromEntries(Object.entries(p).filter(([key]) => key.startsWith("isaac") || key === "FILEID_isaacMessage").map(([key, value]) => [key, value.slice(0, 200)]));
   await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, extension: path, input: inputs, output: result, finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
     .catch(() => console.warn("Technoline IVR event could not be saved"));
+  if (route === "offer-hanukkah" && result.type === "creditCard" && result.files?.length) {
+    const { files, ...creditCard } = result;
+    return [{ type: "simpleMessage", files }, creditCard];
+  }
   return result;
 }

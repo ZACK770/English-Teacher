@@ -1,6 +1,7 @@
 import type { BusinessStore } from "./business";
 import { type Env, nowIso } from "./env";
 import { visiblePhone } from "./phone";
+import { HANUKKAH_PACKAGE } from "./phone-promotion-copy";
 
 export const SALES_OFFER_PACKAGE = "school-offer-week";
 export const SALES_OFFER_RECORDING = "sales-offer-black-friday-100-8846fe315b50.wav";
@@ -29,6 +30,7 @@ export const SALES_OFFER_TERMS_TEXT = salesOfferTerms(20,59);
 export const SALES_OFFER_BUYERS_SQL = "SELECT DISTINCT customer_id FROM payment_orders WHERE package_id='school-offer-week' AND state='paid'";
 export const SALES_OFFER_CAP_SQL = `(SELECT COUNT(*) FROM (${SALES_OFFER_BUYERS_SQL}))<100`;
 export const isSalesOfferPackage = (id: string) => id === SALES_OFFER_PACKAGE;
+export const isPhonePromotionPackage = (id: string) => isSalesOfferPackage(id) || id === HANUKKAH_PACKAGE;
 export const testPaymentOrderSql = (order: string) => `(
   COALESCE(json_extract(${order}.snapshot,'$.test_payment'),0)=1
   OR (${order}.package_id='${SALES_OFFER_PACKAGE}' AND EXISTS (

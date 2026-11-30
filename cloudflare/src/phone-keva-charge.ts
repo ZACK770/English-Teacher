@@ -38,7 +38,7 @@ export async function completePhoneKevaFirstCharge(env: Env, orderId: string): P
       ...(detail.MosadNumber != null ? { MosadNumber: detail.MosadNumber } : {}) });
     const initialOffer = isSalesOfferPackage(enrollment.package_id) && agorot(detail.KevaAmount) === enrollment.amount_agorot;
     if (!await verifyKevaForActivation(env, providerRow(), kevaId, enrollment, detail, initialOffer)) return;
-    const start = nowIso(), { end, nextDate } = phoneRenewalSchedule(start);
+    const start = nowIso(), { end, nextDate } = phoneRenewalSchedule(start, JSON.parse(enrollment.snapshot).promotion_month === true);
     const needsFirstCharge = !detail.HistoryData.length && str(detail.KevaSuccess) === "0";
     if (initialOffer || (needsFirstCharge && providerDay(detail.KevaNextDate) !== providerDay(nextDate))) {
       const renewal: Record<string, string> = initialOffer ? { Amount: (agorot(JSON.parse(enrollment.snapshot).price_ils) / 100).toFixed(2) } : {};
