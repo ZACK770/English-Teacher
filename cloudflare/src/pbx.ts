@@ -334,7 +334,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   let result: IVRResponse;
   if (route === "offer-hanukkah") {
     result = await hanukkahOfferResponse(b, env, s.projectPath, p, customerId);
-  } else if (route === "offer-month") {
+  } else if (route === "offer-month" && !completedOfferExit) {
     result = env.PHONE_PROMOTIONS === "on" ? await salesOfferResponse(b, env, s.projectPath, p, customerId) ?? { type: "hangup" } : { type: "hangup" };
   } else if (route === "sales" || directOffer || completedOfferExit) {
     const context = await b.loadContext("payments:" + callId);

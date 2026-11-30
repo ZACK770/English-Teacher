@@ -292,7 +292,7 @@ describe("dedicated phone promotions", () => {
     expect((await store.orderForCall("phone-hk"))?.state).toBe("paid");
   });
 
-  it("charges the introductory 20 and configures the first 59 debit only after the 30-day window", async () => {
+  it.each([["0", "/"], ["9", "/4"]])("charges the monthly offer, preserves the 30-day window, and exits via key %s", async (key, target) => {
     env.PHONE_PROMOTIONS = "on";
     env.SALES_OFFER_MODE = "allowlist";
     env.SALES_OFFER_ALLOWLIST = "+972500000001";
@@ -318,6 +318,8 @@ describe("dedicated phone promotions", () => {
     });
     expect(db.sql.prepare("SELECT next_date, monthly_agorot FROM standing_orders").get()).toEqual({ next_date: "23/12/2026", monthly_agorot: 5900 });
     expect(db.sql.prepare("SELECT amount_ils FROM sales_receipts").get()).toEqual({ amount_ils: 20 });
+    expect(await callback("offer-month", { isaacPayExit: key })).toMatchObject({ type: "goTo", goTo: target });
+    expect(await b.loadContext("phone-hk")).toMatchObject({ offer_call: null });
     const feb = "2026-02-20T22:30:00Z";
     expect(Date.parse(phoneRenewalSchedule(feb, true).end) - Date.parse(feb)).toBeGreaterThanOrEqual(30 * 86400000);
   });
