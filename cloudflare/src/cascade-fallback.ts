@@ -26,11 +26,8 @@ export async function whisperTurn(ai: NonNullable<Env["AI"]>, pcm: Uint8Array, s
 }
 
 export async function workersAiReply(ai: NonNullable<Env["AI"]>, input: Record<string, unknown>, signal: AbortSignal) {
-  const model = "@cf/qwen/qwen3-30b-a3b-fp8";
-  const options = { chat_template_kwargs: { enable_thinking: false } };
-  const result = await within(signal, () => ai.run(model, {
-    ...input, ...options,
-  } as AiModels[typeof model]["inputs"] & typeof options));
+  const model = "@cf/meta/llama-3.1-8b-instruct-fast";
+  const result = await within(signal, () => ai.run(model, input)) as ChatCompletionsOutput;
   const choice = typeof result === "object" && "choices" in result ? result.choices?.[0] : undefined;
   const message = choice && "message" in choice ? choice.message : undefined;
   if (!message?.content?.trim() && !message?.tool_calls?.length) throw new Error("workers_ai_empty");
