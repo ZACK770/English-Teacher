@@ -12,7 +12,7 @@ import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
 import { recordedHangup, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
-import { enterSalesOffer, hanukkahOfferResponse, salesOfferResponse } from "./sales-offer";
+import { dedicatedOfferResponse, enterSalesOffer, salesOfferResponse } from "./sales-offer";
 import { isPhonePromotionPackage } from "./sales-offer-product";
 import { YIDDISH_NOTICE } from "./phone-promotion-copy";
 import type { LessonPlan } from "./learning";
@@ -319,7 +319,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     await b.savePreference(customerId, values);
   }
   const copy = await getCopy(b);
-  if ((["main", "school", "sales"].includes(route) || route === "offer-month" && env.PHONE_PROMOTIONS === "on") &&
+  if (["main", "school", "sales"].includes(route) &&
     p.PBXcallStatus !== "HANGUP") await enterSalesOffer(b, env, callId, customerId);
   const offerContext = await b.loadContext(callId);
   const completedOfferExit = offerContext.offer_call && ["0", "9", "ERROR"].includes(p.isaacPayExit) &&
@@ -332,10 +332,8 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   const directOffer = env.SALES_OFFER_SKIP_PRACTICE === "1" && ["main", "school"].includes(route) &&
     offerContext.offer_call;
   let result: IVRResponse;
-  if (route === "offer-hanukkah") {
-    result = await hanukkahOfferResponse(b, env, s.projectPath, p, customerId);
-  } else if (route === "offer-month" && !completedOfferExit) {
-    result = env.PHONE_PROMOTIONS === "on" ? await salesOfferResponse(b, env, s.projectPath, p, customerId) ?? { type: "hangup" } : { type: "hangup" };
+  if (route === "offer-hanukkah" || route === "offer-month") {
+    result = await dedicatedOfferResponse(b, env, s.projectPath, p, customerId, route === "offer-month" ? "month" : "hanukkah");
   } else if (route === "sales" || directOffer || completedOfferExit) {
     const context = await b.loadContext("payments:" + callId);
     let ids: string[] = context.package_ids;

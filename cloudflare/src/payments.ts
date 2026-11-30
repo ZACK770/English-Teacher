@@ -263,10 +263,13 @@ export class PaymentStore {
     };
   }
 
-  async create(callId: string, customerId: string, packageId: string, allowHidden = false, env?: Env) {
+  async create(callId: string, customerId: string, packageId: string, allowHidden = false, env?: Env, dedicatedMonth = false) {
     const salesOffer = isSalesOfferPackage(packageId);
-    const boundOffer = salesOffer && !allowHidden && await boundSalesOffer(this.business, callId, customerId, env);
-    if (salesOffer && !boundOffer) throw new Error("Offer requires its bound call");
+    const boundOffer = salesOffer && !allowHidden && !dedicatedMonth && await boundSalesOffer(this.business, callId, customerId, env);
+    if (dedicatedMonth && (!salesOffer || allowHidden || !await boundMonthPromotion(this.business, callId, customerId, env))) {
+      throw new Error("Monthly promotion requires its dedicated call");
+    }
+    if (salesOffer && !dedicatedMonth && !boundOffer) throw new Error("Offer requires its bound call");
     if (packageId === HANUKKAH_PACKAGE &&
       (allowHidden || env?.PHONE_PROMOTIONS !== "on" || (await this.business.loadContext(callId)).hanukkah_offer !== customerId)) {
       throw new Error("Hanukkah offer requires its dedicated call");
@@ -275,7 +278,8 @@ export class PaymentStore {
     const existing = await this.orderForCall(callId);
     if (existing) {
       if (existing.customer_id !== customerId) throw new Error("Customer mismatch");
-      if (existing.state === "cancelled" && existing.package_id === packageId && isSalesOfferPackage(packageId)) {
+      if (existing.state === "cancelled" && existing.package_id === packageId && salesOffer &&
+          (JSON.parse(existing.snapshot).promotion_month === true) === dedicatedMonth) {
         if (await this.hasMonthlyEnrollment(customerId)) throw new ExistingMonthlyEnrollmentError();
         await this.db.prepare("UPDATE payment_orders SET state='selected',updated_at=? WHERE id=? AND state='cancelled'")
           .bind(nowIso(), existing.id).run();
@@ -311,7 +315,7 @@ export class PaymentStore {
         .prepare("INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'selected',?,?)")
         .bind(orderId, callId, customerId, packageId, JSON.stringify({ ...pkg,
           ...(boundOffer && boundOffer.test ? { test_payment: true } : {}),
-          ...(salesOffer && env?.PHONE_PROMOTIONS === "on" ? { promotion_month: true } : {}),
+          ...(dedicatedMonth ? { promotion_month: true } : {}),
         }), amount, (await this.business.economics()).vat_rate, now, now),
         ...(monthly ? [this.db.prepare("INSERT INTO phone_keva_enrollments(order_id,phone) VALUES (?,?)").bind(orderId, phone)] : []),
       ]);
@@ -425,6 +429,10 @@ const selectionMenu = (name: string, text: string, keys = "0,9") => ({
   type: "simpleMenu", name, enabledKeys: keys, times: 2, timeout: 10, errorReturn: "ERROR", post: true, files: [{ text }],
 });
 
+async function boundMonthPromotion(b: BusinessStore, callId: string, customerId: string, env?: Env) {
+  return env?.PHONE_PROMOTIONS === "on" && (await b.loadContext(callId)).month_offer === customerId;
+}
+
 export async function paymentResponse(store: PaymentStore, env: Env, base: string, params: Record<string, string>, customerId: string, packageIds: string[], promotion?: "month" | "hanukkah"): Promise<Record<string, unknown>> {
   const callId = params.PBXcallId;
   const unavailable = (message: string) => {
@@ -443,7 +451,11 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
   if (!paymentsConfigured(env)) return unavailable("התשלום הטלפוני אינו זמין כרגע.");
   let order = await store.orderForCall(callId);
   if (order && order.customer_id !== customerId) throw new HttpError(403, "Customer mismatch");
-  if (promotion && order && !packageIds.includes(order.package_id)) return unavailable("החבילה אינה זמינה לרכישה.");
+  if (order) {
+    const orderPromotion = order.package_id === HANUKKAH_PACKAGE ? "hanukkah" :
+      JSON.parse(order.snapshot).promotion_month === true ? "month" : undefined;
+    if (orderPromotion !== promotion || promotion && !packageIds.includes(order.package_id)) return unavailable("החבילה אינה זמינה לרכישה.");
+  }
   if (order && params.isaacPayStatus) {
     const firstCharge = params.isaacPayStatus === "OK" && JSON.parse(order.snapshot).billing === "monthly"
       ? await claimPhoneKevaFirstCharge(env, order.id, params.CONFIRM_isaacPayStatus ?? "") : false;
@@ -491,11 +503,14 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     }
     if (["0", "ERROR"].includes(params.isaacPayConfirm)) {
       await store.cancelSelection(callId);
+      if (promotion === "month") {
+        return { ...selectionMenu("isaacOffer", MONTH_AD, "1"), removeParams: ["isaacPayConfirm", "isaacOffer"] };
+      }
       if (isSalesOfferPackage(order.package_id) && await boundSalesOffer(store.business, callId, customerId, env)) {
         const context = await store.business.loadContext(callId);
         const offer = await store.business.record("sales-offers", context.offer_call);
         await store.business.save("sales-offers", { ...offer, status: "offered" }, context.offer_call);
-        return { ...(promotion === "month" ? selectionMenu("isaacOffer", MONTH_AD, "1") : await recordedOfferMenu(env)), removeParams: ["isaacPayConfirm", "isaacOffer"] };
+        return { ...await recordedOfferMenu(env), removeParams: ["isaacPayConfirm", "isaacOffer"] };
       }
       return { type: "goTo", goTo: extensionPath(base), removeParams: ["isaacPackage", "isaacPayConfirm", "isaacSales", ...singleParams] };
     }
@@ -504,11 +519,13 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
       const current = PackageSchema.safeParse(await store.business.record("packages", order.package_id));
       if (!current.success || !current.data.active || !current.data.phone_enabled || !canPurchaseByPhone(current.data) ||
         agorot(phoneFirstPrice(order.package_id, current.data)) !== order.amount_agorot ||
-        (promotion === "month" && (order.amount_agorot !== 2000 || pkg.billing !== "monthly" || pkg.price_ils !== 59 || JSON.parse(order.snapshot).promotion_month !== true)) ||
+        (promotion === "month" && (order.amount_agorot !== 2000 || pkg.billing !== "monthly" || pkg.price_ils !== 59)) ||
         (order.package_id === HANUKKAH_PACKAGE && (promotion !== "hanukkah" || env.PHONE_PROMOTIONS !== "on" ||
           order.amount_agorot !== HANUKKAH_TOTAL * 100 || pkg.billing !== "one_time" ||
           pkg.duration_months !== HANUKKAH_TERM_MONTHS || pkg.max_payments !== HANUKKAH_PAYMENT_COUNT)) ||
-        (isSalesOfferPackage(order.package_id) && (!await boundSalesOffer(store.business, callId, customerId, env) ||
+        (isSalesOfferPackage(order.package_id) && (!(promotion === "month"
+          ? await boundMonthPromotion(store.business, callId, customerId, env)
+          : await boundSalesOffer(store.business, callId, customerId, env)) ||
           current.data.price_ils !== pkg.price_ils))) {
         await store.cancelSelection(callId);
         return unavailable("החבילה השתנתה או אינה זמינה לרכישה.");
