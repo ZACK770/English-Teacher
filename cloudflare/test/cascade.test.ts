@@ -361,7 +361,7 @@ describe("isolated Technoline cascade", () => {
         expect(await engine.next()).toMatchObject({ type: "cascade_llm_unavailable", since: expect.any(Number) });
         expect(requests.some(({ url }) => url.startsWith("https://api.inworld"))).toBe(false);
       }
-      expect(run).toHaveBeenNthCalledWith(1, "@cf/qwen/qwen3-30b-a3b-fp8", expect.objectContaining({
+      expect(run).toHaveBeenNthCalledWith(1, "@cf/meta/llama-3.1-8b-instruct-fast", expect.objectContaining({
         messages: expect.any(Array), tools: expect.any(Array), max_tokens: 300,
       }));
       expect(requests.filter(({ url }) => url.startsWith("https://openrouter"))).toHaveLength(1);
