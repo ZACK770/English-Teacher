@@ -2216,6 +2216,42 @@ describe("real learner portal", () => {
       expect(db.sql.prepare("SELECT status FROM callback_requests").get()?.status).toBe("dialed");
     } else expect(tts).not.toHaveBeenCalled();
   });
+
+  it("keeps summary callback consent across tutor interruption, duplicate tool call, and llm drop", async () => {
+    const at = new Date("2026-01-04T10:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] }).setSystemTime(at);
+    Object.assign(env, {
+      TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "pbx-key", TLIVR_SYSTEM_PHONE: "0765673575, 0765674434",
+      TLIVR_ROUTER_CHANNEL: "router-channel", TLIVR_SYSTEM_API_KEY: "mock-key", GOOGLE_TTS_SERVICE_ACCOUNT_JSON: "mock-tts",
+    });
+    const s = settings(env);
+    expect((await handleCallback(new Request("https://x/v1/technoline/ivr/main?key=pbx-key&PBXcallId=qa-recap-int&PBXnum=0765673575&PBXextensionPath=%2F99&PBXphone=0500000001&isaacMain=1"), env, s, "main")).goTo).toBe("/99/7");
+    env.SCHOOL_VOICE_SETTINGS = { fetch: async () => Response.json({
+      sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "google/gemini-2.5-flash", voice: "Amos",
+    }) } as unknown as Fetcher;
+    vi.spyOn(CascadeLive.prototype, "connect").mockResolvedValue(undefined);
+    vi.spyOn(CascadeLive.prototype, "startGreeting").mockImplementation(() => {});
+    vi.spyOn(CascadeLive.prototype, "addContext").mockImplementation(() => {});
+    vi.spyOn(CascadeLive.prototype, "close").mockImplementation(() => {});
+    const submitToolResult = vi.spyOn(CascadeLive.prototype, "submitToolResult").mockImplementation(() => {});
+    vi.spyOn(CascadeLive.prototype, "next").mockResolvedValue({ type: "closed", reason: "cascade_llm_unavailable" })
+      .mockResolvedValueOnce({ type: "transcript", role: "tutor", text: "שיחת סיכום תעזור? לשלוח?" })
+      .mockResolvedValueOnce({ type: "turn_complete" })
+      .mockResolvedValueOnce({ type: "transcript", role: "learner", text: "כן.", finished: true })
+      .mockResolvedValueOnce({ type: "interrupted" })
+      .mockResolvedValueOnce({ type: "tool_call", calls: [{ id: "c1", name: "request_summary_callback" }] })
+      .mockResolvedValueOnce({ type: "turn_complete" })
+      .mockResolvedValueOnce({ type: "tool_call", calls: [{ id: "c2", name: "request_summary_callback" }] });
+    vi.spyOn(BasicTranslator.prototype, "speak").mockResolvedValue(new Uint8Array(100000));
+    vi.spyOn(TutorSession.prototype as any, "playFinalNotice").mockResolvedValue(undefined);
+    const fetcher = vi.fn(async () => Response.json({ status: "OK", errorCode: 0 }));
+    vi.stubGlobal("fetch", fetcher);
+    const session = new TutorSession({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, env, s, "owner");
+    await session.run(JSON.stringify({ type: "start", token: "router-channel", callId: "qa-recap-int", caller: "0500000001", format: "pcm16;rate=8000;ch=1" }), null, true);
+    expect(submitToolResult).toHaveBeenCalledWith(expect.objectContaining({ id: "c1", name: "request_summary_callback" }), true, undefined);
+    expect(submitToolResult).toHaveBeenCalledWith(expect.objectContaining({ id: "c2", name: "request_summary_callback" }), true, undefined);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
   it.each([
     { name: "Hebrew confirmation", address: "a012@example.com", answer: ["כן, זה נכון."], confirmed: true },
     { name: "English confirmation of a spelled address", address: "a zero one two at example dot com", answer: ["Yes, that address is correct."], confirmed: true },
