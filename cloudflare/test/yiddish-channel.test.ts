@@ -42,6 +42,17 @@ describe('isolated Yiddish channel',()=>{
    expect(fallback).not.toHaveBeenCalled();
   }finally{mock.mockRestore();}
  });
+ it('reuses the Yiddish Tools comparison instead of submitting a second paid transcription',async()=>{
+  const mock=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(Response.json({error:{message:'Insufficient credits'}},{status:402}));
+  const fallback=vi.fn();
+  const comparison=Promise.resolve('ווי גייט עס דיר?');
+  try{
+   await expect(transcribeChannelTurn(env,new Uint8Array(1600),new AbortController().signal,'gemini','yiddish',fallback,comparison))
+    .resolves.toBe('ווי גייט עס דיר?');
+   expect(fallback).toHaveBeenCalledOnce();
+   expect(mock).toHaveBeenCalledOnce();
+  }finally{mock.mockRestore();}
+ });
  it('persists only channel settings without returning the token',async()=>{
   const values=new Map();const channel=new YiddishChannel({storage:{get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>values.set(k,v)}} as unknown as DurableObjectState,env);
   const result=await channel.fetch(new Request('https://internal.invalid/settings',{method:'PUT',body:JSON.stringify({voice:'mottel',token:'new-secret-token',speechKey:'private-speech-key',modelKey:'private-model-key'})}));expect(result.status).toBe(200);expect(await result.json()).toMatchObject({voice:'mottel',configured:true});
