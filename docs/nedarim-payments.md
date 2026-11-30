@@ -1,5 +1,42 @@
 # Nedarim Plus telephone payments
 
+## Dedicated phone promotions
+
+The authenticated Technoline callbacks are `/v1/technoline/ivr/offer-month`
+and `/v1/technoline/ivr/offer-hanukkah`. Both are disabled until
+`PHONE_PROMOTIONS=on`. The former reuses the existing bound campaign
+(including its eligibility and cap); it does not turn the intro rate into a
+public catalog price. With the flag on, existing eligible campaign calls
+also use the new opening. The latter is only available via its dedicated
+callback. Use the callback body's existing authentication and wire the offers
+to their respective extensions in Technoline after approval.
+
+In both offers, ad key 1 opens details; details key 1 is the payment consent.
+The month offer charges ₪20 immediately and sets the first ₪59 renewal no
+earlier than 30 days after the initial charge (rounded to a supported Israel
+billing date). Phone cancellation uses the existing Start-first sales menu:
+`/3 → 8 → 3` from the subscriber's visible number when
+`SALES_MENU_MODE=single`; it disables the standing order and preserves access
+already paid for. Verify cancellation availability before routing callers
+to the campaign.
+
+For Hanukkah, apply migration `0035_hanukkah_phone_offer.sql` before
+enabling the Worker flag. The details are followed by a short instruction to
+select six installments and a regular ₪120 charge. The PBX can ask for 1–6
+installments but cannot lock the choice. The Worker confirms six from the
+signed Nedarim webhook or authenticated history before granting six months of
+Start access. A verified non-six charge gets an open payment issue and no
+automatic grant or second charge. If confirmation arrives after the IVR
+stops waiting, settlement still opens access asynchronously.
+
+For SpeakCall's native root menu, snapshot Technoline `folderSettings` first.
+Keep key 5 routed to the existing Yiddish extension, and append the approved
+`public/brand/phone/call-yiddish-notice-6a8a06dc1eae.wav` as a root greeting
+segment without replacing other prompts or routes. `PHONE_YIDDISH_NOTICE=on`
+adds the same announcement only if the root uses the SpeakCall Worker main
+callback; it does not update the native PBX menu. Use only one announcement
+source.
+
 ## Existing SpeakCall standing orders (Cloudflare)
 
 The hourly standing-order sync imports monthly orders in the Nedarim category

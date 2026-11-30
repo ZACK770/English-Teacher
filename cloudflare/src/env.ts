@@ -28,6 +28,8 @@ export interface Env {
   PBX_PILOT_GOOGLE_TTS_KEY?: string;
   SALES_OFFER_MODE?: "off" | "allowlist" | "on";
   SALES_OFFER_EXTENSION_ID?: string;
+  PHONE_PROMOTIONS?: "on" | "off";
+  PHONE_YIDDISH_NOTICE?: "on" | "off";
   CONTENT_SAFETY_MODE?: "off" | "on";
   CONTENT_SAFETY_LISTS?: string;
   CONTENT_SAFETY_OWNER?: string;

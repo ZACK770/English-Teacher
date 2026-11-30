@@ -6,6 +6,7 @@ import { SCHOOL_FREE_POLICY } from "../../src/pricing";
 import { isQaCustomer, qaCustomerSql } from "./qa-customers";
 import { offerMenu, recordedOfferMenu, SALES_OFFER_CAP_SQL, SALES_OFFER_PACKAGE } from "./sales-offer-product";
 import { withFailureRecording } from "./phone-audio";
+import { HANUKKAH_AD, HANUKKAH_PACKAGE, MONTH_AD } from "./phone-promotion-copy";
 export { SALES_OFFER_RECORDING, SALES_OFFER_TEXT } from "./sales-offer-product";
 
 export const SALES_EXTENSION_PATH = "/3";
@@ -309,9 +310,12 @@ export async function offerGift(b: BusinessStore, env: Env, offerId: string, cus
 export async function salesOfferResponse(b: BusinessStore, env: Env, base: string, p: Record<string, string>, customerId: string): Promise<Record<string, any> | null> {
   const context = await b.loadContext(p.PBXcallId);
   if (!context.offer_call) return null;
+  const promotion = env.PHONE_PROMOTIONS === "on" ? "month" : undefined;
+  const pay = () => paymentResponse(new PaymentStore(b), env, base, p, customerId, [SALES_OFFER_PACKAGE], promotion);
   const offer = await b.record("sales-offers", context.offer_call);
   if (!offer || offer.customer_id !== customerId || offer.call_id !== p.PBXcallId || offer.expires_at <= nowIso() ||
-    !salesOfferAllowed(env, offer.phone) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId)) return null;
+    !salesOfferAllowed(env, offer.phone) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId) &&
+      !(promotion && offer.status === "accepted" && (await new PaymentStore(b).orderForCall(p.PBXcallId))?.state === "paid")) return null;
   if (p.PBXcallStatus === "HANGUP") {
     await new PaymentStore(b).cancelSelection(p.PBXcallId);
     return { type: "hangup" };
@@ -323,7 +327,7 @@ export async function salesOfferResponse(b: BusinessStore, env: Env, base: strin
       await new PaymentStore(b).cancelSelection(p.PBXcallId);
       return { type: "hangup" };
     }
-    return paymentResponse(new PaymentStore(b), env, base, p, customerId, ["school-offer-week"]);
+    return pay();
   }
   if (!["answered", "offered"].includes(offer.status)) return null;
   const choice = p.isaacOffer;
@@ -339,14 +343,37 @@ export async function salesOfferResponse(b: BusinessStore, env: Env, base: strin
       .bind(nowIso(), nowIso(), context.offer_call).run();
     if (!reserved.meta.changes) return { type: "hangup" };
     try {
-      await new PaymentStore(b).create(p.PBXcallId, customerId, "school-offer-week", false, env);
+      await new PaymentStore(b).create(p.PBXcallId, customerId, SALES_OFFER_PACKAGE, false, env);
     } catch (error) {
       if (error instanceof ExistingMonthlyEnrollmentError) return offerMenu("כבר קיים מנוי פעיל בחשבון. לסיום הקישו 0.", "isaacOfferUnavailable", "0");
       return withFailureRecording(offerMenu("החבילה אינה זמינה לרכישה. לסיום הקישו 0.", "isaacOfferUnavailable", "0"), env.PUBLIC_BASE_URL, "לסיום הקישו 0.");
     }
-    return paymentResponse(new PaymentStore(b), env, base, p, customerId, ["school-offer-week"]);
+    return promotion ? paymentResponse(new PaymentStore(b), env, base, { PBXcallId: p.PBXcallId }, customerId, [SALES_OFFER_PACKAGE], promotion) : pay();
   }
   if (!await b.db.prepare(`SELECT 1 WHERE ${SALES_OFFER_CAP_SQL}`).first()) return { type: "hangup" };
   await b.save("sales-offers", { ...offer, status: "offered" }, context.offer_call);
-  return recordedOfferMenu(env);
+  return promotion ? offerMenu(MONTH_AD) : recordedOfferMenu(env);
+}
+
+export async function hanukkahOfferResponse(b: BusinessStore, env: Env, base: string, p: Record<string, string>, customerId: string) {
+  const callId = p.PBXcallId;
+  const store = new PaymentStore(b);
+  if (env.PHONE_PROMOTIONS !== "on") return { type: "hangup" };
+  const context = await b.loadContext(callId);
+  if (context.hanukkah_offer === customerId) {
+    if (await store.orderForCall(callId) || p.PBXcallStatus === "HANGUP") {
+      return paymentResponse(store, env, base, p, customerId, [HANUKKAH_PACKAGE], "hanukkah");
+    }
+    if (p.isaacHanukkah === "1") {
+      try {
+        await store.create(callId, customerId, HANUKKAH_PACKAGE, false, env);
+      } catch {
+        return offerMenu("לא ניתן לפתוח רכישה נוספת. אם כבר שילמתם, אין לשלם שוב. לסיום הקישו 0.", "isaacHanukkahUnavailable", "0");
+      }
+      return paymentResponse(store, env, base, { PBXcallId: callId }, customerId, [HANUKKAH_PACKAGE], "hanukkah");
+    }
+  }
+  if (p.isaacHanukkah || p.isaacHanukkahUnavailable || p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+  await b.saveContext(callId, { hanukkah_offer: customerId });
+  return offerMenu(HANUKKAH_AD, "isaacHanukkah");
 }

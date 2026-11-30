@@ -9,12 +9,14 @@ import { visiblePhone } from "./phone";
 import { withFailureRecording } from "./phone-audio";
 import { notifyPhonePaymentRefusal } from "./payment-refusal-voice";
 import { boundSalesOffer, isSalesOfferPackage, phoneFirstPrice, recordedOfferMenu, salesOfferTerms } from "./sales-offer-product";
+import { HANUKKAH_DETAILS, HANUKKAH_INSTALLMENTS, HANUKKAH_PACKAGE, HANUKKAH_PAYMENT_COUNT, HANUKKAH_TERM_MONTHS, HANUKKAH_TOTAL, MONTH_AD, MONTH_DETAILS, PROMOTION_SUCCESS } from "./phone-promotion-copy";
 import { subscriptionCancellationResponse } from "./subscription-cancel";
 import { canPurchaseAutomatically } from "../../src/pricing";
 import { customerPackageName } from "../../src/paymentCopy";
 import { type Env, HttpError, extensionPath, nowIso, paymentsConfigured, randomHex, secureEqual } from "./env";
 
 export const PREFIX = "dibura-";
+const PHONE_ORDER_TTL_MS = 30 * 60_000;
 export const SCHOOL_SALES_PACKAGE_IDS = ["school-step", "school-pace", "school-fluent", "school-foundations", "school-mastery"];
 export const SALES_MENU_TEXT = "למנוי סטארט, 3 אימונים בשבוע, צעד ראשון לדיבור, ב־59 שקלים לחודש, הקישו 1. למנוי סמול טוק, אימון בכל יום, מתחילים לדבר באמת, ב־119 שקלים לחודש, הקישו 2. למנוי פרו, הבחירה המומלצת, אימון יומי ארוך לקצב מהיר ותוצאות, ב־199 שקלים לחודש, הקישו 3. למסלול מקס לחצי שנה, אימון בכל יום לבניית בסיס חזק, ב־690 שקלים ועד 6 תשלומים, הקישו 4. ולמסלול מאסטר לשנה שלמה, אימון בכל יום עם אוצר מילים מתקדם ותחום לבחירה, עד שליטה וביטחון, ב־1,490 שקלים ועד 12 תשלומים, הקישו 5.";
 export const TERMS_STEP_TEXT = "המשך התהליך מהווה הסכמה לתנאי השימוש ולתקנון. לאישור התקנון והמשך הקישו 1. לשמיעת התקנון הקישו 2.";
@@ -265,6 +267,10 @@ export class PaymentStore {
     const salesOffer = isSalesOfferPackage(packageId);
     const boundOffer = salesOffer && !allowHidden && await boundSalesOffer(this.business, callId, customerId, env);
     if (salesOffer && !boundOffer) throw new Error("Offer requires its bound call");
+    if (packageId === HANUKKAH_PACKAGE &&
+      (allowHidden || env?.PHONE_PROMOTIONS !== "on" || (await this.business.loadContext(callId)).hanukkah_offer !== customerId)) {
+      throw new Error("Hanukkah offer requires its dedicated call");
+    }
     if (customerId.startsWith("anonymous-")) throw new Error("A recognized caller is required");
     const existing = await this.orderForCall(callId);
     if (existing) {
@@ -276,6 +282,11 @@ export class PaymentStore {
         return (await this.orderForCall(callId))!;
       }
       return existing;
+    }
+    if (packageId === HANUKKAH_PACKAGE && await this.db.prepare(`SELECT 1 FROM payment_issues i
+      JOIN payment_orders o ON o.id=i.order_id WHERE o.customer_id=? AND o.package_id=?
+      AND i.kind LIKE 'hanukkah_installments%' AND i.status='open'`).bind(customerId, packageId).first()) {
+      throw new Error("Hanukkah payment requires manual review");
     }
     const body = await this.business.record("packages", packageId);
     const customer = await this.business.record("customers", customerId);
@@ -291,9 +302,17 @@ export class PaymentStore {
     if (monthly && !phone) throw new Error("A recognized phone is required");
     if (monthly && await this.hasMonthlyEnrollment(customerId)) throw new ExistingMonthlyEnrollmentError();
     try {
-      await this.db.batch([this.db
+      await this.db.batch([
+        ...(packageId === HANUKKAH_PACKAGE ? [this.db.prepare(`UPDATE payment_orders SET state='failed',updated_at=?
+          WHERE customer_id=? AND package_id=? AND state='issued' AND updated_at<=?
+          AND NOT EXISTS (SELECT 1 FROM payment_issues WHERE order_id=payment_orders.id AND status='open')`)
+          .bind(now, customerId, packageId, new Date(Date.parse(now) - PHONE_ORDER_TTL_MS).toISOString().replace("Z", "+00:00"))] : []),
+        this.db
         .prepare("INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'selected',?,?)")
-        .bind(orderId, callId, customerId, packageId, JSON.stringify(boundOffer && boundOffer.test ? { ...pkg, test_payment: true } : pkg), amount, (await this.business.economics()).vat_rate, now, now),
+        .bind(orderId, callId, customerId, packageId, JSON.stringify({ ...pkg,
+          ...(boundOffer && boundOffer.test ? { test_payment: true } : {}),
+          ...(salesOffer && env?.PHONE_PROMOTIONS === "on" ? { promotion_month: true } : {}),
+        }), amount, (await this.business.economics()).vat_rate, now, now),
         ...(monthly ? [this.db.prepare("INSERT INTO phone_keva_enrollments(order_id,phone) VALUES (?,?)").bind(orderId, phone)] : []),
       ]);
     } catch (error) {
@@ -314,7 +333,7 @@ export class PaymentStore {
   }
 
   async issue(callId: string): Promise<boolean> {
-    const cutoff = new Date(Date.now() - 30 * 60_000).toISOString().replace("Z", "+00:00");
+    const cutoff = new Date(Date.now() - PHONE_ORDER_TTL_MS).toISOString().replace("Z", "+00:00");
     const result = await this.db
       .prepare("UPDATE payment_orders SET state='issued',updated_at=? WHERE call_id=? AND state='selected' AND created_at>?")
       .bind(nowIso(), callId, cutoff)
@@ -363,17 +382,27 @@ export class PaymentStore {
     if (!["issued", "awaiting_settlement", "failed"].includes(order.state)) throw new Error("Order was not confirmed");
     if (order.confirmation && confirmation !== order.confirmation) throw new Error("Confirmation mismatch");
     const pkg = PackageSchema.parse(JSON.parse(order.snapshot));
+    if (order.package_id === HANUKKAH_PACKAGE) {
+      const installments = String(data.Tashloumim ?? "").trim();
+      if (installments !== String(HANUKKAH_PAYMENT_COUNT)) {
+        await this.issueForData(data, /^\d+$/.test(installments) ? "hanukkah_installments" : "hanukkah_installments_unverified",
+          "העסקה התקבלה אך לא אומתו שישה תשלומים. אין לבצע חיוב נוסף; נדרשת בדיקה בנדרים פלוס.");
+        return { review: true };
+      }
+      if (await this.db.prepare("SELECT 1 FROM payment_issues WHERE order_id=? AND kind='hanukkah_installments' AND status='open'").bind(order.id).first()) return { review: true };
+    }
     const now = nowIso();
     const receiptId = randomHex(10);
     const settlement = [
       this.db.prepare("UPDATE payment_orders SET state='paid',transaction_id=?,confirmation=?,receipt_id=?,updated_at=? WHERE id=? AND state!='paid'").bind(transactionId, confirmation, receiptId, now, orderId),
-      this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='התשלום אושר מול הסולק' WHERE order_id=? AND status='open' AND kind IN ('refusal','pbx_failure')").bind(now, orderId),
+      this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='התשלום אושר מול הסולק' WHERE order_id=? AND status='open' AND kind IN ('refusal','pbx_failure','hanukkah_installments_unverified')").bind(now, orderId),
       this.db.prepare("INSERT INTO console_audit(action,entity_id,created_at) VALUES (?,?,?)").bind("payment:nedarim_verified", orderId, now),
     ];
     if ((order.channel === "web" && pkg.billing === "monthly") || pkg.duration_months) {
       await new SubscriptionStore(this.db).create(order.customer_id, order.package_id, now,
         pkg.duration_months === 12 && JSON.parse(order.snapshot).guarantee_domain ? [{ domain: "everyday", levels: ["beginner"] }, { domain: "everyday", levels: ["intermediate", "fluent"] }, { domain: JSON.parse(order.snapshot).guarantee_domain }] : undefined,
         { id: order.id, priceAgorot: agorot(pkg.price_ils), monthlyMinutes: pkg.minutes, termMonths: pkg.duration_months ?? null, receiptId, chargeAgorot: amount, vatRate: order.vat_rate,
+          guarantee: order.package_id !== HANUKKAH_PACKAGE,
           statements: [
             ...settlement,
             this.db.prepare("UPDATE payment_orders SET entitlement_id=? WHERE id=?").bind(order.id, order.id),
@@ -396,7 +425,7 @@ const selectionMenu = (name: string, text: string, keys = "0,9") => ({
   type: "simpleMenu", name, enabledKeys: keys, times: 2, timeout: 10, errorReturn: "ERROR", post: true, files: [{ text }],
 });
 
-export async function paymentResponse(store: PaymentStore, env: Env, base: string, params: Record<string, string>, customerId: string, packageIds: string[]): Promise<Record<string, unknown>> {
+export async function paymentResponse(store: PaymentStore, env: Env, base: string, params: Record<string, string>, customerId: string, packageIds: string[], promotion?: "month" | "hanukkah"): Promise<Record<string, unknown>> {
   const callId = params.PBXcallId;
   const unavailable = (message: string) => {
     const navigation = "לחזרה הקישו 0. לשירות הקישו 9.";
@@ -414,6 +443,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
   if (!paymentsConfigured(env)) return unavailable("התשלום הטלפוני אינו זמין כרגע.");
   let order = await store.orderForCall(callId);
   if (order && order.customer_id !== customerId) throw new HttpError(403, "Customer mismatch");
+  if (promotion && order && !packageIds.includes(order.package_id)) return unavailable("החבילה אינה זמינה לרכישה.");
   if (order && params.isaacPayStatus) {
     const firstCharge = params.isaacPayStatus === "OK" && JSON.parse(order.snapshot).billing === "monthly"
       ? await claimPhoneKevaFirstCharge(env, order.id, params.CONFIRM_isaacPayStatus ?? "") : false;
@@ -428,12 +458,30 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
       if (order?.state === "awaiting_settlement" && outcome === "not_charged") return selectionMenu("isaacPayExit", "לא הצלחנו לאמת את מועד החידוש, ולכן לא שלחנו את החיוב הראשון. אל תנסו לשלם שוב לפני בדיקה. לחזרה הקישו 0. לשירות הקישו 9.");
       if (order?.state === "awaiting_settlement" && outcome === "charged") return selectionMenu("isaacPayExit", "התשלום אושר, אך פתיחת המנוי עדיין בטיפול. אין צורך לשלם שוב. לחזרה הקישו 0. לשירות הקישו 9.");
     }
+    if (order?.package_id === HANUKKAH_PACKAGE && order.state === "awaiting_settlement" && params.isaacPayStatus === "OK") {
+      for (let attempt = 0; attempt < 3 && order?.state === "awaiting_settlement"; attempt++) {
+        if (await env.DB.prepare("SELECT 1 FROM payment_issues WHERE order_id=? AND kind LIKE 'hanukkah_installments%' AND status='open'").bind(order.id).first()) break;
+        await new Promise(resolve => setTimeout(resolve, 600));
+        order = await store.orderForCall(callId);
+      }
+    }
   }
   if (customerId.startsWith("anonymous-")) return selectionMenu("isaacPayExit", "לרכישת חבילה יש להתקשר ממספר גלוי. לשירות הקישו 9. לחזרה הקישו 0.");
   if (order) {
     const state = order.state;
-    if (state === "paid") return selectionMenu("isaacPayExit", "התשלום אושר והחבילה נפתחה. לחזרה הקישו 0. לשירות הקישו 9.");
+    if (state === "paid") {
+      if (promotion) {
+        const success = selectionMenu("isaacPayExit", PROMOTION_SUCCESS);
+        success.files.push({ text: "לחזרה הקישו 0. לשירות הקישו 9." });
+        return success;
+      }
+      return selectionMenu("isaacPayExit", "התשלום אושר והחבילה נפתחה. לחזרה הקישו 0. לשירות הקישו 9.");
+    }
     if (state !== "selected") {
+      if (order.package_id === HANUKKAH_PACKAGE &&
+        await env.DB.prepare("SELECT 1 FROM payment_issues WHERE order_id=? AND kind LIKE 'hanukkah_installments%' AND status='open'").bind(order.id).first()) {
+        return selectionMenu("isaacPayExit", "העסקה התקבלה לבדיקה. אל תשלמו שוב. לשירות הקישו 9. לחזרה הקישו 0.");
+      }
       const message = state === "failed" || state === "cancelled"
         ? "התשלום לא אושר או שהרכישה בוטלה."
         : JSON.parse(order.snapshot).billing === "monthly"
@@ -447,7 +495,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
         const context = await store.business.loadContext(callId);
         const offer = await store.business.record("sales-offers", context.offer_call);
         await store.business.save("sales-offers", { ...offer, status: "offered" }, context.offer_call);
-        return { ...await recordedOfferMenu(env), removeParams: ["isaacPayConfirm", "isaacOffer"] };
+        return { ...(promotion === "month" ? selectionMenu("isaacOffer", MONTH_AD, "1") : await recordedOfferMenu(env)), removeParams: ["isaacPayConfirm", "isaacOffer"] };
       }
       return { type: "goTo", goTo: extensionPath(base), removeParams: ["isaacPackage", "isaacPayConfirm", "isaacSales", ...singleParams] };
     }
@@ -456,6 +504,10 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
       const current = PackageSchema.safeParse(await store.business.record("packages", order.package_id));
       if (!current.success || !current.data.active || !current.data.phone_enabled || !canPurchaseByPhone(current.data) ||
         agorot(phoneFirstPrice(order.package_id, current.data)) !== order.amount_agorot ||
+        (promotion === "month" && (order.amount_agorot !== 2000 || pkg.billing !== "monthly" || pkg.price_ils !== 59 || JSON.parse(order.snapshot).promotion_month !== true)) ||
+        (order.package_id === HANUKKAH_PACKAGE && (promotion !== "hanukkah" || env.PHONE_PROMOTIONS !== "on" ||
+          order.amount_agorot !== HANUKKAH_TOTAL * 100 || pkg.billing !== "one_time" ||
+          pkg.duration_months !== HANUKKAH_TERM_MONTHS || pkg.max_payments !== HANUKKAH_PAYMENT_COUNT)) ||
         (isSalesOfferPackage(order.package_id) && (!await boundSalesOffer(store.business, callId, customerId, env) ||
           current.data.price_ils !== pkg.price_ils))) {
         await store.cancelSelection(callId);
@@ -470,8 +522,10 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
         ...(pkg.billing === "monthly" ? { kevaDay: Math.min(28, Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", day: "numeric" }).format(new Date()))) } : {}),
         cvv: "yes", tz: "yes", terminal: env.NEDARIM_PHONE_TERMINAL ?? "", category: PREFIX + order.id,
         noFailExit: "no", noSuccess: "yes", noConfirmation: "yes",
+        ...(promotion === "hanukkah" ? { files: [{ text: HANUKKAH_INSTALLMENTS }] } : {}),
       };
     }
+    if (promotion) return selectionMenu("isaacPayConfirm", promotion === "month" ? MONTH_DETAILS : HANUKKAH_DETAILS, "0,1");
     if (isSalesOfferPackage(order.package_id)) return selectionMenu("isaacPayConfirm", salesOfferTerms(order.amount_agorot / 100, pkg.price_ils), "0,1");
     const stepText = single ? SINGLE_TERMS_STEP_TEXT : TERMS_STEP_TEXT;
     const terms = selectionMenu("isaacPayConfirm", stepText, "0,1,2");

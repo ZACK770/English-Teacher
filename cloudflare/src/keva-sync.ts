@@ -60,12 +60,19 @@ export type VerifiedPhoneCharge = { transactionId: string; confirmation: string;
 
 const israelDate = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jerusalem", year: "numeric", month: "2-digit", day: "2-digit" });
 
-export function phoneRenewalSchedule(start: string) {
-  const end = addMonths(start, 1);
+export function phoneRenewalSchedule(start: string, promotionMonth = false) {
+  let end = addMonths(start, 1);
+  if (promotionMonth) {
+    const minimum = new Date(Date.parse(start) + 30 * 86400_000 + 120_000);
+    const [day, month, year] = israelDate.format(minimum).split("/").map(Number);
+    const nextCalendarDay = israelDate.format(new Date(Date.UTC(year, month - 1, day + 1, 12)));
+    const earliestRenewal = providerTime(nextCalendarDay + " 00:00");
+    if (earliestRenewal > end) end = earliestRenewal;
+  }
   const date = israelDate.format(new Date(end));
   const [day, month, year] = date.split("/").map(Number);
   // The phone enrollment uses billing days 1–28. Never advance the renewal.
-  if (day <= 28) return { end, nextDate: date };
+  if (day <= 28) return { end: promotionMonth ? providerTime(date + " 00:00") : end, nextDate: date };
   const nextDate = israelDate.format(new Date(Date.UTC(year, month, 1)));
   return { end: providerTime(nextDate + " 00:00"), nextDate };
 }
@@ -76,13 +83,15 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
   const verified = await verifyKevaForActivation(env, row, kevaId, enrollment, knownDetail);
   if (!verified) return;
   const { detail, owner, plan, pkg, monthlyAgorot, business, phone } = verified;
-  let start: string, transactionId: string, end: string;
+  let start: string, transactionId: string, end: string, providerNextDate: string;
   const now = nowIso();
+  const promotionMonth = JSON.parse(enrollment?.snapshot ?? "{}").promotion_month === true;
   if (immediate) {
     ({ start, end, transactionId } = immediate);
     if (!Number.isFinite(Date.parse(start))) return;
-    const schedule = phoneRenewalSchedule(start);
+    const schedule = phoneRenewalSchedule(start, promotionMonth);
     if (end !== schedule.end || providerDay(detail.KevaNextDate) !== providerDay(schedule.nextDate)) return;
+    providerNextDate = schedule.nextDate;
   } else {
     const events = detail.HistoryData.map((event: Record<string, unknown>) => ({ event, day: providerDay(event.Date) }));
     if (events.some(({ day }: { day: string }) => !day)) return;
@@ -95,7 +104,14 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
     if (agorot(str(charge.Amount).replace(/\s*₪$/, "")) !== (enrollment && isSalesOfferPackage(enrollment.package_id) ? enrollment.amount_agorot : monthlyAgorot)) return;
     const nextDate = providerDay(detail.KevaNextDate);
     if (!nextDate) return;
-    end = [nextDate, addMonths(start, 1)].sort()[0];
+    providerNextDate = str(detail.KevaNextDate);
+    if (promotionMonth) {
+      const renewalTime = providerTime(providerNextDate + " 00:00");
+      if (!renewalTime || nextDate < providerDay(phoneRenewalSchedule(start, true).nextDate)) return;
+      end = renewalTime;
+    } else {
+      end = [nextDate, addMonths(start, 1)].sort()[0];
+    }
   }
   if (enrollment && Date.parse(start) < Date.parse(enrollment.created_at) - 86400000) return;
   if (!/^\d{1,30}$/.test(transactionId) || start > now || end <= now) return;
@@ -130,7 +146,7 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
           SELECT 1 FROM payment_orders o WHERE o.id=? AND o.state='paid' AND o.transaction_id=?
           AND NOT EXISTS (SELECT 1 FROM standing_orders s WHERE s.customer_id=o.customer_id AND s.state IN ('pending','active','past_due'))
           AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.customer_id=o.customer_id AND s.id<>? AND s.status IN ('active','paused','past_due'))
-        )),?,?,?,?,'active',?,?,?,?,?,?)`).bind(id, customerId, enrollment?.id ?? null, id, transactionId, id, plan.id, snapshot, monthlyAgorot, id, kevaId, immediate ? phoneRenewalSchedule(start).nextDate : str(detail.KevaNextDate), start, id, start, now),
+        )),?,?,?,?,'active',?,?,?,?,?,?)`).bind(id, customerId, enrollment?.id ?? null, id, transactionId, id, plan.id, snapshot, monthlyAgorot, id, kevaId, providerNextDate, start, id, start, now),
       db.prepare("INSERT INTO console_audit(action,entity_id,created_at) VALUES (?,?,?)").bind(enrollment ? "payment:phone_keva_activated" : "payment:keva_imported", id, now),
     ],
   });

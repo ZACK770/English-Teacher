@@ -7,7 +7,7 @@ import { type Env, settings } from "../src/env";
 import { handleCallback } from "../src/pbx";
 import { PaymentStore, paymentResponse, handleWebhook, SALES_MENU_TEXT, SCHOOL_SALES_PACKAGE_IDS, TERMS_STEP_TEXT, TERMS_TEXT, SALES_SINGLE_TEXT, SALES_SERVICE_TEXT, SINGLE_TERMS_STEP_TEXT, SINGLE_TERMS_TEXT } from "../src/payments";
 import worker from "../src/index";
-import { reconcilePhoneKeva, syncKevas } from "../src/keva-sync";
+import { phoneRenewalSchedule, reconcilePhoneKeva, syncKevas } from "../src/keva-sync";
 import { masteryDomainGuidance, saveMasteryDomain } from "../src/mastery-domain";
 import { TutorSession } from "../src/session";
 import { ProgressStore } from "../src/progress";
@@ -16,6 +16,7 @@ import { buildSetupPayload } from "../src/prompt";
 import { salesOfferResponse } from "../src/sales-offer";
 import { SALES_OFFER_PACKAGE, SALES_OFFER_TERMS_TEXT } from "../src/sales-offer-product";
 import { CheckoutStore } from "../src/checkout";
+import { HANUKKAH_PACKAGE } from "../src/phone-promotion-copy";
 
 class SqlD1 {
   sql = new DatabaseSync(":memory:");
@@ -214,6 +215,115 @@ async function activateOffer() {
   expect((await store.orderForCall("phone-hk"))!.state).toBe("paid");
   return module;
 }
+
+describe("dedicated phone promotions", () => {
+  const callback = (route: string, params: Record<string, string> = {}) => handleCallback(
+    new Request("https://example.test/v1/technoline/ivr/" + route + "?key=cb&" + new URLSearchParams({
+      PBXnum: "0765673575", PBXextensionPath: "/", PBXphone: "0500000001", PBXcallId: "phone-hk", ...params,
+    })), env, settings(env), route,
+  );
+
+  beforeEach(() => Object.assign(env, {
+    TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/",
+  }));
+
+  it("keeps the full 30 days when the first eligible renewal date crosses Israel's spring clock change", () => {
+    const firstCharge = "2026-02-24T20:30:00Z";
+    const renewal = phoneRenewalSchedule(firstCharge, true);
+    expect(renewal).toEqual({ end: "2026-03-26T22:00:00.000+00:00", nextDate: "27/03/2026" });
+    expect(Date.parse(renewal.end) - Date.parse(firstCharge)).toBeGreaterThanOrEqual(30 * 86400_000);
+  });
+
+  it("leaves both offers off by default and preserves the existing key 5 until the Yiddish notice is enabled", async () => {
+    for (const route of ["offer-hanukkah", "offer-month"]) expect(await callback(route)).toEqual({ type: "hangup" });
+    expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "goTo", goTo: "/6" });
+    env.PHONE_YIDDISH_NOTICE = "on";
+    expect((await callback("main")).files.at(-1)).toMatchObject({ fileName: expect.stringMatching(/^call-yiddish-notice-/) });
+    expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "goTo", goTo: "/5" });
+  });
+
+  it.each(["6", "5"])("plays Hanukkah ad and details, then settles a provider charge with %s installments safely", async installments => {
+    env.PHONE_PROMOTIONS = "on";
+    await expect(store.create("unbound", "c1", HANUKKAH_PACKAGE, false, env)).rejects.toThrow("dedicated call");
+    expect(await callback("offer-hanukkah")).toMatchObject({ name: "isaacHanukkah", files: [{ fileName: expect.stringMatching(/^call-hanukkah-ad-/) }] });
+    expect(await callback("offer-hanukkah", { isaacHanukkah: "1", isaacPayConfirm: "1" })).toMatchObject({
+      name: "isaacPayConfirm", files: [{ fileName: expect.stringMatching(/^call-hanukkah-details-/) }],
+    });
+    expect((await store.orderForCall("phone-hk"))?.state).toBe("selected");
+    const handoff = await callback("offer-hanukkah", { isaacHanukkah: "1", isaacPayConfirm: "1" });
+    expect(handoff).toMatchObject([
+      { type: "simpleMessage", files: [{ fileName: expect.stringMatching(/^call-hanukkah-installments-/) }] },
+      { type: "creditCard", sum: 120, paymentsMode: "regular", payments: 6 },
+    ]);
+    const event = { MosadNumber: "7019554", Groupe: handoff[1].category, Amount: "120", Currency: "1",
+      TransactionId: "987654", Confirmation: "ok", Tashloumim: installments };
+    if (installments === "6") {
+      await expect(hook({ ...event, Tashloumim: undefined })).resolves.toEqual({ review: true });
+      expect(counts()).toEqual([0, 0, 0]);
+      expect(await hook(event)).toMatchObject({ paid: true });
+      expect(await hook(event)).toMatchObject({ paid: true, duplicate: true });
+      expect(db.sql.prepare("SELECT term_months, monthly_minutes, guarantee_status FROM subscriptions").get())
+        .toEqual({ term_months: 6, monthly_minutes: 60, guarantee_status: null });
+    } else {
+      await expect(hook(event)).resolves.toEqual({ review: true });
+      await expect(hook({ ...event, Tashloumim: "6" })).resolves.toEqual({ review: true });
+      expect(counts()).toEqual([0, 0, 0]);
+      expect(db.sql.prepare("SELECT kind FROM payment_issues WHERE status='open'").get()).toEqual({ kind: "hanukkah_installments" });
+    }
+    const outcome = await callback("offer-hanukkah", { isaacPayStatus: "OK", CONFIRM_isaacPayStatus: "ok" });
+    expect(outcome.files[0]).toMatchObject(installments === "6" ? { fileName: expect.stringMatching(/^call-promotion-success-/) }
+      : { text: expect.stringContaining("אל תשלמו שוב") });
+  });
+
+  it("releases an abandoned Hanukkah card attempt after 30 minutes but still settles a late signed charge", async () => {
+    env.PHONE_PROMOTIONS = "on";
+    await callback("offer-hanukkah");
+    await callback("offer-hanukkah", { isaacHanukkah: "1" });
+    const handoff = await callback("offer-hanukkah", { isaacPayConfirm: "1" });
+    await callback("offer-hanukkah", { PBXcallStatus: "HANGUP" });
+    await b.saveContext("next-call", { hanukkah_offer: "c1" });
+    await expect(store.create("next-call", "c1", HANUKKAH_PACKAGE, false, env)).rejects.toThrow();
+    expect((await store.orderForCall("phone-hk"))?.state).toBe("issued");
+    vi.setSystemTime(new Date("2026-11-22T13:31:00Z"));
+    await expect(store.create("next-call", "c1", HANUKKAH_PACKAGE, false, env)).resolves.toMatchObject({ state: "selected" });
+    expect((await store.orderForCall("phone-hk"))?.state).toBe("failed");
+    await expect(hook({ MosadNumber: "7019554", Groupe: handoff[1].category, Amount: "120", Currency: "1",
+      TransactionId: "987654", Confirmation: "ok", Tashloumim: "6" })).resolves.toMatchObject({ paid: true });
+    expect((await store.orderForCall("phone-hk"))?.state).toBe("paid");
+  });
+
+  it.each([["0", "/"], ["9", "/4"]])("charges the monthly offer, preserves the 30-day window, and exits via key %s", async (key, target) => {
+    env.PHONE_PROMOTIONS = "on";
+    env.SALES_OFFER_MODE = "allowlist";
+    env.SALES_OFFER_ALLOWLIST = "+972500000001";
+    await b.save("sales-offers", { customer_id: "c1", phone: "0500000001", status: "dialed", expires_at: "2026-11-22T21:59:59Z" }, "offer");
+    db.sql.prepare(`INSERT INTO callback_requests(id,phone,name,for_whom,goal,timing,consent_at,source,status,attempts,created_at,updated_at)
+      VALUES ('offer','0500000001','','self','offer','now','','sales_offer','dialed',1,?,?)`)
+      .run("2026-11-22T11:01:00Z", "2026-11-22T11:01:00Z");
+    expect(await callback("offer-month")).toMatchObject({ name: "isaacOffer", files: [{ fileName: expect.stringMatching(/^call-month-ad-/) }] });
+    expect(await callback("offer-month", { isaacOffer: "1", isaacPayConfirm: "1" })).toMatchObject({
+      name: "isaacPayConfirm", files: [{ fileName: expect.stringMatching(/^call-month-details-/) }],
+    });
+    const module = await callback("offer-month", { isaacPayConfirm: "1" });
+    expect(module).toMatchObject({ type: "creditCard", sum: 20, paymentsMode: "kevaMonthly" });
+    immediateProvider(String(module.category), "20");
+    const mock = fetch;
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      const form = new URLSearchParams(String(init.body));
+      if (form.get("Action") === "UpdateKevaNew") detail.KevaAmount = form.get("Amount");
+      return mock(url, init);
+    });
+    expect(await callback("offer-month", { isaacPayStatus: "OK", CONFIRM_isaacPayStatus: "54321" })).toMatchObject({
+      files: [{ fileName: expect.stringMatching(/^call-promotion-success-/) }, { text: expect.any(String) }],
+    });
+    expect(db.sql.prepare("SELECT next_date, monthly_agorot FROM standing_orders").get()).toEqual({ next_date: "23/12/2026", monthly_agorot: 5900 });
+    expect(db.sql.prepare("SELECT amount_ils FROM sales_receipts").get()).toEqual({ amount_ils: 20 });
+    expect(await callback("offer-month", { isaacPayExit: key })).toMatchObject({ type: "goTo", goTo: target });
+    expect(await b.loadContext("phone-hk")).toMatchObject({ offer_call: null });
+    const feb = "2026-02-20T22:30:00Z";
+    expect(Date.parse(phoneRenewalSchedule(feb, true).end) - Date.parse(feb)).toBeGreaterThanOrEqual(30 * 86400000);
+  });
+});
 
 describe("bound monthly sales offer billing", () => {
   it.each(["dialed", "offered", "accepted"])("simulates POST offer1 → terms1 → card after %s, including a return within two hours", async status => {
