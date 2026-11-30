@@ -275,6 +275,23 @@ describe("dedicated phone promotions", () => {
       : { text: expect.stringContaining("אל תשלמו שוב") });
   });
 
+  it("releases an abandoned Hanukkah card attempt after 30 minutes but still settles a late signed charge", async () => {
+    env.PHONE_PROMOTIONS = "on";
+    await callback("offer-hanukkah");
+    await callback("offer-hanukkah", { isaacHanukkah: "1" });
+    const handoff = await callback("offer-hanukkah", { isaacPayConfirm: "1" });
+    await callback("offer-hanukkah", { PBXcallStatus: "HANGUP" });
+    await b.saveContext("next-call", { hanukkah_offer: "c1" });
+    await expect(store.create("next-call", "c1", HANUKKAH_PACKAGE, false, env)).rejects.toThrow();
+    expect((await store.orderForCall("phone-hk"))?.state).toBe("issued");
+    vi.setSystemTime(new Date("2026-11-22T13:31:00Z"));
+    await expect(store.create("next-call", "c1", HANUKKAH_PACKAGE, false, env)).resolves.toMatchObject({ state: "selected" });
+    expect((await store.orderForCall("phone-hk"))?.state).toBe("failed");
+    await expect(hook({ MosadNumber: "7019554", Groupe: handoff[1].category, Amount: "120", Currency: "1",
+      TransactionId: "987654", Confirmation: "ok", Tashloumim: "6" })).resolves.toMatchObject({ paid: true });
+    expect((await store.orderForCall("phone-hk"))?.state).toBe("paid");
+  });
+
   it("charges the introductory 20 and configures the first 59 debit only after the 30-day window", async () => {
     env.PHONE_PROMOTIONS = "on";
     env.SALES_OFFER_MODE = "allowlist";

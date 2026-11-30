@@ -16,6 +16,7 @@ import { customerPackageName } from "../../src/paymentCopy";
 import { type Env, HttpError, extensionPath, nowIso, paymentsConfigured, randomHex, secureEqual } from "./env";
 
 export const PREFIX = "dibura-";
+const PHONE_ORDER_TTL_MS = 30 * 60_000;
 export const SCHOOL_SALES_PACKAGE_IDS = ["school-step", "school-pace", "school-fluent", "school-foundations", "school-mastery"];
 export const SALES_MENU_TEXT = "למנוי סטארט, 3 אימונים בשבוע, צעד ראשון לדיבור, ב־59 שקלים לחודש, הקישו 1. למנוי סמול טוק, אימון בכל יום, מתחילים לדבר באמת, ב־119 שקלים לחודש, הקישו 2. למנוי פרו, הבחירה המומלצת, אימון יומי ארוך לקצב מהיר ותוצאות, ב־199 שקלים לחודש, הקישו 3. למסלול מקס לחצי שנה, אימון בכל יום לבניית בסיס חזק, ב־690 שקלים ועד 6 תשלומים, הקישו 4. ולמסלול מאסטר לשנה שלמה, אימון בכל יום עם אוצר מילים מתקדם ותחום לבחירה, עד שליטה וביטחון, ב־1,490 שקלים ועד 12 תשלומים, הקישו 5.";
 export const TERMS_STEP_TEXT = "המשך התהליך מהווה הסכמה לתנאי השימוש ולתקנון. לאישור התקנון והמשך הקישו 1. לשמיעת התקנון הקישו 2.";
@@ -301,7 +302,12 @@ export class PaymentStore {
     if (monthly && !phone) throw new Error("A recognized phone is required");
     if (monthly && await this.hasMonthlyEnrollment(customerId)) throw new ExistingMonthlyEnrollmentError();
     try {
-      await this.db.batch([this.db
+      await this.db.batch([
+        ...(packageId === HANUKKAH_PACKAGE ? [this.db.prepare(`UPDATE payment_orders SET state='failed',updated_at=?
+          WHERE customer_id=? AND package_id=? AND state='issued' AND updated_at<=?
+          AND NOT EXISTS (SELECT 1 FROM payment_issues WHERE order_id=payment_orders.id AND status='open')`)
+          .bind(now, customerId, packageId, new Date(Date.parse(now) - PHONE_ORDER_TTL_MS).toISOString().replace("Z", "+00:00"))] : []),
+        this.db
         .prepare("INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'selected',?,?)")
         .bind(orderId, callId, customerId, packageId, JSON.stringify({ ...pkg,
           ...(boundOffer && boundOffer.test ? { test_payment: true } : {}),
@@ -327,7 +333,7 @@ export class PaymentStore {
   }
 
   async issue(callId: string): Promise<boolean> {
-    const cutoff = new Date(Date.now() - 30 * 60_000).toISOString().replace("Z", "+00:00");
+    const cutoff = new Date(Date.now() - PHONE_ORDER_TTL_MS).toISOString().replace("Z", "+00:00");
     const result = await this.db
       .prepare("UPDATE payment_orders SET state='issued',updated_at=? WHERE call_id=? AND state='selected' AND created_at>?")
       .bind(nowIso(), callId, cutoff)
