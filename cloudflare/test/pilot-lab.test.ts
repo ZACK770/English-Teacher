@@ -253,8 +253,14 @@ describe("pilot voice lab", () => {
     const school = async () => (await session.fetch(new Request(origin + "/v1/internal/school-voice", { headers }))).json();
     const mix = { model: "qwen/test", voice: "Amos" };
     const schoolVoices = [{ provider: "google", voice: "he-IL-Standard-B" }, { provider: "soniox", voice: "Adrian" }];
-    const pilotVoices = [...schoolVoices].reverse();
+    const defaultVoices = [...schoolVoices].reverse();
+    const pilotVoices = [{ provider: "google", voice: "en-US-Standard-J" }];
     expect((await settings(mix)).status).toBe(200);
+    expect((await settings({ production: "cascade", expectedMix: mix })).status).toBe(200);
+    expect(await school()).toMatchObject({ voice: "Amos", fallbackVoices: defaultVoices });
+    const unset = await (await settings()).json<any>();
+    expect(unset.productionFallbackVoices).toBeNull();
+    expect(unset.active).not.toHaveProperty("fallbackVoices");
     expect((await settings({ production: "fallbacks", fallbackVoices: [schoolVoices[0], schoolVoices[0]] })).status).toBe(400);
     expect((await settings({ production: "fallbacks", fallbackVoices: [{ provider: "soniox", voice: "unknown" }] })).status).toBe(400);
     expect((await settings({ production: "fallbacks", fallbackVoices: schoolVoices })).status).toBe(200);
@@ -267,7 +273,7 @@ describe("pilot voice lab", () => {
     expect((await settings({ production: "fallbacks", fallbackVoices: [] })).status).toBe(200);
     expect(await school()).toMatchObject({ fallbackVoices: [] });
     expect((await settings({ production: "fallbacks", fallbackVoices: null })).status).toBe(200);
-    expect(await school()).not.toHaveProperty("fallbackVoices");
+    expect(await school()).toMatchObject({ voice: "Amos", fallbackVoices: defaultVoices });
   });
 
   it("persists tuning, restores it and promotes the saved snapshot", async () => {
