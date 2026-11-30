@@ -52,6 +52,7 @@ async function* channelPcm(env:Env,config:Config,text:string,signal:AbortSignal)
 export async function* channelFallbackPcm(
   env: Env, config: Config, text: string, signal: AbortSignal,
   selected: { index: number }, report: (provider: SpeechMode | 'soniox', pcm: Uint8Array, first: boolean) => void,
+  markIncomplete: () => void,
 ): AsyncGenerator<Uint8Array> {
   const primary = config.speech || 'yiddish';
   const fallbacks = (config.fallbackVoices ?? []).filter(voice => voice.provider !== primary || voice.voice !== config.voice);
@@ -84,6 +85,7 @@ export async function* channelFallbackPcm(
       if (started) {
         if (index + 1 >= fallbacks.length) throw cause;
         selected.index = index + 1;
+        markIncomplete();
         return;
       }
     } finally {
@@ -245,7 +247,7 @@ export class YiddishChannel {
     const startTimer=setTimeout(finish,5000),limitTimer=setTimeout(()=>{outcome='time_limit';try{socket.send(JSON.stringify({type:'hangup'}));}finally{finish();}},300000);
     const speak=async(text:string,onFirst?:()=>void)=>{
       const current={controller:new AbortController(),interrupted:false,gate:new ChannelBargeIn(settings.interruption,settings.tuning),candidate:[] as Uint8Array[],candidateSpoken:0};playback=current;
-      let next=Date.now(),frames=0;let pausedPreviously=false;
+      let next=Date.now(),frames=0;let pausedPreviously=false,incomplete=false;
       try{
         const signal=AbortSignal.any([abort.signal,current.controller.signal,AbortSignal.timeout(25000)]);
         const chars=Array.from(text).length;
@@ -255,7 +257,7 @@ export class YiddishChannel {
             if(first&&provider!==settings.speech)event('tts_fallback',provider);
             if(provider==='soniox')metrics.estimatedSpeechUsd+=estimateSonioxSpeechUsd(pcm.byteLength);
             else if(first)metrics.estimatedSpeechUsd+=estimate(provider);
-          })
+          },()=>{incomplete=true;})
           : channelPcm(callEnv,config,text,signal);
         if(!settings.fallbackVoices?.length)metrics.estimatedSpeechUsd+=estimate(settings.speech);
         recordText('output',text);
@@ -266,7 +268,7 @@ export class YiddishChannel {
         }
         if(!closed&&!current.interrupted&&!frames)throw new Error('audio_format');
       }catch(error){if(!current.interrupted&&!closed)throw error;}finally{if(playback===current)playback=null;update();}
-      return {frames,interrupted:current.interrupted||closed};
+      return {frames,complete:!incomplete&&!current.interrupted&&!closed};
     };
     const fail=async(error?:unknown)=>{if(closed)return;const reason=safeDiagnosticError(error);outcome=reason;phase('failed');event('provider_error',reason);await this.state.storage.put('last_error',reason).catch(()=>{});try{await speak('אַנטשולדיקט, ס׳איז אַ טעכנישע פּראָבלעם. פּרוּווט ווידער שפּעטער.');}catch{}try{socket.send(JSON.stringify({type:'hangup',reason}));}finally{finish();}};
     const handle=async(pcm:Uint8Array,voicedMs:number)=>{
@@ -275,7 +277,7 @@ export class YiddishChannel {
       if(settings.diagnosticAudio&&settings.capture){const key=callId+':'+d.number;this.diagnosticAudio.set(key,{pcm:pcm.slice(),expiresAt:Date.now()+600000});while(this.diagnosticAudio.size>3)this.diagnosticAudio.delete(this.diagnosticAudio.keys().next().value!);}
       phase('transcribing');event('transcription_started',sttMode);
       if(settings.compareStt){const provider=sttMode==='yiddish-tools'?'gemini':'yiddish-tools';d.shadow={provider,status:'pending'};update();const at=Date.now();const task=transcribeTurn(callEnv,pcm,AbortSignal.any([abort.signal,AbortSignal.timeout(30000)]),provider).then(text=>{if(closed)return;d.shadow={provider,status:'complete',ms:Date.now()-at,...(settings.capture?{text:text.slice(0,1000)}:{})};if(provider==='yiddish-tools')metrics.estimatedSttUsd+=Math.ceil(pcm.length/16000/60*10)*0.001;event('shadow_stt_finished',provider+' / '+d.shadow.ms+' ms');}).catch(error=>{if(closed)return;d.shadow={provider,status:'failed',ms:Date.now()-at,error:safeDiagnosticError(error)};update();});this.state.waitUntil(task);}
-      const say=async(text:string)=>{d.phase='synthesizing';setDiagnosticText(d,'ttsText',text,settings.capture);const at=Date.now();phase('synthesizing');const spoken=await speak(text,()=>{metric.ttsFirstMs=Date.now()-at;metric.totalMs=Date.now()-start;d.ttsFirstMs=metric.ttsFirstMs;d.totalMs=metric.totalMs;d.phase='speaking';phase('speaking');event('reply_audio_started',metric.totalMs+' ms');});if(closed)return;d.framesSent=spoken.frames;d.phase=spoken.interrupted?'interrupted':'complete';event('reply_audio_finished',spoken.frames+' frames');return !spoken.interrupted;};
+      const say=async(text:string)=>{d.phase='synthesizing';setDiagnosticText(d,'ttsText',text,settings.capture);const at=Date.now();phase('synthesizing');const spoken=await speak(text,()=>{metric.ttsFirstMs=Date.now()-at;metric.totalMs=Date.now()-start;d.ttsFirstMs=metric.ttsFirstMs;d.totalMs=metric.totalMs;d.phase='speaking';phase('speaking');event('reply_audio_started',metric.totalMs+' ms');});if(closed)return;d.framesSent=spoken.frames;d.phase=spoken.complete?'complete':'interrupted';event('reply_audio_finished',spoken.frames+' frames');return spoken.complete;};
       try{
         let text:string;try{text=await transcribeTurn(callEnv,pcm,abort.signal,sttMode);}catch(error){if(sttMode==='yiddish-tools'||abort.signal.aborted||!callEnv.YIDDISH_TOOLS_API_KEY||(error instanceof Error&&/^(gemini_stt|openrouter_stt)_402/.test(error.message)))throw error;metric.stt='yiddish-tools';d.sttProvider=metric.stt;event('stt_fallback','Yiddish Tools');text=await transcribeTurn(callEnv,pcm,abort.signal,'yiddish-tools');}
         if(closed)return;metric.sttMs=Date.now()-start;d.sttMs=metric.sttMs;setDiagnosticText(d,'sttText',text,settings.capture);if(metric.stt==='yiddish-tools')metrics.estimatedSttUsd+=Math.ceil(pcm.length/16000/60*10)*0.001;event('transcription_finished',metric.sttMs+' ms');

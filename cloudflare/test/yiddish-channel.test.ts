@@ -1,6 +1,6 @@
 import { describe,it,expect,vi } from 'vitest';
-import { YiddishChannel, yiddishPreview, yiddishVoices } from '../src/yiddish-channel';
-import { wav } from '../src/audio';
+import { channelFallbackPcm, YiddishChannel, yiddishPreview, yiddishVoices } from '../src/yiddish-channel';
+import { b64encode, wav } from '../src/audio';
 import type { Env } from '../src/env';
 import pilot from '../src/pbx-pilot-entry';
 const env={YIDDISH_TOOLS_API_KEY:'test-secret',PBX_PILOT_OPENROUTER_KEY:'test-model',YIDDISH_CHANNEL_TOKEN:'test-token'} as Env;
@@ -23,6 +23,26 @@ describe('isolated Yiddish channel',()=>{
   expect(await (await first.fetch(new Request(url))).json()).toMatchObject({fallbackVoices:voices});
   expect(await (await second.fetch(new Request(url))).json()).not.toHaveProperty('fallbackVoices');
   expect(await (await save({rollback:true})).json()).not.toHaveProperty('fallbackVoices');
+ });
+ it('marks a partial reply incomplete and switches providers only for the next reply',async()=>{
+  const pcm=Uint8Array.of(1,0,2,0);
+  const partial=JSON.stringify({result:{audioContent:b64encode(pcm)}})+'\n'+JSON.stringify({error:true})+'\n';
+  const mock=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(new Response(partial)).mockResolvedValueOnce(new Response(pcm));
+  const config={speech:'inworld',voice:'Amos',fallbackVoices:[{provider:'soniox',voice:'Adrian'}]} satisfies Parameters<typeof channelFallbackPcm>[1];
+  const route={index:-1}, incomplete=vi.fn();
+  const read=async()=>{
+   const frames=[];
+   for await(const frame of channelFallbackPcm({...env,PBX_PILOT_INWORLD_KEY:'mock-primary',PBX_PILOT_SONIOX_KEY:'mock-backup'},config,'שלום',new AbortController().signal,route,()=>{},incomplete))frames.push(frame);
+   return frames;
+  };
+  try{
+   expect(await read()).toEqual([pcm]);
+   expect(incomplete).toHaveBeenCalledOnce();
+   expect(mock).toHaveBeenCalledOnce();
+   expect(await read()).toEqual([pcm]);
+   expect(mock.mock.calls[1][0]).toBe('https://tts-rt.soniox.com/tts');
+   expect(incomplete).toHaveBeenCalledOnce();
+  }finally{mock.mockRestore();}
  });
  it('clones a channel configuration without its phone token, once',async()=>{const mk=()=>{const values=new Map();return {values,channel:new YiddishChannel({storage:{get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>values.set(k,v)}} as unknown as DurableObjectState,env)};};const source=mk(),target=mk();source.values.set('config',{voice:'avrumi',token:'secret-token-123',endpointMs:900,interruption:'adaptive_clear'});const exported=await source.channel.fetch(new Request('https://internal.invalid/export-config?channel=src-test'));const body=await exported.text();expect(body).not.toContain('secret-token-123');const put=()=>target.channel.fetch(new Request('https://internal.invalid/import-config',{method:'PUT',body}));expect((await put()).status).toBe(200);expect(target.values.get('config')).toEqual({voice:'avrumi',stt:'yiddish-tools',endpointMs:900,interruption:'adaptive_clear'});expect((await put()).status).toBe(409);});
  it('creates a new independent channel in the registry',async()=>{const values=new Map();const channel=new YiddishChannel({storage:{get:async(k:string)=>values.get(k),put:async(k:string,v:unknown)=>values.set(k,v)}} as unknown as DurableObjectState,env);const response=await channel.fetch(new Request('https://internal.invalid/registry',{method:'POST',body:JSON.stringify({id:'new-test',name:'New Test'})}));expect(await response.json()).toMatchObject({channels:[{id:'yiddish',name:'יידיש'},{id:'new-test',name:'New Test'}]});});
