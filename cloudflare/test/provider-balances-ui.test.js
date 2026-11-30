@@ -5,6 +5,9 @@ import { openRouterKeyBalance } from "../../src/components/dashboard/providerBal
 import { Workspace } from "../../src/components/dashboard/Workspace";
 
 const state = vi.hoisted(() => ({ report: null, loading: false, error: false }));
+vi.mock("lucide-react", () => Object.fromEntries([
+  "LayoutDashboard", "Users", "Phone", "Wallet", "AudioLines", "BookOpen", "BarChart3", "MessageSquare", "ListChecks", "Search", "Menu", "ChevronLeft",
+].map(name => [name, () => null])));
 vi.mock("react", async importOriginal => ({
   ...await importOriginal(),
   useEffect: () => {},
