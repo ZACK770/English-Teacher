@@ -6,6 +6,7 @@ export type ProviderBalance = {
   account?: 'billing' | 'worker' | 'school-voice' | 'shared' | 'yiddish';
   status: BalanceStatus;
   balance: number | null;
+  manualBalance?: { balance: number | null; topups: number; updatedAt: string };
   daysLeft: number | null;
   forecastExcludesByok?: boolean;
   usage?: { kind: UsageKind; amount: number };

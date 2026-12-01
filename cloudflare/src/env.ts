@@ -13,6 +13,7 @@ export interface Env {
   LESSON_COACH_MODE?: "off" | "shadow" | "active";
   LESSON_COACH_SEMANTIC_MODEL?: string;
   LESSON_COACH_SEMANTIC_MODE?: "off" | "shadow" | "active";
+  SCHOOL_TEACHER_SPEED?: string;
   PBX_CASCADE_PILOT?: string;
   PBX_PILOT_SONIOX_KEY?: string;
   PBX_PILOT_OPENROUTER_KEY?: string;
@@ -70,6 +71,7 @@ export interface Env {
   GEMINI_FAILURE_EMAIL_TO?: string;
   PORTAL_EMAIL?: SendEmail;
   ADMIN_BEARER_SECRET: string;
+  OPS_API_TOKEN?: string;
   GOOGLE_TTS_SERVICE_ACCOUNT_JSON?: string;
   GOOGLE_TTS_PROJECT?: string;
   PUBLIC_BASE_URL?: string;
@@ -196,6 +198,7 @@ export const paymentsConfigured = (env: Env) =>
   !!env.NEDARIM_WEBHOOK_SECRET &&
   !!env.NEDARIM_PHONE_TERMINAL;
 
+export const SCHOOL_TEACHER_SPEED = 1.3;
 export const nowIso = () => new Date().toISOString().replace("Z", "+00:00");
 
 export function secureEqual(actual: string | null | undefined, expected: string): boolean {

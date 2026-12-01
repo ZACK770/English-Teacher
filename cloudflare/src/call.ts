@@ -4,6 +4,7 @@ import { pilotLog } from "./pbx-pilot-log";
 import { controlsFromSettings } from "./controls";
 import { ProgressStore } from "./progress";
 import { pilotLab } from "./pbx-pilot-lab";
+import { withRuntimeSettings } from "./runtime-settings";
 
 import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
 import { fallbackVoicesInput, type FallbackVoice } from "./tts-fallback";
@@ -290,6 +291,7 @@ export class CallSession {
       trace("not_configured");
       return new Response("Selected pilot providers are not configured", { status: 503 });
     }
+    const callEnv = isPilot ? (mix ? pilotCallEnv(this.env, mix) : this.env) : await withRuntimeSettings(this.env);
     if (this.session || this.pilotPending) {
       trace("socket_busy");
       return new Response("Call already active", { status: 409 });
@@ -309,13 +311,12 @@ export class CallSession {
         server.close(1008, "Start frame timeout");
       }
     }, 10000);
-    const callEnv: Env = mix ? pilotCallEnv(this.env, mix) : this.env;
     const s = settings(callEnv);
     const profile = request.headers.get("X-Profile");
     let incoming: Promise<void> = Promise.resolve();
     const portalCustomer = new URL(request.url).pathname === "/v1/portal/voice" ? request.headers.get("X-Portal-Customer") : null;
     if (portalCustomer && profile) {
-      const session = new TutorSession(server, this.env, s, this.ctx.id.toString(), null, { customerId: portalCustomer, teacherId: request.headers.get("X-Portal-Teacher") || "" });
+      const session = new TutorSession(server, isPilot ? this.env : callEnv, s, this.ctx.id.toString(), null, { customerId: portalCustomer, teacherId: request.headers.get("X-Portal-Teacher") || "" });
       this.session = session;
       clearTimeout(timeout);
       server.addEventListener("message", (event) => {

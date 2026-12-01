@@ -8,7 +8,7 @@ import { type ContentDenial, ContentSafetyError, ContentSafetyStore, ContentTurn
 import { type Allowance, BusinessStore } from "./business";
 import { callWithLessonSummary, canCallWithLessonSummary, lessonSummaryAudioText, normalizePhone } from "./callbacks";
 import { adultControls, controlsFromSettings, type TutorControls } from "./controls";
-import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
+import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, SCHOOL_TEACHER_SPEED, secureEqual, sha256Hex, withinBase } from "./env";
 import { GeminiLive, type ToolCall } from "./gemini";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "./cascade";
 import { googleFallbackSpeech, whisperTurn, workersAiReply } from "./cascade-fallback";
@@ -36,8 +36,6 @@ import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { noticePcm, type PhoneNotice } from "./phone-notice";
 import { trialConversation, TRIAL_CONVERSATION, TRIAL_SUMMARY_ON_REQUEST, TRIAL_WRAP_UP, TRIAL_WRAP_UP_MS } from "./trial-lesson";
 
-// Extension /1 overrides the published speech speed, not the rest of the mix.
-const SCHOOL_TEACHER_SPEED = 1.3;
 const RADIO_PREBUFFER_FRAMES = 100;
 const RADIO_MAX_FRAMES = 300;
 const LEGACY_SCHOOL_TEACHER_COACH_MODE = undefined;
@@ -375,7 +373,7 @@ export class TutorSession {
           return config;
         }).catch(() => { schoolVoiceSource = "settings_unavailable"; return null; });
         if (selected) {
-          this.cascadeConfig = { ...selected, speed: SCHOOL_TEACHER_SPEED };
+          this.cascadeConfig = { ...selected, speed: Number(this.env.SCHOOL_TEACHER_SPEED) || SCHOOL_TEACHER_SPEED };
           this.schoolCascade = true;
           await this.latency("school_voice_selected", { model: selected.model, voice: selected.voice,
             speech: selected.googleKey ? "Google Standard" : "Inworld" });

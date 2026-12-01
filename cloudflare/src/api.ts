@@ -19,6 +19,7 @@ import { listVoicemails, voicemailAudio } from "./voicemails";
 import { recordingAudio } from "./recordings";
 import { SubscriptionStore } from "./subscriptions";
 import { subscriptionApi } from "./subscription-api";
+import { withRuntimeSettings } from "./runtime-settings";
 
 const ROLES = ["teacher", "translator", "sales", "service", "custom"] as const;
 const channel = z.string().max(200).nullable().optional().transform((v) => (v ?? "").trim() || null);
@@ -133,7 +134,7 @@ async function narrationAudio(b: BusinessStore, id: string) {
   return { record, audio };
 }
 
-export async function handleAdmin(request: Request, env: Env, s: Settings, path: string): Promise<Response | null> {
+export async function handleAdmin(request: Request, env: Env, s: Settings, path: string, allowPartialControls = false): Promise<Response | null> {
   const method = request.method;
   const url = new URL(request.url);
   const progress = new ProgressStore(env.DB);
@@ -150,7 +151,7 @@ export async function handleAdmin(request: Request, env: Env, s: Settings, path:
   if (recording && method === "GET") return recordingAudio(env, decodeURIComponent(recording[1]), request);
   if (path === "/v1/admin/ad-campaigns" && method === "GET") return ok(await adCampaignReport(env));
   if (path === "/v1/admin/callbacks" && method === "GET") return ok(await listCallbacks(env));
-  if (path === "/v1/admin/callbacks/dispatch" && method === "POST") return ok(await dispatchCallbacks(env));
+  if (path === "/v1/admin/callbacks/dispatch" && method === "POST") return ok(await dispatchCallbacks(await withRuntimeSettings(env)));
   if (path === "/v1/admin/callbacks/dial-test" && method === "POST") return ok(await testCallbackDial(request, env));
 
   if (path === "/v1/admin/profiles" && method === "GET") return ok({ profiles: await progress.listBots() });
@@ -212,7 +213,15 @@ export async function handleAdmin(request: Request, env: Env, s: Settings, path:
     if (method === "GET") return ok(await configPayload(progress, s, profileId));
     await requireProfile(progress, profileId);
     if (method === "PUT") await progress.saveControls(profileId, await body(request, TutorControlsSchema));
-    else if (method === "DELETE") await progress.saveControls(profileId, defaults(s, profileId));
+    else if (allowPartialControls && method === "PATCH") {
+      const updates = await body(request, z.record(z.unknown()));
+      const current = await progress.loadControls(profileId, defaults(s, profileId));
+      const parsed = TutorControlsSchema.safeParse({ ...current, ...updates });
+      if (!parsed.success || !Object.keys(updates).length || Object.keys(updates).some(key => !Object.hasOwn(parsed.data, key))) {
+        throw new HttpError(422, "הגדרות מורה לא תקינות");
+      }
+      await progress.saveControls(profileId, parsed.data);
+    } else if (method === "DELETE") await progress.saveControls(profileId, defaults(s, profileId));
     else return null;
     return ok(await configPayload(progress, s, profileId));
   }

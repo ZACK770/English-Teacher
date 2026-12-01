@@ -1,6 +1,7 @@
 import { nonnegative, openRouterKeyBalance, type BalanceStatus, type ProviderBalance, type ProviderBalanceReport, type ProviderId, type UsageKind } from "../../src/components/dashboard/providerBalanceData";
 import type { CascadeConfig } from "./cascade";
 import type { Env } from "./env";
+import { listRecordedBalances } from "./provider-balance-ledger";
 
 const DAY = 86_400_000;
 const CACHE_MS = 5 * 60_000;
@@ -207,7 +208,16 @@ async function buildReport(env: Env, now: number): Promise<ProviderBalanceReport
 export async function providerBalances(env: Env): Promise<Response> {
   const now = Date.now();
   const cached = cache.get(env);
-  const report = cached && cached.expires > now ? cached.report : await buildReport(env, now);
+  const [report, balances] = await Promise.all([
+    cached && cached.expires > now ? cached.report : buildReport(env, now),
+    listRecordedBalances(env.DB),
+  ]);
   if (report !== cached?.report) cache.set(env, { expires: now + CACHE_MS, report });
-  return Response.json(report, { headers: { "Cache-Control": "no-store" } });
+  const recorded = new Map(balances.map(row => [row.provider, row]));
+  const items = report.items.map(row => {
+    if (row.balance !== null || row.status === "invoiced" || (row.id === "openrouter" && row.account !== "billing")) return row;
+    const manual = recorded.get(row.id);
+    return manual ? { ...row, manualBalance: { balance: manual.balance_usd, topups: manual.topups_usd, updatedAt: manual.updated_at } } : row;
+  });
+  return Response.json({ ...report, items }, { headers: { "Cache-Control": "no-store" } });
 }
