@@ -30,6 +30,7 @@ import { applyLearnerControls, goalFromLearnerSpeech, MaterialSchema, materialsK
 import { LearningStore, materialTargets, validateLearningBatch, vocabularyCatalog } from "./learning";
 import { ConversationEvidence, conversationCandidates, assessConversationEvidence } from "./conversation-evidence";
 import { isProVocabularySelection } from "./pro-access";
+import { allowedSchoolTarget, restrictedSchoolTopic } from "./school-scope";
 import { masteredKnowledge, reviewDue } from "./phone-curriculum";
 import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
@@ -763,6 +764,8 @@ export class TutorSession {
         this.failureStarted ??= event.since;
       } else if (event.type === "lesson_coach") {
         await this.latency("lesson_coach_turn", event.details).catch(() => {});
+      } else if (event.type === "school_scope_redirect") {
+        await this.latency("school_scope_redirect", { direction:event.direction, topic:event.topic }).catch(()=>{});
       } else if (event.type === "lesson_coach_semantic") {
         await this.latency("lesson_coach_semantic", event.details).catch(() => {});
       } else if (event.type === "pilot_interruption") {
@@ -932,7 +935,7 @@ export class TutorSession {
     const store = new LearningStore(this.env.DB);
     const known = new Map((await store.stats(this.customerId)).map(r=>[r.target_id,r]));
     const scored = await store.scoredVocabularyIds(this.customerId,this.callId);
-    eligible = eligible.filter(t => !scored.has(t.id) &&
+    eligible = eligible.filter(t => allowedSchoolTarget(t) && !scored.has(t.id) &&
       (!masteredKnowledge(known.get(t.id)) || reviewDue({...known.get(t.id),last_exposed:undefined},Date.now())));
     const candidates = conversationCandidates(turns,eligible,new Set(plan.vocabulary.map(t=>t.id)));
     if (!candidates.length) return;
@@ -976,7 +979,8 @@ export class TutorSession {
         void this.latency("cascade_speech_recovery", { provider, reason }).catch(() => {});
       },
     };
-    return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback);
+    return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback,
+      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level} : undefined);
   }
 
   private async reconnectGemini(preservePlayback = false) {
@@ -1224,6 +1228,13 @@ export class TutorSession {
       await this.b.saveContext(this.callId.slice(0, this.callId.lastIndexOf("~")), { language });
       await this.b.savePreference(this.customerId, { language });
       return true;
+    }
+    if (this.schoolCascade && this.controls?.phone_lesson && this.controls.lesson && (this.controls.lesson.language??"en")==="en"
+      && ["record_lesson_summary","record_learning_observation"].includes(call.name??"")
+      && Object.values(args).some(v=>typeof v==="string"&&restrictedSchoolTopic(v))) {
+      // Do not write a restricted phrase into a generated recap or learning record.
+      await this.latency("school_scope_redirect",{direction:"record",topic:"restricted_summary"}).catch(()=>{});
+      return false;
     }
     return this.meter.recordLearning(call.name ?? "", args);
   }

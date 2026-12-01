@@ -1,5 +1,6 @@
 import { b64decode, b64encode } from "./audio";
 import type { CoachEvent } from "./lesson-coach";
+import type { SchoolScopeTopic } from "./school-scope";
 
 export type GeminiEvent =
   | { type: "audio"; pcm24k: Uint8Array; notice?: true }
@@ -9,6 +10,7 @@ export type GeminiEvent =
   | { type: "interim_transcript"; text: string }
   | { type: "voice_activity"; activity: "start" | "end"; offset_ms: number | null }
   | { type: "lesson_coach"; details: CoachEvent }
+  | { type: "school_scope_redirect"; direction:"input"|"output"; topic:SchoolScopeTopic }
   | { type: "lesson_coach_semantic"; details: { version: string; turn: number; mode: string; outcome: string; confidence: string; applied: boolean; elapsed_ms: number } }
   | { type: "turn_complete" }
   | { type: "tool_call"; calls: ToolCall[] }

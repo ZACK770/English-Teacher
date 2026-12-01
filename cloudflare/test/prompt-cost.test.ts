@@ -71,7 +71,9 @@ describe("compact application instruction contracts", () => {
     expect(system).toContain("English-school scope");
     expect(system).toContain("no internet access");
     expect(system).toContain(HAREDI_CONTENT_RULE);
-    expect(system).toContain("subject to the content rules above");
+    expect(system).toContain("If a requested sentence contains a prohibited topic, do not correct or quote it");
+    expect(system).toContain("FINAL SCHOOL CONTENT BOUNDARY");
+    expect(system).toContain("politics from any era");
     expect(system).toContain("Do not provide the off-topic answer before redirecting");
     expect(system).toContain("This service is exclusively an English school");
     expect(system).toContain("A question written or spoken in English is not automatically a language exercise");

@@ -5,6 +5,7 @@ import { coherentPrioritySlice, PHONE_LEGACY_LESSON_FLOW, successSceneInstructio
 import { VOCABULARY_BANKS } from "./vocabulary/index";
 import { TRIAL_CONVERSATION } from "./trial-lesson";
 import { PHONE_MAX_TARGETS, selectPhoneCurriculum, masteredKnowledge, type CurriculumHistory } from "./phone-curriculum";
+import { allowedSchoolTarget } from "./school-scope";
 
 export const learningChoices = {
   level: z.enum(["beginner", "intermediate", "fluent"]),
@@ -235,7 +236,7 @@ export class LearningStore {
   }
 
   async phoneSelect(customerId: string, pool: LearningTarget[], count: number, level: LessonPlan["level"]) {
-    return selectPhoneCurriculum(pool, await this.phoneHistory(customerId), count, level);
+    return selectPhoneCurriculum(pool.filter(allowedSchoolTarget), await this.phoneHistory(customerId), count, level);
   }
 
   async phoneRecommend(customerId: string, level: LessonPlan["level"], goal: string | undefined, count: number, allowedDomains?: string[], maxLevel?: LessonPlan["level"]) {
@@ -248,7 +249,7 @@ export class LearningStore {
     // Retain curriculum order and level/access boundaries. Move up only when the
     // current levels have too few unresolved targets, never because they were merely assigned.
     for (let tier=rank(level); tier<=cap; tier++) {
-      pool = ordered.flatMap(d => vocabularyCatalog.filter(t=>t.domain===d && rank(t.level)<=tier));
+      pool = ordered.flatMap(d => vocabularyCatalog.filter(t=>t.domain===d && rank(t.level)<=tier && allowedSchoolTarget(t)));
       if (pool.filter(t=>!masteredKnowledge(history.get(t.id))).length>=count) break;
     }
     // Keep the original beginner goal lane: a declared purpose gets some useful

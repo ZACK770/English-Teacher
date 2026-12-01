@@ -627,6 +627,17 @@ describe("recommended vocabulary when no specific topic was chosen", () => {
 
 
 describe("conversation-first English phone curriculum", () => {
+  it("does not issue restricted entertainment or political words from the English bank or custom material",async()=>{
+    const pool=[
+      {id:"material.x.movie",text:"movie",meaning_he:"סרט",domain:"material:x",level:"custom"},
+      {id:"material.x.date",text:"date",meaning_he:"תאריך",domain:"material:x",level:"custom"},
+      {id:"material.x.song",text:"song",meaning_he:"שיר",domain:"material:x",level:"custom"},
+      {id:"material.x.family",text:"family",meaning_he:"משפחה",domain:"material:x",level:"custom"},
+    ];
+    const selection=await store.phoneSelect("alice",pool,6,"beginner");
+    expect(selection.vocabulary.map(t=>t.text)).toEqual(["date","family"]);
+  });
+
   it("rotates assigned but unassessed targets, preserves scope and does not create grades", async () => {
     const pool=vocabularyCatalog.filter(t=>t.domain==="everyday"&&t.level==="beginner").slice(0,24);
     const first=await store.phoneSelect("alice",pool,6,"beginner");

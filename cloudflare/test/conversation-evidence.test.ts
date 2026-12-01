@@ -6,6 +6,10 @@ const breakfast=word("breakfast","ארוחת בוקר"), coffee=word("coffee","�
 const bank=word("bank","בנק","bank-money"), shore=word("bank","גדת נהר","bank-river");
 
 describe("independent conversation evidence",()=>{
+  it("does not turn an out-of-scope utterance into an independent vocabulary grade",()=>{
+    const movie=word("movie","סרט");
+    expect(conversationCandidates([{role:"tutor",text:"What did you do today?"},{role:"learner",text:"I watched a movie yesterday."}],[movie])).toEqual([]);
+  });
   it("recognizes exact non-target words but excludes supplied words, mere fragments, and partial ASR",()=>{
     const tracker=new ConversationEvidence();
     tracker.observe({role:"tutor",text:"Would you like cof",rawText:"Would you like cof"});
