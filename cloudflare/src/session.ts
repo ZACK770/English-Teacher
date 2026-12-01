@@ -18,7 +18,7 @@ import { geminiKeyForCall, hasPaidReceipt } from "./gemini-key";
 import { acquireGeminiBudget, acquireCascadeBudget, GeminiBudgetError, isGeminiError, reportGeminiOutcome, type BudgetDenial } from "./gemini-budget";
 import { SessionMeter } from "./meter";
 import { CallRecorder } from "./recordings";
-import { markQuickIntro, quickOpening, runtimeContext, startSchool } from "./pbx";
+import { isCh14Bot, isCh14Owner, markQuickIntro, quickOpening, runtimeContext, startSchool } from "./pbx";
 import { ProgressStore } from "./progress";
 import { practiceSummary } from "./practice";
 import { reminderGuidance, savePracticeReminder } from "./practice-reminders";
@@ -309,9 +309,10 @@ export class TutorSession {
       }
       this.callerPhone = this.portal ? "" : start.caller;
       this.leaseCallId = start.callId;
-      const radio = this.s.radioStreams[profileId];
-      if (radio) {
-        await this.relayRadio(radio);
+      if (isCh14Bot(profileId, this.s)) {
+        const radio = this.s.radioStreams[profileId];
+        if (radio && isCh14Owner(this.callerPhone)) await this.relayRadio(radio);
+        else this.pbx.send(JSON.stringify({ type: "hangup" }));
         return;
       }
       claimed = await this.progress.claimCall(start.callId, profileId, this.ownerId);
