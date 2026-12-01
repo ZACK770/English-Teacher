@@ -26,6 +26,8 @@ import { callCostReport, callReviewReport, runCallReviews, syncCallReviewPhone }
 import { adminContentSafety, cleanupContentSafety } from "./content-safety";
 import { providerBalances } from "./provider-balances";
 import { dispatchProviderBalanceAlerts, PROVIDER_BALANCE_CRON } from "./provider-balance-alerts";
+import { handleOps } from "./ops";
+import { withRuntimeSettings } from "./runtime-settings";
 export { CallSession } from "./call";
 export { GeminiBudget } from "./gemini-budget";
 
@@ -33,6 +35,7 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
   const url = new URL(request.url);
   const s = settings(env);
   const path = url.pathname.replace(/^\/english(\/|$)/, "/") || "/";
+  if (path === "/v1/ops" || path.startsWith("/v1/ops/")) return handleOps(request, env, s, path);
   if (path === "/healthz") return Response.json({ status: "ok", service: "english-engine" });
   if (path === "/v1/public/analytics-config" && request.method === "GET") return Response.json({
     ga_measurement_id: /^G-[A-Z0-9]+$/.test(env.GA_MEASUREMENT_ID || "") ? env.GA_MEASUREMENT_ID : "",
@@ -67,7 +70,7 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
     return stub.fetch(new Request(request, { headers }));
   }
   if (path.startsWith("/v1/technoline/ivr/")) {
-    return Response.json(await handleCallback(request, env, s, path.slice("/v1/technoline/ivr/".length), ctx));
+    return Response.json(await handleCallback(request, await withRuntimeSettings(env), s, path.slice("/v1/technoline/ivr/".length), ctx));
   }
   const narration = path.match(/^\/v1\/technoline\/narrations\/([^/]+)\/([a-f0-9]{64})\.wav$/);
   if (narration && request.method === "GET") return publicNarration(env, decodeURIComponent(narration[1]), narration[2]);
@@ -228,7 +231,10 @@ export default {
       await syncKevas(env).catch(error => console.error("Keva sync failed", error));
       if (env.NEDARIM_API_KEY) await new PaymentStore(new BusinessStore(env.DB)).reconcile(env);
     })().catch(() => console.error("Nedarim reconciliation failed")));
-    ctx.waitUntil(selectSalesOffers(env).then(() => dispatchCallbacks(env)).catch(() => undefined));
+    ctx.waitUntil(withRuntimeSettings(env).then(async effective => {
+      await selectSalesOffers(effective);
+      await dispatchCallbacks(effective);
+    }).catch(() => undefined));
     ctx.waitUntil(dispatchVoicemails(env).catch(() => undefined));
     ctx.waitUntil(cleanupRecordings(env).catch(() => console.warn("Recording retention failed")));
     if (env.CONTENT_SAFETY_MODE === "on") ctx.waitUntil(cleanupContentSafety(env).catch(() => console.warn("Content safety maintenance failed")));

@@ -4,6 +4,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { URL as FileURL } from "node:url";
 import worker from "../src/index";
 import type { Env } from "../src/env";
+import { controlsFromSettings } from "../src/controls";
+import { ProgressStore } from "../src/progress";
+import { withRuntimeSettings } from "../src/runtime-settings";
 import type { ProviderBalanceReport } from "../../src/components/dashboard/providerBalanceData";
 
 class SqlD1 {
@@ -46,6 +49,85 @@ async function login(username = "owner", password = secret) {
 }
 beforeEach(() => { db = new SqlD1(); env = { DB: db as unknown as D1Database, ADMIN_BEARER_SECRET: secret } as Env; });
 afterEach(() => db.sql.close());
+
+describe("ops API", () => {
+  const token = "local-ops-token";
+  const root = "/v1/ops";
+  const ops = (path: string, method = "GET", body?: unknown) => request(root + path, method, body, undefined, token);
+
+  it("fails closed and does not grant either credential access to the other API", async () => {
+    expect((await ops("/bots")).status).toBe(401);
+    env.OPS_API_TOKEN = token;
+    expect((await request(root + "/bots")).status).toBe(401);
+    expect((await request(root + "/bots", "GET", undefined, await login(), secret)).status).toBe(401);
+    expect((await request("/v1/admin/bots", "GET", undefined, undefined, token)).status).toBe(401);
+    expect((await ops("/bots", "POST", {})).status).toBe(404);
+    expect((await ops("/bots")).status).toBe(200);
+  });
+
+  it("patches versioned controls without resetting other settings, and restores an earlier version as a new one", async () => {
+    env.OPS_API_TOKEN = token;
+    await new ProgressStore(env.DB).createBot({
+      id: "teacher", label: "Teacher", role: "teacher", description: "", audience: "general",
+      channel_id: null, enabled: true, phone_enabled: true, web_enabled: true,
+    }, { ...controlsFromSettings(true), opening_message: "Preserve this greeting." });
+    expect(await (await ops("/bots")).json()).toMatchObject({ bots: [{ id: "teacher" }] });
+    const path = "/bots/teacher";
+    const initial = await (await ops(path)).json<any>();
+    const patch = await ops(path, "PATCH", { custom_instructions: "Use short sentences.", target_lesson_minutes: 10 });
+    expect(patch.status).toBe(200);
+    const updated = await patch.json<any>();
+    expect(updated.controls).toEqual({ ...initial.controls, custom_instructions: "Use short sentences.", target_lesson_minutes: 10 });
+    expect(updated.profile.active_version).toBe(initial.profile.active_version + 1);
+    expect((await ops(path, "PATCH", { unknown: true })).status).toBe(422);
+    expect((await ops(path, "PATCH", { context_target_tokens: 100000 })).status).toBe(422);
+    const history = await (await ops(path + "/versions")).json<any>();
+    expect(history.versions[0]).toMatchObject({ version: updated.profile.active_version, controls: updated.controls });
+    const restored = await (await ops(path + "/restore/" + initial.profile.active_version, "POST")).json<any>();
+    expect(restored.controls).toEqual(initial.controls);
+    expect(restored.profile.active_version).toBe(updated.profile.active_version + 1);
+  });
+
+  it("records a top-up without inventing a starting balance and resets totals after a set", async () => {
+    env.OPS_API_TOKEN = token;
+    const path = "/provider-balances";
+    const add = (provider: string, kind: string, amount_usd: number) => ops(path, "POST", { provider, kind, amount_usd });
+    expect((await add("Inworld", "topup", 30)).status).toBe(201);
+    expect(await (await ops(path)).json()).toMatchObject({ balances: [{ provider: "inworld", balance_usd: null, topups_usd: 30 }] });
+    const crm = await request("/v1/admin/crm/provider-balances", "GET", undefined, undefined, secret);
+    expect((await crm.json() as ProviderBalanceReport).items.find(row => row.id === "inworld")).toMatchObject({
+      balance: null, daysLeft: null, manualBalance: { balance: null, topups: 30 },
+    });
+    expect((await add("inworld", "topup", 0)).status).toBe(422);
+    expect((await add("inworld", "set", 1.001)).status).toBe(422);
+    expect((await add("inworld", "set", 3.2)).status).toBe(201);
+    expect((await add("inworld", "topup", 30)).status).toBe(201);
+    expect((await add("gemini", "set", 0)).status).toBe(201);
+    expect(await (await ops(path)).json()).toMatchObject({ balances: [
+      { provider: "gemini", balance_usd: 0, topups_usd: 0 },
+      { provider: "inworld", balance_usd: 33.2, topups_usd: 30 },
+    ] });
+  });
+
+  it("validates settings, preserves the original environment with no overrides, and restores the original value on delete", async () => {
+    env.OPS_API_TOKEN = token;
+    env.SALES_OFFER_MODE = "allowlist";
+    env.SALES_OFFER_ALLOWLIST = " 0501234567 ";
+    expect(await withRuntimeSettings(env)).toBe(env);
+    const path = "/settings/SALES_OFFER_MODE";
+    expect((await ops(path, "PUT", { value: true })).status).toBe(422);
+    expect((await ops("/settings/GEMINI_API_KEY", "PUT", { value: "fake" })).status).toBe(404);
+    expect(await (await ops(path, "PUT", { value: "off" })).json()).toEqual({ key: "SALES_OFFER_MODE", source: "override", value: "off" });
+    expect(await withRuntimeSettings(env)).toMatchObject({ SALES_OFFER_MODE: "off", SALES_OFFER_ALLOWLIST: " 0501234567 " });
+    expect(env.SALES_OFFER_MODE).toBe("allowlist");
+    expect(await (await ops(path, "DELETE")).json()).toEqual({ key: "SALES_OFFER_MODE", source: "env", value: "allowlist" });
+    expect(await withRuntimeSettings(env)).toBe(env);
+    expect(await (await ops("/settings")).json()).toMatchObject({ settings: expect.arrayContaining([
+      { key: "SCHOOL_TEACHER_SPEED", source: "default", value: 1.3 },
+      { key: "SALES_OFFER_ALLOWLIST", source: "env", value: ["0501234567"] },
+    ]) });
+  });
+});
 
 describe("dashboard authentication", () => {
   it("rejects anonymous admin and progress reads and preserves bearer access", async () => {

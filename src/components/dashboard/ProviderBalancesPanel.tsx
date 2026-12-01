@@ -15,6 +15,11 @@ const number = (value: number) => value.toLocaleString('he-IL', { maximumFractio
 const date = (iso: string) => new Date(iso).toLocaleDateString('he-IL', { timeZone: 'UTC' });
 
 function balanceText(row: ProviderBalance) {
+  const manual = row.manualBalance;
+  if (manual) return <>{manual.balance === null
+    ? <><b>{usd(manual.topups)}</b> בהפקדות · יתרת פתיחה אינה ידועה</>
+    : <b>{usd(manual.balance)}</b>}
+    <br /><small>רישום ידני · {date(manual.updatedAt)} · ללא ניכוי שימוש</small></>;
   switch (row.status) {
     case 'account-balance': return <b>{usd(row.balance!)}</b>;
     case 'invoiced': return 'חיוב לפי שימוש, ללא יתרה בתשלום מראש';
