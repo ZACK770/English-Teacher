@@ -1,9 +1,9 @@
-export type BalanceStatus = 'key-limit' | 'no-key-limit' | 'no-api' | 'permission-required' | 'unavailable';
-export type UsageKind = 'estimated-usd' | 'openrouter-week-usd' | 'characters' | 'campaign-units' | 'collections-ils';
+export type BalanceStatus = 'account-balance' | 'invoiced' | 'key-limit' | 'no-key-limit' | 'no-api' | 'permission-required' | 'unavailable';
+export type UsageKind = 'provider-usd' | 'estimated-usd' | 'openrouter-week-usd' | 'characters' | 'campaign-units' | 'collections-ils';
 export type ProviderId = 'openrouter' | 'gemini' | 'gemini-paid' | 'gemini-unclassified' | 'google-tts' | 'inworld' | 'soniox' | 'workers-ai' | 'technoline' | 'nedarim';
 export type ProviderBalance = {
   id: ProviderId;
-  account?: 'worker' | 'school-voice' | 'shared' | 'yiddish';
+  account?: 'billing' | 'worker' | 'school-voice' | 'shared' | 'yiddish';
   status: BalanceStatus;
   balance: number | null;
   daysLeft: number | null;

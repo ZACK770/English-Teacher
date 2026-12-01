@@ -11,8 +11,10 @@ cwd = "."
 
 # Secrets (wrangler secret put): GEMINI_API_KEY, ADMIN_BEARER_SECRET.
 # Optional: GEMINI_PAID_TEACHER_API_KEY (paid allocations; falls back to GEMINI_API_KEY).
+# Worker secrets for provider balances: OPENROUTER_MANAGEMENT_API_KEY, SONIOX_ORG_API_KEY.
 
 [vars]
+PROVIDER_BALANCE_ALERT_TO = "0527180504"
 SALES_OFFER_EXTENSION_ID = "14341"
 PHONE_PROMOTIONS = "off"
 PHONE_YIDDISH_NOTICE = "off"
@@ -87,7 +89,7 @@ name = "PORTAL_EMAIL"
 allowed_sender_addresses = ["noreply@speakcall.app"]
 
 [triggers]
-crons = ["*/10 * * * *", "*/5 * * * *"]
+crons = ["*/10 * * * *", "*/5 * * * *", "0 8 * * *"]
 
 [observability]
 enabled = true

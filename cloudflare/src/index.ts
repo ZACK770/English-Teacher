@@ -25,6 +25,7 @@ import { crmPeople } from "./crm-people";
 import { callCostReport, callReviewReport, runCallReviews, syncCallReviewPhone } from "./call-review";
 import { adminContentSafety, cleanupContentSafety } from "./content-safety";
 import { providerBalances } from "./provider-balances";
+import { dispatchProviderBalanceAlerts, PROVIDER_BALANCE_CRON } from "./provider-balance-alerts";
 export { CallSession } from "./call";
 export { GeminiBudget } from "./gemini-budget";
 
@@ -212,6 +213,10 @@ export default {
     return response;
   },
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if (controller.cron === PROVIDER_BALANCE_CRON) {
+      ctx.waitUntil(dispatchProviderBalanceAlerts(env, controller.scheduledTime).catch(() => console.warn("Provider balance check failed")));
+      return;
+    }
     if (controller.cron === "*/5 * * * *") {
       ctx.waitUntil(dispatchPracticeReminders(env).catch(() => console.warn("Practice reminders failed")));
       return;
