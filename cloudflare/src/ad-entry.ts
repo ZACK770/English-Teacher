@@ -60,11 +60,7 @@ export async function registerPirsumfonEntry(b: BusinessStore, callId: string, c
 export function adOpening(context: Record<string, any>, sceneOpening = "", nameKnown = false): string | null {
   if (context.entry !== "ad") return null;
   if (context.ad_new_caller) {
-    if (nameKnown) return 'Say warmly and briefly in Hebrew: "שלום, כאן ספיקול!" Introduce yourself by name; greet the learner by their known name without asking for it. Ask only for their English level before practice. Do not mention a duration, menu or registration in the opening.';
-    if (context.pirsumfon_sales) {
-      return "This is the caller's first SpeakCall lesson after the Pirsumfon welcome. Say warmly and briefly in Hebrew: \"שלום, כאן ספיקול!\" Introduce yourself by name and ask for their first name only if unknown. Do not mention a duration, menu or registration in the opening.";
-    }
-    return "The caller just pressed 1 at the end of a SpeakCall ad. Say warmly and briefly in Hebrew: \"שלום, כאן ספיקול!\" Introduce yourself by name and ask for their first name only if unknown. Do not mention a duration, menu or registration in the opening.";
+    return 'Say warmly and briefly in Hebrew: "שלום, כאן ספיקול!" Introduce yourself by name. ' + (nameKnown ? "A known learner name is optional; use it sparingly without asking for it. " : "") + "Do not ask for name, level or other intake details. Begin practice immediately. Do not mention a duration, menu or registration in the opening. " + (sceneOpening || "Ask one achievable question in the active lesson.");
   }
   return sceneOpening
     ? "This returning learner pressed 1 at the end of a SpeakCall ad. Welcome them back briefly in Hebrew by name if known, without the new-caller introduction or intake. " + sceneOpening
@@ -97,7 +93,7 @@ export function adRuntimeContext(context: Record<string, any>, sceneLeads = fals
   if (context.entry !== "ad") return "";
   const plans = (Object.entries(SALES_PLANS) as [PlanId, { name: string; price: string }][]).map(([id, p]) => `${p.name} (${id}): ${p.price}`).join("; ");
   if (trial) return [
-    "Ad trial flow: if intake is pending, ask in Hebrew only for the learner's name if unknown, then English level (רמת בסיס, ביניים או רמה מתקדמת). Save the stated level immediately using save_intake (goal other unless volunteered), then begin practice. Returning learners with saved intake start practising immediately.",
+    "Ad trial flow: start practice immediately with one achievable exchange. Never ask for name, level or other intake details. Adapt the difficulty from real answers; save level only if volunteered or explicitly changed (goal other unless volunteered).",
     "- Call start_ad_practice once after the first actual English-practice response, never during intake.",
     "- Do not initiate scheduling or a pitch during practice. Only use schedule_next_lesson if the learner directly asks to schedule and provides a time; confirm only on saved=true.",
     AD_EMAIL_GUIDANCE,
@@ -106,8 +102,9 @@ export function adRuntimeContext(context: Record<string, any>, sceneLeads = fals
   return [
     "Ad caller flow (authoritative for this call; it replaces the longer first-call intake):",
     context.ad_new_caller
-      ? `- Intake: one question at a time in Hebrew: ${nameKnown ? "the learner's name is already known; never ask for it. Ask only for level" : "first name if unknown, then level"} (רמת בסיס, ביניים או רמה מתקדמת). Ask nothing else before practice; no story request, length, topic, style or teacher gender. On learning level, call save_intake (goal other unless mentioned; learner_name only if given) and immediately start the first-minute practice below. Whenever asked for Hebrew, explain/translate and continue in Hebrew.`
-      : "- Returning caller: skip the introductory questionnaire. Continue the lesson; if no level was saved, calibrate briefly in conversation and save the goal and level once known.",
+      ? "- New caller: begin practice immediately without asking name, level or goal. Use the active lesson and adapt difficulty from their answers. Save explicit volunteered changes only. Whenever asked for Hebrew, explain/translate and continue in Hebrew."
+      : "- Returning caller: continue the lesson immediately, without a questionnaire or a level question. Adapt difficulty from actual answers.",
+    nameKnown ? "- The learner's name is already known; never ask for it. Use it sparingly." : "",
     sceneLeads ? "- First minute: follow the goal and scenario in the active lesson's success-scene instructions." : "- First minute: frame practice in Hebrew, at the stated level and goal. Beginners practise a useful short English sentence; intermediate/advanced learners get a natural, open-ended question to answer in their own English, not a repeat-after-me drill.",
     "- Call start_ad_practice once after the first actual English-practice response, never for greeting, level assessment or intake.",
     '- Do not pitch or describe the method during practice. Connect one concrete successful response or a useful correction to a new, achievable challenge. Use actual evidence, not generic flattery; if the learner has not succeeded yet, show the next attainable step without claiming improvement. Do not make proficiency guarantees.',

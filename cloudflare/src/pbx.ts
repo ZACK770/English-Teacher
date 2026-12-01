@@ -217,7 +217,7 @@ export async function quickOpening(b: BusinessStore, callId: string, phoneLesson
   if (context.quick_entry === "school") {
     const intro = saved.intro_school_seen ? "" : "פתחו בקצרה: ספיקול, פשוט לדבר. אם צריך את התפריט, מספיק לבקש. ";
     const fallback = context.teacher_fallback ? "ספרו בקצרה שהמורה האישי לא זמין כרגע ושאפשר להמשיך עם מורה אחר. " : "";
-    return intro + fallback + "התחילו מיד בלמידה בספיקול, ללא תפריט, הרשמה או נאום פתיחה. " + (practice || "אם הרמה ידועה, פתחו בשאלה אחת שמתאימה לה. אם הרמה לא ידועה, שאלו עליה בקצרה לפני שתבחרו תרגיל. אל תניחו שהלומד מתחיל.");
+    return intro + fallback + "התחילו מיד בלמידה בספיקול, ללא תפריט, הרשמה או נאום פתיחה. " + (practice || "פתחו בתרגיל אחד או בשאלה שימושית שמתאימה לשיעור הפעיל. אל תשאלו לשם או לרמה; התאימו את הקושי לפי התשובה.");
   }
   return null;
 }

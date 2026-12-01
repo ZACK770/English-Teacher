@@ -100,6 +100,7 @@ export const INTAKE_TOOL = {
 
 export const PHONE_INTAKE_TOOL = {
   ...INTAKE_TOOL,
+  description: "Save explicit learner-volunteered lesson directions or requested changes only. Do not ask questions to complete intake, and do not save inferred ability or goals. If no prior level exists and none was volunteered, defer saving rather than interrupting practice.",
   parameters: {
     ...INTAKE_TOOL.parameters,
     properties: {

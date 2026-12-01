@@ -31,7 +31,7 @@ import { LearningStore, validateLearningBatch } from "./learning";
 import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { noticePcm, type PhoneNotice } from "./phone-notice";
-import { trialConversation, TRIAL_CONVERSATION, TRIAL_NAME_LEAD_IN, TRIAL_SUMMARY_ON_REQUEST, TRIAL_WRAP_UP, TRIAL_WRAP_UP_MS } from "./trial-lesson";
+import { trialConversation, TRIAL_CONVERSATION, TRIAL_SUMMARY_ON_REQUEST, TRIAL_WRAP_UP, TRIAL_WRAP_UP_MS } from "./trial-lesson";
 
 // Extension /1 overrides the published speech speed, not the rest of the mix.
 const SCHOOL_TEACHER_SPEED = 1.3;
@@ -903,7 +903,7 @@ export class TutorSession {
       ? "APPLICATION NOTE: this call is limited to about " + Math.round(allowance.seconds / 60) + " minutes (" + (allowance.mode === "free" ? "free trial call" : "per-call limit of the learner's plan") + "). " + (controls.lesson ? "Do not announce this in the opening; answer briefly if asked." : "Mention this once, briefly and warmly in Hebrew, early in the call.")
       : null;
     if (note && this.cascadeConfig) ai.addContext(note);
-    ai.startGreeting(controls.trial_phone ? controls.opening_message + " " + TRIAL_NAME_LEAD_IN : controls.opening_message);
+    ai.startGreeting(controls.opening_message);
     if (note && !this.cascadeConfig) ai.addContext(note);
   }
 

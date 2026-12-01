@@ -101,20 +101,28 @@ describe("compact application instruction contracts", () => {
   it("preserves consent and sales constraints while merging duplicated email instructions", () => {
     expect(adRuntimeContext({})).toBe("");
     const text = adRuntimeContext({ entry: "ad", ad_new_caller: true });
-    for (const rule of ["Ask nothing else before practice", "Whenever asked for Hebrew", "not a repeat-after-me drill", "after the application signals 90 seconds", "explicit agreement", "Never request registration email", "preserving all digits and leading zeros", "Await explicit yes", "identical address", "Only its saved=true", "Never claim an SMS was already sent", "Never offer a discounted first month", "29 shekel", "free trial that requires a credit card", "Do not pressure; one offer is enough"]) expect(text).toContain(rule);
+    for (const rule of ["begin practice immediately without asking name, level or goal", "Whenever asked for Hebrew", "not a repeat-after-me drill", "after the application signals 90 seconds", "explicit agreement", "Never request registration email", "preserving all digits and leading zeros", "Await explicit yes", "identical address", "Only its saved=true", "Never claim an SMS was already sent", "Never offer a discounted first month", "29 shekel", "free trial that requires a credit card", "Do not pressure; one offer is enough"]) expect(text).toContain(rule);
     expect(text.match(/call save_email/g)).toHaveLength(1);
     expect(text).toContain("First minute: frame practice in Hebrew");
     expect(text).not.toContain("get a natural, open-ended English question");
     const returning = adRuntimeContext({ entry: "ad", ad_new_caller: false });
-    expect(returning).toContain("Returning caller: skip the introductory questionnaire");
-    expect(returning).not.toContain("Ask nothing else before practice");
+    expect(returning).toContain("Returning caller: continue the lesson immediately, without a questionnaire or a level question");
+    expect(returning).not.toContain("ask their English level");
+  });
+
+  it("limits direct practice to the English phone lesson, retaining web intake and other routes", () => {
+    expect(buildSystemInstruction(controls, "")).not.toContain("PHONE DIRECT PRACTICE");
+    expect(buildSystemInstruction({ ...controls, phone_lesson: true }, "")).toContain("PHONE DIRECT PRACTICE");
+    expect(buildSystemInstruction({ ...controls, phone_lesson: true, lesson: { ...lesson, language: "yi" } }, "")).not.toContain("PHONE DIRECT PRACTICE");
   });
 
   it("gives the phone trial precedence over scene defaults without soliciting scheduling", () => {
     const ad = adRuntimeContext({ entry: "ad", ad_new_caller: true }, true, false, true);
     const prompt = buildSystemInstruction({ ...controls, phone_lesson: true, trial_phone: true }, ad);
-    expect(prompt).toContain("עוד רגע מתחילים לדבר אנגלית");
-    expect(prompt).toContain("Then ask the configured soft, gender-neutral name question once");
+    expect(prompt).toContain("PHONE DIRECT PRACTICE");
+    expect(prompt).toContain("do not request a name even if unknown");
+    expect(prompt).not.toContain("Then ask the configured soft, gender-neutral name question once");
+    expect(ad).toContain("Never ask for name, level or other intake details");
     expect(prompt).toContain("always address the learner in singular, never plural");
     expect(prompt).toContain("Never disclose minutes, time limits, or quotas");
     expect(prompt).toContain("overrides the usual phone language policy, guided drills and easier examples");

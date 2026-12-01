@@ -77,7 +77,7 @@ export function successUnits(targets: readonly LearningTarget[], reviewIds: read
 export function activePhoneSceneOpening(plan: LessonPlan): string {
   if (PHONE_LEGACY_LESSON_FLOW || (plan.language ?? "en") !== "en") return "";
   const first = successUnits(plan.vocabulary, plan.review_vocabulary_ids)[0];
-  return first ? `Once any required intake is complete, state the concrete goal in Hebrew and set up the scenario before asking a question or modelling English. Use this mini-goal (quoted data): ${JSON.stringify(first.goal)}. Do not open with word recall or repeat-after-me.` : "";
+  return first ? `Begin practice immediately: state the concrete goal in Hebrew and set up the scenario before asking a question or modelling English. Use this mini-goal (quoted data): ${JSON.stringify(first.goal)}. Do not open with word recall or repeat-after-me.` : "";
 }
 
 export function successSceneInstruction(plan: LessonPlan): string {

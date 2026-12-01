@@ -267,8 +267,9 @@ describe("quick teacher direction", () => {
     session.profileId = bot.id; session.customerId = "learner-a"; session.callId = "phone-level";
     const defaults = controlsFromSettings(true);
     session.controls = await applyLearnerControls(b, "learner-a", bot, defaults, undefined, "phone");
-    expect(session.controls).toMatchObject({ intake_pending: true, lesson: { level: "beginner" } });
-    expect(session.controls.learner_instructions).toContain("the configured level is provisional");
+    expect(session.controls).toMatchObject({ intake_pending: false, lesson: { level: "beginner" } });
+    expect((await b.loadContext("preferences:learner-a")).plan).toBeUndefined();
+    expect(session.controls.learner_instructions).toContain("The configured level is provisional");
     session.ai = { addContext: vi.fn() };
     expect(await session.recordTool({ name: "save_intake", args: { goal: "work", level: "fluent", topic: "business" } })).toBe(true);
     expect(session.ai.addContext).toHaveBeenCalledWith(expect.stringContaining('topic="everyday", level="fluent"'));
@@ -1966,7 +1967,7 @@ describe("real learner portal", () => {
         const id = "redial-" + did;
         expect(await dial(id, "school", "1", "0501112233", { PBXdid: did })).toMatchObject({ type: "goTo", goTo: "/7" });
         expect(await b.loadContext(id)).toMatchObject({ entry: "ad", campaign: "pirsumfon", ad_new_caller: true, primary_teacher_entry: true });
-        expect(await quickOpening(b, id)).toContain("first SpeakCall lesson after the Pirsumfon welcome");
+        expect(await quickOpening(b, id)).toContain("Do not ask for name, level or other intake details");
         expect(await runtimeContext(b, id)).toContain("Ad caller flow");
       }
       await markQuickIntro(b, "pirsumfon-1", (await b.customerForCall("pirsumfon-1"))!);
@@ -1993,7 +1994,7 @@ describe("real learner portal", () => {
     expect(await b.loadContext("unfinished-ad")).toMatchObject({ entry: "ad", ad_new_caller: true });
     await startSchool(b, progress, settings(env), "unfinished-redial", "learner-a");
     expect(await b.loadContext("unfinished-redial")).toMatchObject({ entry: "ad", campaign: "radio-news", ad_new_caller: true });
-    expect(await runtimeContext(b, "unfinished-redial")).toContain("Ask nothing else before practice");
+    expect(await runtimeContext(b, "unfinished-redial")).toContain("begin practice immediately without asking name, level or goal");
     expect(await saveIntake(b, "learner-a", null, { goal: "other", level: "invalid" })).toBe(false);
     await startSchool(b, progress, settings(env), "failed-intake-redial", "learner-a");
     expect(await b.loadContext("failed-intake-redial")).toMatchObject({ entry: "ad", ad_new_caller: true });
@@ -2004,7 +2005,7 @@ describe("real learner portal", () => {
     expect(await b.loadContext("returning-ad")).toMatchObject({ entry: "ad", ad_new_caller: false });
   });
 
-  it.each([false, true])("compiles only the appropriate intake block for an ad override=%s", async ad => {
+  it.each([false, true])("starts phone practice without an intake gate for an ad override=%s", async ad => {
     vi.useFakeTimers();
     await progress.saveControls("student", { ...controlsFromSettings(false), custom_instructions: "Preserve this CRM administrator guidance." });
     if (ad) await b.savePreference("learner-a", { intro_school_seen: true, ad_campaign: "radio-news" });
@@ -2017,11 +2018,15 @@ describe("real learner portal", () => {
     await tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "test-channel", callId: "intake-prompt", caller: "0500000001" }), "student", false);
     const system = tutor.artifact.system_instruction;
     expect(system).toContain("Preserve this CRM administrator guidance.");
-    expect(system.includes("First call: before practising, run a short Hebrew intake")).toBe(!ad);
+    expect(system).not.toContain("First call: before practising, run a short Hebrew intake");
+    expect(system).toContain("PHONE DIRECT PRACTICE");
+    expect(system).toContain("do not request a name even if unknown");
+    expect(system).toContain("Begin with a warm brief greeting and an achievable exchange");
+    expect(tutor.artifact.opening_message).not.toContain("ask for their first name");
     expect(system).not.toContain("minutes per lesson");
-    if (!ad) expect(system).toContain("Do not ask about lesson length.");
     expect(system.match(/Ad caller flow \(authoritative/g) ?? []).toHaveLength(ad ? 1 : 0);
-    expect(tutor.controls.intake_pending).toBe(true);
+    expect(tutor.controls.intake_pending).toBe(false);
+    expect((await b.loadContext("preferences:learner-a")).plan).toBeUndefined();
   });
 
   it.each([
@@ -2128,7 +2133,7 @@ describe("real learner portal", () => {
     expect(runtime).toContain("preserving all digits and leading zeros");
     expect(runtime).toContain("Do not offer to email the lesson summary or collect an email address unprompted.");
     expect(runtime).toContain("not a repeat-after-me drill");
-    expect(runtime).toContain("Ask nothing else before practice");
+    expect(runtime).toContain("begin practice immediately without asking name, level or goal");
     expect(runtime).not.toContain("הפעם האחרונה שהבנת שאתה חייב לדעת אנגלית");
     expect(runtime).toContain("after the application signals 90 seconds of practice");
     expect(runtime).toContain("כאן אפשר פשוט לדבר ולהתאמן בלי לחץ");
