@@ -26,12 +26,15 @@ import { masteryDomainGuidance, saveMasteryDomain } from "./mastery-domain";
 import { compilePrompt, type PromptArtifact } from "./prompt";
 import { OFFER_GUIDANCE, offerGift, salesOfferTestPhone, SALES_EXTENSION_PATH } from "./sales-offer";
 import { parseStartFrame, transferCommand } from "./technoline";
-import { applyLearnerControls, goalFromLearnerSpeech, phoneTeacherFor, saveIntake, saveLearnerName } from "./learner";
-import { LearningStore, validateLearningBatch } from "./learning";
+import { applyLearnerControls, goalFromLearnerSpeech, MaterialSchema, materialsKind, phoneTeacherFor, saveIntake, saveLearnerName } from "./learner";
+import { LearningStore, materialTargets, validateLearningBatch, vocabularyCatalog } from "./learning";
+import { ConversationEvidence, conversationCandidates, assessConversationEvidence } from "./conversation-evidence";
+import { isProVocabularySelection } from "./pro-access";
+import { masteredKnowledge, reviewDue } from "./phone-curriculum";
 import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { noticePcm, type PhoneNotice } from "./phone-notice";
-import { trialConversation, TRIAL_CONVERSATION, TRIAL_NAME_LEAD_IN, TRIAL_SUMMARY_ON_REQUEST, TRIAL_WRAP_UP, TRIAL_WRAP_UP_MS } from "./trial-lesson";
+import { trialConversation, TRIAL_CONVERSATION, TRIAL_SUMMARY_ON_REQUEST, TRIAL_WRAP_UP, TRIAL_WRAP_UP_MS } from "./trial-lesson";
 
 // Extension /1 overrides the published speech speed, not the rest of the mix.
 const SCHOOL_TEACHER_SPEED = 1.3;
@@ -95,6 +98,7 @@ export class TutorSession {
   private reminderSpeech = "";
   private learnerNameTurns: Parameters<typeof saveLearnerName>[3] = [];
   private schoolCascade = false;
+  private conversationEvidence = new ConversationEvidence();
   private salesWindowOpen = false;
   private practiceStarted: { at: number; failureGapMs: number } | null = null;
   private returnPath: string | null = null;
@@ -584,6 +588,9 @@ export class TutorSession {
         await this.safetyFollowup;
         await this.recorder?.finish(this.callId, this.profileId, this.customerId);
       }
+      // Only after the phone has hung up and billing/lease settlement has completed.
+      // No additional model latency or interruption in the lesson itself.
+      await this.saveConversationEvidence().catch(() => {});
       if (willCallWithSummary) {
         const text = lessonSummaryAudioText(this.meter.lessonSummary?.points, this.meter.learnerTurns);
         const accepted = await callWithLessonSummary(this.env, this.callerPhone, this.leaseCallId,
@@ -816,6 +823,7 @@ export class TutorSession {
           if (this.learnerNameTurns.length > 30) this.learnerNameTurns.shift();
           if (this.schoolCascade && event.role === "learner" && event.finished) await this.persistLearnerName(undefined, true);
         }
+        if (!this.safetyMuted && this.schoolCascade && this.controls?.store_transcripts && this.controls.lesson?.phone_curriculum) this.conversationEvidence.observe(event);
         if (this.safetyMuted || !event.text) continue;
         const pending = this.pendingEmail;
         if (pending) {
@@ -903,8 +911,38 @@ export class TutorSession {
       ? "APPLICATION NOTE: this call is limited to about " + Math.round(allowance.seconds / 60) + " minutes (" + (allowance.mode === "free" ? "free trial call" : "per-call limit of the learner's plan") + "). " + (controls.lesson ? "Do not announce this in the opening; answer briefly if asked." : "Mention this once, briefly and warmly in Hebrew, early in the call.")
       : null;
     if (note && this.cascadeConfig) ai.addContext(note);
-    ai.startGreeting(controls.trial_phone ? controls.opening_message + " " + TRIAL_NAME_LEAD_IN : controls.opening_message);
+    ai.startGreeting(controls.opening_message);
     if (note && !this.cascadeConfig) ai.addContext(note);
+  }
+
+  private async saveConversationEvidence() {
+    const plan = this.controls?.lesson, config = this.cascadeConfig;
+    if (!plan?.phone_curriculum || !this.controls?.store_transcripts || !config || !this.schoolCascade || this.offerCall || this.meteredAt === null ||
+      this.safetyMuted || !this.customerId || this.customerId.startsWith("anonymous-")) return;
+    const turns = this.conversationEvidence.snapshot();
+    if (!turns.some(t=>t.role==="learner")) return;
+    // Selected personal material is separate from general curriculum; never transfer
+    // a word/meaning across material IDs or grant access to restricted targets.
+    let eligible;
+    if (plan.material_status) {
+      const material = MaterialSchema.safeParse(await this.b.record(materialsKind(this.customerId), plan.material_status.id));
+      eligible = material.success ? await materialTargets({id:plan.material_status.id,words:material.data.words}) : plan.vocabulary;
+    } else {
+      const paid = await this.b.hasPaidAccess(this.customerId);
+      eligible = paid ? vocabularyCatalog : vocabularyCatalog.filter(t=>!isProVocabularySelection(t.domain,t.level));
+    }
+    const store = new LearningStore(this.env.DB);
+    const known = new Map((await store.stats(this.customerId)).map(r=>[r.target_id,r]));
+    const scored = await store.scoredVocabularyIds(this.customerId,this.callId);
+    eligible = eligible.filter(t => !scored.has(t.id) &&
+      (!masteredKnowledge(known.get(t.id)) || reviewDue({...known.get(t.id),last_exposed:undefined},Date.now())));
+    const candidates = conversationCandidates(turns,eligible,new Set(plan.vocabulary.map(t=>t.id)));
+    if (!candidates.length) return;
+    const result = await assessConversationEvidence(candidates,config.model,config.openrouterKey);
+    const saved = result ? await store.recordConversationEvidence(this.customerId,this.callId,result.approved,eligible) : 0;
+    await this.progress.logDiagnostic(this.profileId,this.callId,"learning_conversation_evidence",{
+      candidates:candidates.length, approved:result?.approved.length??0, saved, available:!!result, cost_usd:result?.cost??null,
+    }).catch(()=>{});
   }
 
   private lessonCoachMode(configured = coachMode(this.env.LESSON_COACH_MODE)) {
