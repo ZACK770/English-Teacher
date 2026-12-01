@@ -1,3 +1,4 @@
+import { EnglishDelivery } from "./english-delivery";
 import { trialConversation } from "./trial-lesson";
 import type { LessonPlan, LearningTarget } from "./learning";
 import type { SemanticInput } from "./lesson-semantic-observer";
@@ -142,13 +143,17 @@ export class TranscriptCoach {
   private unsuccessful = 0;
   private priorUncompletedPhrase?: string;
   private readonly uncertainOccurrences = new Set<string>();
+  private readonly heardTargets = new Set<string>();
+  private observedEndpoints = 0;
   private readonly evidence = new Map<string, Set<"repeated" | "independent_word">>();
   private readonly immediateImitations = new Set<string>();
   private readonly supportedRecall = new Set<string>();
   private advancedTrial: boolean;
+  private readonly englishDelivery: EnglishDelivery;
 
   constructor(private plan: LessonPlan, readonly mode: CoachDecision["mode"], private guardImitation = mode === "imitation", private trial = false, intakePending = false) {
     this.advancedTrial = trial && trialConversation(plan.level, intakePending);
+    this.englishDelivery = new EnglishDelivery(plan.level === "fluent");
   }
 
   /** Only completed tutor text is eligible; a partial/aborted reply cannot be assessed. */
@@ -162,9 +167,15 @@ export class TranscriptCoach {
   }
   tutorInterrupted() { this.tutor = ""; this.semanticCandidate = undefined; this.priorUncompletedPhrase = undefined; }
   takeSemanticCandidate() { const candidate = this.semanticCandidate; this.semanticCandidate = undefined; return candidate; }
+  deliveryFluent() { return this.englishDelivery.fluent; }
+  fluentByDeclaration() { return this.englishDelivery.confirmedByDeclaration; }
+  observedFluent() { return this.englishDelivery.newlyObserved; }
+  unheardTargets() { return this.plan.phone_curriculum && this.mode === "active" && this.observedEndpoints>0 ? this.plan.vocabulary.filter(t=>!this.heardTargets.has(t.id)).map(t=>t.id) : []; }
+  deliveryGuidance() { return this.plan.phone_curriculum && this.mode === "active" ? this.englishDelivery.guidance() : undefined; }
   /** Preserve original assessment targets; only the accepted live delivery preferences change. */
   updateDelivery(plan: Pick<LessonPlan, "level" | "conversation_mode" | "correction_policy">) {
     this.plan = { ...this.plan, ...plan };
+    this.englishDelivery.setExplicitLevel(plan.level === "fluent");
     this.advancedTrial = this.trial && trialConversation(plan.level);
     this.lastTarget = undefined;
     this.unsuccessful = 0;
@@ -175,9 +186,24 @@ export class TranscriptCoach {
   observeLearner(utterance: string): CoachDecision {
     this.semanticCandidate = undefined;
     const text = normalize(utterance.slice(0, 2000));
+    if (text) { this.observedEndpoints++; for (const word of this.plan.vocabulary) if (contains(text,word.text)) this.heardTargets.add(word.id); }
     const previousTutor = this.tutor;
     const exercise = identifyExercise(previousTutor, this.plan.vocabulary);
     const hasTutor = !!previousTutor;
+    if (this.plan.phone_curriculum && this.mode === "active") this.englishDelivery.observe(previousTutor, utterance);
+    // All positively observed exact supplied phrase copies count, even when the
+    // teacher did not put the supplied phrase in quotation marks.
+    if (this.plan.phone_curriculum && this.guardImitation && hasTutor && /^[a-z' ]+$/.test(text) && text.split(" ").length >= 2 &&
+        (repeatCue.test(previousTutor) || recallCue.test(previousTutor)) && contains(normalize(previousTutor), text) &&
+        this.plan.vocabulary.some(word => contains(text, word.text))) {
+      for (const word of this.plan.vocabulary) if (contains(text, word.text)) {
+        this.record(word.id, "repeated"); this.immediateImitations.add(word.id);
+      }
+      this.unsuccessful = 0;
+      this.tutor = "";
+      return { version: COACH_VERSION, mode: this.mode, turn: ++this.turn, outcome:"repeated", action:"independent_use",
+        unsuccessful_attempts:0, prompt_available:true, immediate_imitation:true, directive:dialogueImitationInstruction };
+    }
     const previousTutorWords = normalize(previousTutor).split(/\s+/).filter(Boolean).length;
     // Delivery only: never judge the learner or change assessment based on a long teacher reply.
     const overlong = this.guardImitation && this.mode !== "imitation" && hasTutor && !!text && previousTutorWords > 35;
@@ -190,18 +216,23 @@ export class TranscriptCoach {
       if (this.plan.phone_curriculum && action === "change_exercise" && outcome !== "help") {
         instruction = "NEXT SPOKEN TURN ONLY: the previous exercise has ended. Begin a new practical action (e.g. offer a different item or ask about another related detail). Do not mention, quote, translate or repeat the previous word or answer. No praise or correction. One short contextual question, then wait. Defer the missed word for later.";
       }
-      if (this.advancedTrial && instruction && outcome !== "name_correction" && outcome !== "feedback_request") {
+      if ((this.advancedTrial || this.englishDelivery.fluent) && instruction && outcome !== "name_correction" && outcome !== "feedback_request") {
         instruction = outcome === "help"
-          ? "Translate the tutor's last misunderstood English sentence into Hebrew and wait for an answer. Resume the same guided exchange in English after the clarification."
+          ? this.englishDelivery.fluent ? "Rephrase only the last question in simpler natural English (Hebrew only if requested), then wait. Do not demote or introduce a new exercise." : "Translate the tutor's last misunderstood English sentence into Hebrew and wait for an answer. Resume the same guided exchange in English after the clarification."
           : this.plan.phone_curriculum && action === "change_exercise" ? instruction + " Continue with the new practical action in English."
           : (outcome === "repeated" || outcome === "assisted_word" ? "Do not score or praise copied or supplied English as an independent answer. " : "") +
             "Continue the structured scenario with one level-appropriate question or response in English, not a word drill or a repeat request." +
             (outcome === "pace_request" ? " Speak more slowly." : outcome === "too_easy" ? " Increase the complexity of the exchange." : "");
       }
+      if (this.plan.phone_curriculum && outcome === "help") {
+        instruction = this.englishDelivery.fluent
+          ? "NEXT SPOKEN TURN: briefly rephrase only the exact last misunderstood question in English, or give a short Hebrew gloss if requested. Wait; no second question, praise, agenda or new exercise."
+          : "NEXT SPOKEN TURN: give only a short Hebrew gloss or clarification of the exact last misunderstood word or question. Then pause and let the learner answer. Do not start a new exercise, supply an unrelated word, or repeat the scene.";
+      }
       if (this.plan.phone_curriculum && outcome === "unknown" && action === "none" && hasTutor && /[a-z]/i.test(utterance)) {
         // A learner may have made a meaningful non-target response. Do not grade by
         // lexical matching or steer back into a word drill. The tutor still interprets it.
-        instruction = "NEXT SPOKEN TURN ONLY: the exchange is already under way. Follow the learner's actual topic for this turn, even if different from a listed word. Ask one short relevant follow-up about what they said, or respond in character to a real request. If unclear, clarify once. Do not steer back to a planned scene now. No greeting, introduction, vocabulary demand, translation quiz or recap. Aim under 15 words." + (this.advancedTrial ? " English only, unless clarification in Hebrew was requested." : "");
+        instruction = "NEXT SPOKEN TURN ONLY: the exchange is already under way. Follow the learner's actual topic for this turn, even if different from a listed word. Ask one short relevant follow-up about what they said, or respond in character to a real request. If unclear, clarify once. Do not steer back to a planned scene now. No greeting, introduction, vocabulary demand, translation quiz or recap. Aim under 15 words." + ((this.advancedTrial || this.englishDelivery.fluent) ? " English only, unless clarification in Hebrew was requested." : "");
       }
       // A target in an unclassified learner turn may be valid independent speech.
       // Never let a conservative observer's abstention disqualify it.
@@ -245,7 +276,17 @@ export class TranscriptCoach {
         case "too_easy": return finish(explicit, "raise_challenge", "Acknowledge the explicit request for a harder exercise. Stop isolated-word repetition now. Use the assigned vocabulary in a meaningful situation and ask one open-ended question requiring a short self-composed English sentence. Increase complexity further when the learner answers well; do not change saved level without a clear request.");
         case "pace_request": return finish(explicit, "slow_down", "Acknowledge the pace request and rephrase the last task simply in Hebrew; use the existing settings tool if the learner requests a persistent change.");
         case "feedback_request": return finish(explicit, "give_feedback", "Address the request first with a specific observed strength and one useful, honest improvement if supported. No generic or invented praise.");
-        case "help": if (this.advancedTrial) return finish("help", "explain", "Translate the sentence.");
+        case "help": {
+          if (this.plan.phone_curriculum && this.mode === "active" && !this.englishDelivery.fluent && !this.advancedTrial) {
+            // A handful of unambiguous, neutral choice prompts: return precisely
+            // the missing context, instead of letting a model restart the lesson.
+            const choice = previousTutor.match(/(?:^|[.!?\n])\s*(pizza or soup|water or tea|tea or coffee|coffee or water|cake or bread)\s*\?\s*$/i)?.[1]?.toLowerCase();
+            const translations: Record<string,string> = {"pizza or soup":"פיצה או מרק?","water or tea":"מים או תה?","tea or coffee":"תה או קפה?","coffee or water":"קפה או מים?","cake or bread":"עוגה או לחם?"};
+            if (choice && translations[choice]) return {...finish("help","explain","Clarify only the last short choice and wait."), recovery_reply:translations[choice]};
+          }
+          if (this.advancedTrial || this.englishDelivery.fluent) return finish("help", "explain", "Clarify the sentence.");
+          break;
+        }
       }
     }
     // Two consecutive demands for the same full phrase, even when the phrase is

@@ -1,3 +1,4 @@
+import { repeatedSchoolGreeting } from "./english-delivery";
 import { spokenHebrewText } from "./spoken-hebrew";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
 import { b64decode, concat, meanSquare } from "./audio";
@@ -388,6 +389,10 @@ export class CascadeLive {
   prompt(text: string) { this.launch(text); }
   tutorBusy() { return this.generation !== null || Date.now() < this.audioUntil; }
   updateCoachDelivery(plan: Pick<LessonPlan, "level" | "conversation_mode" | "correction_policy">) { this.coach?.updateDelivery(plan); if(this.schoolScope) this.schoolScope.level=plan.level; }
+  deliveryFluent() { return this.coach?.deliveryFluent() ?? false; }
+  fluentByDeclaration() { return this.coach?.fluentByDeclaration() ?? false; }
+  observedFluent() { return this.coach?.observedFluent() ?? false; }
+  unheardTargets() { return this.coach?.unheardTargets() ?? []; }
   repetitionOnlyTargets() { return this.coach?.repetitionOnlyTargets() ?? []; }
   knownAssistedOnlyTargets() { return this.coach?.knownAssistedOnlyTargets() ?? []; }
   knownImitationOnlyTargets() { return this.coach?.knownImitationOnlyTargets() ?? []; }
@@ -522,7 +527,7 @@ export class CascadeLive {
       this.events.push({type:"turn_complete"});
       return;
     }
-    if (decision?.mode === "active" && decision.recovery_reply && !signal.aborted) {
+    if (decision?.mode === "active" && decision.recovery_reply && !this.coach?.deliveryFluent() && !signal.aborted) {
       // Narrow local recovery; no repeat/LLM delay, no invented assessment. The
       // same normal TTS, transcript, history and interruption pipeline is used.
       const reply = spokenHebrewText(decision.recovery_reply);
@@ -554,7 +559,7 @@ export class CascadeLive {
       if (settings.mode === "active" && decision.mode === "active") guidance = [guidance, await observe()].filter(Boolean).join(" ") || undefined;
       else void observe().catch(() => {}); // no extra wait or teacher self-report in shadow
     }
-    if (!signal.aborted) await this.answer(text, signal, guidance);
+    if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined);
   }
 
   private async answer(text: string, signal: AbortSignal, guidance?: string) {
@@ -564,6 +569,9 @@ export class CascadeLive {
       .map(({ name, description, parameters }) => ({
         type: "function", function: { name, description, parameters: parameters ?? { type: "object" } },
       }));
+    const repeatedIntroduction = !!this.schoolScope && this.history.some(m=>m.role==="assistant" && typeof m.content==="string" && m.content.trim()) &&
+      !/(?:מי (?:אתה|את|מדבר|מדברת)|מה (?:השם|שמך)|איך קוראים|איזה (?:בית ספר|שירות)|who (?:are you|is this)|your name|what (?:school|service)|speakcall|ספיקול)/i.test(text);
+    if (this.coach?.deliveryFluent() && this.schoolScope) this.schoolScope.level = "fluent";
     const utterance = { role: "user", content: text };
     this.history.push(utterance);
     let spokenText = "";
@@ -593,9 +601,17 @@ export class CascadeLive {
       let speech = Promise.resolve();
       let filteredText = "";
       let scopeBlocked = false;
+      let strippedIdentity = false;
       const queueSpeech = (chunk: string) => {
         if (scopeBlocked) return;
         if (this.schoolScope) {
+          if (repeatedIntroduction && (!filteredText || /^(?:שלום|היי)[!,. ]*$/i.test(filteredText))) {
+            const clean = repeatedSchoolGreeting(chunk);
+            if (clean !== chunk.trim()) strippedIdentity = true;
+            chunk = clean;
+            if (strippedIdentity && /^אני (?:יַנקי|ינקי)[.! ]*$/u.test(chunk)) return;
+            if (!chunk) return;
+          }
           // Inspect complete speech chunks before either transcript or TTS.
           // The original streaming timing is unchanged for allowed sentences.
           const topic = restrictedSchoolTopic(chunk);

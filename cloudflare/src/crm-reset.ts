@@ -173,10 +173,10 @@ async function eraseCustomer(env: Env, person: Row, actor: string, testReset?: {
   if (testReset) remove("analytics_attribution", `(${attribution}) AND NOT EXISTS (SELECT 1 FROM analytics_events e WHERE e.reference=analytics_attribution.reference AND e.customer_id IS NOT ?)`, id, id, orders, id);
   else remove("analytics_attribution", attribution, id, id, orders);
   remove("analytics_events", "customer_id=?", id);
-  remove("console_settings", `id IN (?,?) OR id IN (SELECT 'ivr:'||value FROM json_each(?)) OR id IN (SELECT 'ivr:payments:'||value FROM json_each(?))
+  remove("console_settings", `id IN (?,?,?) OR id IN (SELECT 'ivr:'||value FROM json_each(?)) OR id IN (SELECT 'ivr:payments:'||value FROM json_each(?))
     OR id IN (SELECT 'ivr:subscription-cancel:'||value FROM json_each(?))
     OR ((id LIKE 'portal-auth:%' OR id LIKE 'portal-email:%' OR id LIKE 'voice-ticket:%') AND
-      (json_extract(body,'$.customerId')=? OR json_extract(body,'$.linkCustomer')=? OR json_extract(body,'$.phone') IN (SELECT value FROM json_each(?)) OR (?<>'' AND json_extract(body,'$.email')=?)))`, "ivr:preferences:" + id, "ivr:" + yiddishPreferencesKey(id), calls, calls, calls, id, id, phoneJson, person.email || "", person.email || "");
+      (json_extract(body,'$.customerId')=? OR json_extract(body,'$.linkCustomer')=? OR json_extract(body,'$.phone') IN (SELECT value FROM json_each(?)) OR (?<>'' AND json_extract(body,'$.email')=?)))`, "ivr:preferences:" + id, "ivr:" + yiddishPreferencesKey(id), "ivr:english-delivery:" + id, calls, calls, calls, id, id, phoneJson, person.email || "", person.email || "");
   remove("console_records", `(kind IN ('customers','learner-phone-links') AND id=?) OR kind IN (?,?,?)
     OR (kind IN ('enrollments','ivr-events','ad-entries','sales-followups','sales-offers','learner-phone-links') AND json_extract(body,'$.customer_id')=?)
     OR (kind='learner-phone-links' AND (id IN (SELECT value FROM json_each(?)) OR json_extract(body,'$.phone') IN (SELECT value FROM json_each(?))))`, id, "learner-teachers:" + id, "learner-materials:" + id, yiddishMaterialsKind(id), id, linkIds, phoneJson);
