@@ -73,12 +73,27 @@ describe("test caller full reset from IVR and CRM", () => {
   };
   const requestCode = { isaacOptions: "7", testResetConfirm: "1" };
   const latestCode = () => send.mock.calls.at(-1)![0].text.match(/\b\d{8}\b/)[0] as string;
+  const cachedKeva = (kevaId: string, customerId: string | null) => sql.prepare(
+    "INSERT INTO nedarim_kevas(keva_id,enabled,phone,customer_id,raw,synced_at) VALUES (?,1,?,?,'{}',?)",
+  ).run(kevaId, "+972527180504", customerId, now);
+  const ownerReset = () => worker.fetch(new Request(
+    "https://speakcall.app/v1/admin/crm/people/" + target + "/reset-test-caller",
+    { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer crm-test-secret" }, body: JSON.stringify({ confirm: phone }) },
+  ), env);
+  const kevaRequests = () => provider.mock.calls.map(([, init]) => {
+    const body = new URLSearchParams(String(init?.body));
+    return [body.get("Action"), body.get("KevaId")];
+  });
   const order = (id: string, state: string, at = now) => sql.prepare(`INSERT INTO payment_orders
     (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at)
     VALUES (?,?,?,?,?,5900,0,?,?,?)`).run(id, id + "-call", target, "school-step", '{"billing":"one_time"}', state, at, at);
   beforeEach(async () => {
     send = vi.fn().mockResolvedValue(undefined);
-    provider = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("OK"));
+    provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      const body = new URLSearchParams(String(init?.body));
+      if (body.get("Action") === "GetKevaId") return Response.json({ KevaId: body.get("KevaId"), KevaStatus: "1", KevaPhone: phone });
+      return new Response("OK");
+    });
     Object.assign(env, {
       TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_BODY_SECRET: "pbx-body-secret",
       TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", PORTAL_EMAIL: { send },
@@ -108,14 +123,14 @@ describe("test caller full reset from IVR and CRM", () => {
       VALUES (?,?,?, ?,5900,'paid-test','active','12345',?,?,?)`).run("standing", target, "school-step", JSON.stringify(pkg), sub.id, now, now);
     sql.prepare("INSERT INTO nedarim_kevas(keva_id,enabled,customer_id,raw,synced_at) VALUES ('12345',1,?,'{}',?)").run(target, now);
     expect(await call({ ...requestCode, testResetCode: code })).toMatchObject([{ files: [{ text: expect.stringContaining("חשבון הבדיקה אופס") }] }, { type: "hangup" }]);
-    expect(provider).toHaveBeenCalledTimes(1);
+    expect(kevaRequests()).toEqual([["GetKevaId", "12345"], ["DeleteKeva", "12345"]]);
     expect(new URLSearchParams(String(provider.mock.calls[0][1]?.body)).get("KevaId")).toBe("12345");
     expect(sql.prepare("SELECT id FROM customers WHERE id IN (?, 'other')").all(target)).toEqual([{ id: "other" }]);
     for (const table of ["payment_orders", "phone_keva_enrollments", "standing_orders", "subscriptions", "nedarim_kevas"]) {
       expect(sql.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get(), table).toMatchObject({ n: 0 });
     }
     expect(await call({ ...requestCode, testResetCode: code })).toMatchObject([{ files: [{ text: expect.stringContaining("לא בוצע") }] }, { type: "hangup" }]);
-    expect(provider).toHaveBeenCalledTimes(1);
+    expect(provider).toHaveBeenCalledTimes(2);
     const fresh = await call({ PBXcallId: "next-call", PBXextensionPath: "/2" });
     expect(fresh.name).toBe("isaacOptions");
     expect(await new BusinessStore(env.DB).record("customers", target)).toMatchObject({ phone, name: "לקוח מהטלפון" });
@@ -149,6 +164,56 @@ describe("test caller full reset from IVR and CRM", () => {
     expect(sql.prepare("SELECT id FROM customers WHERE id IN (?, 'other')").all(target)).toEqual([{ id: "other" }]);
     expect(sql.prepare("SELECT json_extract(body,'$.customer_id') AS customer_id FROM console_records WHERE kind='sales-offers'").all()).toEqual([{ customer_id: "other" }]);
     expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("deletes an active orphaned Keva only when verified for the test number", async () => {
+    cachedKeva("12345", null);
+    expect((await ownerReset()).status).toBe(200);
+    expect(kevaRequests()).toEqual([["GetKevaId", "12345"], ["DeleteKeva", "12345"]]);
+    expect(sql.prepare("SELECT * FROM nedarim_kevas").all()).toEqual([]);
+  });
+
+  it.each([
+    { KevaId: "12345", KevaStatus: "2" },
+    { KevaId: "12345", KevaStatus: "3" },
+    { Result: "Error", Message: "הוראה לא נמצאה" },
+  ])("clears stale enabled records after verifying an inactive or absent Keva (%j)", async detail => {
+    order("paid-test", "paid");
+    sql.prepare(`INSERT INTO standing_orders(id,customer_id,package_id,snapshot,monthly_agorot,first_order_id,state,keva_id,created_at,updated_at)
+      VALUES (?,?,'school-step','{}',5900,'paid-test','active','12345',?,?)`).run("standing", target, now, now);
+    cachedKeva("12345", target);
+    cachedKeva("12346", "other");
+    provider.mockResolvedValueOnce(Response.json(detail));
+    provider.mockResolvedValueOnce(Response.json({ KevaId: "12346", KevaStatus: "3", KevaPhone: phone }));
+
+    expect((await ownerReset()).status).toBe(200);
+    expect(kevaRequests()).toEqual([["GetKevaId", "12345"], ["GetKevaId", "12346"]]);
+    expect(sql.prepare("SELECT id FROM customers WHERE id IN (?, 'other')").all(target)).toEqual([{ id: "other" }]);
+    expect(sql.prepare("SELECT id FROM standing_orders").all()).toEqual([]);
+    expect(sql.prepare("SELECT keva_id FROM nedarim_kevas").all()).toEqual([{ keva_id: "12346" }]);
+  });
+
+  it.each([
+    ["foreign cache owner", "other", phone],
+    ["different provider phone", null, "0507654321"],
+  ])("does not delete an active Keva with %s", async (_, customerId, providerPhone) => {
+    cachedKeva("12345", customerId);
+    provider.mockResolvedValueOnce(Response.json({ KevaId: "12345", KevaStatus: "1", KevaPhone: providerPhone }));
+    expect((await ownerReset()).status).toBe(409);
+    expect(kevaRequests()).toEqual([["GetKevaId", "12345"]]);
+    expect(sql.prepare("SELECT id FROM customers WHERE id=?").get(target)).toBeDefined();
+  });
+
+  it.each([
+    ["lookup", new Response("provider error"), [["GetKevaId", "12345"]]],
+    ["deletion", new Response("provider error"), [["GetKevaId", "12345"], ["DeleteKeva", "12345"]]],
+  ])("does not reset when provider %s fails", async (stage, failure, requests) => {
+    cachedKeva("12345", null);
+    if (stage === "deletion") provider.mockResolvedValueOnce(Response.json({ KevaId: "12345", KevaStatus: "1", KevaPhone: phone }));
+    provider.mockResolvedValueOnce(failure);
+    expect((await ownerReset()).status).toBe(502);
+    expect(kevaRequests()).toEqual(requests);
+    expect(sql.prepare("SELECT id FROM customers WHERE id=?").get(target)).toBeDefined();
   });
 
   it("does not touch the account or call Nedarim when payment is settling", async () => {

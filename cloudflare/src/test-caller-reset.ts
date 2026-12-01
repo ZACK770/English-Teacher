@@ -2,6 +2,7 @@ import { BusinessStore } from "./business";
 import { CheckoutStore } from "./checkout";
 import { eraseTestCustomer, storedPhoneDigits, testCustomerPendingPayment } from "./crm-reset";
 import { type Env, HttpError, nowIso, secureEqual, sha256Hex } from "./env";
+import { manageKeva } from "./nedarim";
 import type { IVRResponse } from "./pbx";
 import { visiblePhone } from "./phone";
 
@@ -14,12 +15,30 @@ const ttl = 5 * 60_000;
 const nationalForms = [TEST_RESET_PHONE, "972" + TEST_RESET_PHONE.slice(1)];
 const normalizedForms = [...nationalForms, "+972" + TEST_RESET_PHONE.slice(1)];
 const sharedAccount = "האיפוס נעצר כי החשבון מקושר למספר נוסף או למנוי משותף.";
+const kevaFailure = () => new HttpError(502, "לא הצלחנו לוודא שאין חיובים עתידיים בנדרים פלוס. האיפוס לא בוצע.");
 const ends = (text: string): IVRResponse => [{ type: "simpleMessage", files: [{ text }] }, { type: "hangup" }];
 const codePrompt = (): IVRResponse => ({
   type: "getDTMF", name: TEST_RESET_CODE, min: 8, max: 8, timeout: 60,
   skipKey: "#", skipValue: "CANCEL", confirmType: "no", maskLog: true, post: true,
   files: [{ text: "שלחנו קוד לכתובת המייל שלך. להזנת הקוד ואישור המחיקה הקישו את שמונה הספרות. לביטול הקישו סולמית." }],
 });
+
+async function activeTestKeva(env: Env, kevaId: string) {
+  const detail = await manageKeva(env, { Action: "GetKevaId", KevaId: kevaId })
+    .then(text => JSON.parse(text)).catch(() => { throw kevaFailure(); });
+  if (detail?.Result === "Error" && detail.Message === "הוראה לא נמצאה") return false;
+  if (String(detail?.KevaId) !== kevaId) throw kevaFailure();
+  switch (String(detail.KevaStatus)) {
+    case "2":
+    case "3":
+      return false;
+    case "1":
+      if (visiblePhone(String(detail.KevaPhone ?? "")) !== TEST_RESET_PHONE) throw new HttpError(409, sharedAccount);
+      return true;
+    default:
+      throw kevaFailure();
+  }
+}
 
 export async function resetTestCaller(env: Env, actor: string, source: { callId: string } | { customerId: string }) {
   const b = new BusinessStore(env.DB);
@@ -65,28 +84,47 @@ export async function resetTestCaller(env: Env, actor: string, source: { callId:
   const { results: standing } = await env.DB.prepare(`SELECT id,keva_id,entitlement_id FROM standing_orders
     WHERE customer_id=? AND state<>'cancelled' AND (state IN ('active','paused','past_due','pending') OR COALESCE(keva_id,'')<>'')`)
     .bind(id).all<{ id: string; keva_id: string | null; entitlement_id: string | null }>();
+  const byKeva = new Map<string, string>();
   for (const order of standing) {
     if (!order.keva_id || await env.DB.prepare(`SELECT 1 FROM subscriptions WHERE id=? AND customer_id<>?
-      UNION ALL SELECT 1 FROM standing_orders WHERE keva_id=? AND customer_id<>?
+      LIMIT 1`).bind(order.entitlement_id, id).first()) {
+      throw new HttpError(409, sharedAccount);
+    }
+    byKeva.set(order.keva_id, order.id);
+  }
+  const { results: cached } = await env.DB.prepare(`SELECT keva_id FROM nedarim_kevas WHERE enabled=1
+    AND (customer_id=? OR ${storedPhoneDigits} IN (?,?))`).bind(id, ...nationalForms).all<{ keva_id: string }>();
+  const activeKevas: string[] = [];
+  const inactiveOrders: string[] = [];
+  for (const kevaId of new Set([...byKeva.keys(), ...cached.map(row => row.keva_id)])) {
+    const orderId = byKeva.get(kevaId);
+    if (!/^\d{1,20}$/.test(kevaId)) throw kevaFailure();
+    if (!await activeTestKeva(env, kevaId)) {
+      if (orderId) inactiveOrders.push(orderId);
+      continue;
+    }
+    if (await env.DB.prepare(`SELECT 1 FROM standing_orders WHERE keva_id=? AND customer_id<>?
       UNION ALL SELECT 1 FROM nedarim_kevas WHERE keva_id=? AND
         ((customer_id IS NOT NULL AND customer_id<>?) OR (phone<>'' AND ${storedPhoneDigits} NOT IN (?,?)))
       UNION ALL SELECT 1 FROM phone_keva_enrollments e JOIN payment_orders o ON o.id=e.order_id
         WHERE e.keva_id=? AND o.customer_id<>? LIMIT 1`)
-      .bind(order.entitlement_id, id, order.keva_id, id, order.keva_id, id, ...nationalForms, order.keva_id, id).first()) {
+      .bind(kevaId, id, kevaId, id, ...nationalForms, kevaId, id).first()) {
       throw new HttpError(409, sharedAccount);
     }
-  }
-  if (await env.DB.prepare(`SELECT 1 FROM nedarim_kevas k WHERE k.enabled=1
-    AND (k.customer_id=? OR ${storedPhoneDigits} IN (?,?))
-    AND NOT EXISTS(SELECT 1 FROM standing_orders o WHERE o.keva_id=k.keva_id AND o.customer_id=?
-      AND (o.state<>'cancelled' OR julianday(o.cancelled_at)>=julianday(k.synced_at))) LIMIT 1`)
-    .bind(id, ...nationalForms, id).first()) {
-    throw new HttpError(409, "נמצאה בנדרים פלוס הוראת קבע שלא ניתן לבטל מכאן. האיפוס לא בוצע.");
+    activeKevas.push(kevaId);
   }
   const checkout = new CheckoutStore(b);
-  for (const order of standing) {
-    try { await checkout.cancel(env, order.id, id); }
-    catch { throw new HttpError(502, "לא הצלחנו לבטל הוראת קבע בנדרים פלוס. האיפוס לא הושלם."); }
+  for (const kevaId of activeKevas) {
+    const orderId = byKeva.get(kevaId);
+    try {
+      if (orderId) await checkout.cancel(env, orderId, id);
+      else if ((await manageKeva(env, { Action: "DeleteKeva", KevaId: kevaId })).trim() !== "OK") throw kevaFailure();
+    } catch { throw kevaFailure(); }
+  }
+  if (inactiveOrders.length) {
+    const now = nowIso();
+    await env.DB.prepare(`UPDATE standing_orders SET state='cancelled',cancelled_at=?,updated_at=?
+      WHERE customer_id=? AND id IN (SELECT value FROM json_each(?))`).bind(now, now, id, JSON.stringify(inactiveOrders)).run();
   }
   return eraseTestCustomer(env, { id, phone: TEST_RESET_PHONE }, actor, "callId" in source ? source.callId : undefined);
 }
