@@ -79,11 +79,15 @@ export function DeleteCustomer({ person }: { person: Pick<Person, 'id' | 'phone'
   const identity = useAdminIdentity();
   const dialog = useRef<HTMLDialogElement>(null);
   const [confirm, setConfirm] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const expected = person.phone || person.id;
+  const testPhone = '0527180504';
+  const phone = person.phone.replace(/[ ()-]/g, '').replace(/^\+?972/, '0');
+  const testReset = phone === testPhone;
+  const expected = testReset ? testPhone : person.phone || person.id;
   async function remove(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try {
-      const response = await fetch(prefix + '/v1/admin/crm/people/' + encodeURIComponent(person.id), { method: 'DELETE', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm }) });
+      const endpoint = '/v1/admin/crm/people/' + encodeURIComponent(person.id) + (testReset ? '/reset-test-caller' : '');
+      const response = await fetch(prefix + endpoint, { method: testReset ? 'POST' : 'DELETE', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm }) });
       const result = await response.json().catch(() => null);
       if (!response.ok) { setError(resetErrorMessage(result)); return; }
       location.href = base + '?reset=success';
@@ -91,7 +95,21 @@ export function DeleteCustomer({ person }: { person: Pick<Person, 'id' | 'phone'
     finally { setBusy(false); }
   }
   if (identity?.role !== 'owner') return null;
-  return <><button className="crm-button crm-danger" onClick={() => { setConfirm(''); setError(''); dialog.current?.showModal(); }}>מחיקת לקוח</button><dialog className="crm-reset-dialog" ref={dialog} aria-labelledby="crm-reset-title" onCancel={e => { if (busy) e.preventDefault(); }}><form onSubmit={e => void remove(e)}><h2 id="crm-reset-title">איפוס למתקשר חדש</h2><p>פעולה זו מוחקת לצמיתות את כל היסטוריית הלקוח, ההעדפות והשיחות, כדי שהטלפון יתחיל כמתקשר חדש. לא ניתן לבטל את המחיקה.</p><p>המחיקה אינה מבטלת חיובים אצל ספק התשלום. הוראת קבע או חיוב מתחדש פעיל יש לבטל אצל הספק לפני המחיקה.</p><label htmlFor="crm-reset-confirm">לאישור, הקלידו את {person.phone ? 'מספר הטלפון' : 'מזהה הלקוח'}: <b dir="ltr">{expected}</b></label><input id="crm-reset-confirm" dir="ltr" autoComplete="off" value={confirm} onChange={e => setConfirm(e.target.value)} disabled={busy} autoFocus />{error && <p role="alert">{error}</p>}<div className="crm-between"><button className="crm-button" type="button" disabled={busy} onClick={() => dialog.current?.close()}>ביטול</button><button className="crm-button crm-danger" type="submit" aria-describedby={confirm !== expected ? 'crm-reset-hint' : undefined} disabled={busy || confirm !== expected}>{busy ? 'מוחקים…' : 'מחיקה לצמיתות'}</button></div><ResetConfirmationHint confirm={confirm} expected={expected} /></form></dialog></>;
+  return <>
+    <button className="crm-button crm-danger" onClick={() => { setConfirm(''); setError(''); dialog.current?.showModal(); }}>{testReset ? 'איפוס מלא של חשבון הבדיקה' : 'מחיקת לקוח'}</button>
+    <dialog className="crm-reset-dialog" ref={dialog} aria-labelledby="crm-reset-title" onCancel={e => { if (busy) e.preventDefault(); }}>
+      <form onSubmit={e => void remove(e)}>
+        <h2 id="crm-reset-title">איפוס למתקשר חדש</h2>
+        <p>פעולה זו מוחקת לצמיתות את כל היסטוריית הלקוח, ההעדפות והשיחות, כדי שהטלפון יתחיל כמתקשר חדש. לא ניתן לבטל את המחיקה.</p>
+        <p>{testReset ? 'האיפוס מבטל הוראות קבע של חשבון הבדיקה בנדרים פלוס ומוחק את המנויים, נתוני התשלום והשימוש בניסיון בספיקול. האיפוס אינו מזכה בתשלומים שכבר נגבו.' : 'המחיקה אינה מבטלת חיובים אצל ספק התשלום. הוראת קבע או חיוב מתחדש פעיל יש לבטל אצל הספק לפני המחיקה.'}</p>
+        <label htmlFor="crm-reset-confirm">לאישור, הקלידו את {person.phone ? 'מספר הטלפון' : 'מזהה הלקוח'}: <b dir="ltr">{expected}</b></label>
+        <input id="crm-reset-confirm" dir="ltr" autoComplete="off" value={confirm} onChange={e => setConfirm(e.target.value)} disabled={busy} autoFocus />
+        {error && <p role="alert">{error}</p>}
+        <div className="crm-between"><button className="crm-button" type="button" disabled={busy} onClick={() => dialog.current?.close()}>ביטול</button><button className="crm-button crm-danger" type="submit" aria-describedby={confirm !== expected ? 'crm-reset-hint' : undefined} disabled={busy || confirm !== expected}>{busy ? 'מוחקים…' : 'מחיקה לצמיתות'}</button></div>
+        <ResetConfirmationHint confirm={confirm} expected={expected} />
+      </form>
+    </dialog>
+  </>;
 }
 function Kpis({ items }: { items: [string, string][] }) { return <div className="crm-kpis">{items.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>; }
 function CustomerCosts({ calls }: { calls: Call[] }) {

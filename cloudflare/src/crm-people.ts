@@ -5,6 +5,7 @@ import { practiceInternal } from "./practice";
 import { type Env, HttpError } from "./env";
 import { visiblePhone } from "./phone";
 import { resetCustomer, resetTrial } from "./crm-reset";
+import { resetTestCaller, TEST_RESET_PHONE } from "./test-caller-reset";
 import { practiceMetrics } from "./crm-practice";
 import { qaCustomerIds } from "./qa-customers";
 import { saveCare, type CareItem } from "./crm-care";
@@ -270,6 +271,14 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
       const p = data.people.get(i.customer);
       return p ? [{...i,name:p.name || p.phone || i.customer,last:personDetails(data,p).summary.last_activity}] : [];
     }));
+  }
+  const testReset = path.match(/^\/v1\/admin\/crm\/people\/([^/]+)\/reset-test-caller$/);
+  if (testReset) {
+    if (request.method !== "POST") throw new HttpError(405, "פעולה לא נתמכת");
+    if (actor?.role !== "owner") throw new HttpError(403, "רק בעל החשבון רשאי לאפס את חשבון הבדיקה.");
+    const body = await request.json().catch(() => null) as { confirm?: unknown } | null;
+    if (body?.confirm !== TEST_RESET_PHONE) throw new HttpError(400, "האישור אינו תואם למספר הבדיקה.");
+    return resetTestCaller(env, actor.username, { customerId: decodeURIComponent(testReset[1]) });
   }
   const trial = path.match(/^\/v1\/admin\/crm\/people\/([^/]+)\/reset-trial$/);
   if (trial) {

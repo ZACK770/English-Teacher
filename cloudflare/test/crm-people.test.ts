@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { URL as FileURL } from "node:url";
@@ -55,17 +55,17 @@ function session(id = "call1", transcript: string | null = JSON.stringify([{ rol
 const request = (path: string, auth = true, method = "GET") => worker.fetch(new Request("https://speakcall.app/v1/admin/crm/" + path, { method, headers: auth ? { Authorization: "Bearer crm-test-secret" } : {} }), env);
 const reset = (confirm: unknown = "0501234567", id = "person1", headers: Record<string, string> = { Authorization: "Bearer crm-test-secret" }) => worker.fetch(new Request("https://speakcall.app/v1/admin/crm/people/" + id, { method: "DELETE", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ confirm }) }), env);
 
-describe("test caller full reset from IVR", () => {
+describe("test caller full reset from IVR and CRM", () => {
   const phone = "0527180504";
   let target: string;
   let send: ReturnType<typeof vi.fn>;
-  let provider: ReturnType<typeof vi.spyOn>;
-  const call = async (extra: Record<string, string> = {}, caller = "+972527180504") => {
+  let provider: MockInstance<typeof fetch>;
+  const call = async (extra: Record<string, string> = {}, caller = "+972527180504", route = "options") => {
     const body = new URLSearchParams({
       callback_key: "pbx-body-secret", PBXcallId: "self-reset-call", PBXphone: caller,
       PBXnum: "0765673575", PBXextensionPath: "/2", ...extra,
     });
-    const res = await worker.fetch(new Request("https://speakcall.app/v1/technoline/ivr/options", {
+    const res = await worker.fetch(new Request("https://speakcall.app/v1/technoline/ivr/" + route, {
       method: "POST", body,
     }), env);
     expect(res.status).toBe(200);
@@ -82,7 +82,7 @@ describe("test caller full reset from IVR", () => {
     Object.assign(env, {
       TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_BODY_SECRET: "pbx-body-secret",
       TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", PORTAL_EMAIL: { send },
-      NEDARIM_MOSAD_ID: "test-mosad", NEDARIM_API_KEY: "test-api-key",
+      NEDARIM_MOSAD_ID: "7019554", NEDARIM_API_KEY: "test-api-key",
       NEDARIM_PHONE_ENABLED: "true", NEDARIM_PHONE_TERMINAL: "test-terminal", NEDARIM_WEBHOOK_SECRET: "test-secret",
     });
     target = await new BusinessStore(env.DB).identifyCall(phone, "old-test-call", "ivr");
@@ -119,7 +119,36 @@ describe("test caller full reset from IVR", () => {
     const fresh = await call({ PBXcallId: "next-call", PBXextensionPath: "/2" });
     expect(fresh.name).toBe("isaacOptions");
     expect(await new BusinessStore(env.DB).record("customers", target)).toMatchObject({ phone, name: "לקוח מהטלפון" });
+    const sales = { PBXcallId: "next-sales-call", PBXextensionPath: "/3" };
+    expect(await call({ ...sales, isaacPackage: "1" }, phone, "sales")).toMatchObject({ name: "isaacPayConfirm" });
+    expect(await call({ ...sales, isaacPayConfirm: "1" }, phone, "sales")).toMatchObject({ type: "creditCard", paymentsMode: "kevaMonthly" });
     expect(sql.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+
+  it("lets only the CRM owner reset the designated customer, including a manually granted subscription", async () => {
+    const sub = await new SubscriptionStore(env.DB).create(target, "school-step");
+    event("sales-offers", { customer_id: target });
+    event("sales-offers", { customer_id: "other" });
+    insert("usage_allocations", { call_id: "test-trial", customer_id: target, product: "school-opening", reserved_seconds: 60, billed_seconds: 60, created_at: now });
+    insert("admin_users", { id: "staff", username: "staff", display_name: "staff", role: "staff", created_at: now });
+    const token = "f".repeat(64);
+    insert("admin_sessions", { token_hash: await sha256Hex(token), user_id: "staff", created_at: now, expires_at: "2099-01-01" });
+    const owner = { Authorization: "Bearer crm-test-secret" };
+    const post = (id: string, confirm: string, headers: Record<string, string> = owner) => worker.fetch(new Request(
+      "https://speakcall.app/v1/admin/crm/people/" + id + "/reset-test-caller",
+      { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ confirm }) },
+    ), env);
+    expect((await post(target, phone, {})).status).toBe(401);
+    expect((await post(target, phone, { Cookie: "admin_session=" + token, Origin: "https://speakcall.app" })).status).toBe(403);
+    expect((await post(target, "0507654321")).status).toBe(400);
+    expect((await post("other", phone)).status).toBe(403);
+    expect(sql.prepare("SELECT id FROM subscriptions WHERE id=?").get(sub.id)).toBeDefined();
+    const result = await post(target, phone);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ id: target, deleted: { customers: 1, subscriptions: 1, usage_allocations: 1 } });
+    expect(sql.prepare("SELECT id FROM customers WHERE id IN (?, 'other')").all(target)).toEqual([{ id: "other" }]);
+    expect(sql.prepare("SELECT json_extract(body,'$.customer_id') AS customer_id FROM console_records WHERE kind='sales-offers'").all()).toEqual([{ customer_id: "other" }]);
+    expect(provider).not.toHaveBeenCalled();
   });
 
   it("does not touch the account or call Nedarim when payment is settling", async () => {

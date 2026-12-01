@@ -1,6 +1,6 @@
 import { BusinessStore } from "./business";
 import { CheckoutStore } from "./checkout";
-import { eraseTestCustomer, testCustomerPendingPayment } from "./crm-reset";
+import { eraseTestCustomer, storedPhoneDigits, testCustomerPendingPayment } from "./crm-reset";
 import { type Env, HttpError, nowIso, secureEqual, sha256Hex } from "./env";
 import type { IVRResponse } from "./pbx";
 import { visiblePhone } from "./phone";
@@ -11,7 +11,8 @@ const challengeKey = "ivr:test-caller-reset";
 const confirmKey = "testResetConfirm";
 export const TEST_RESET_CODE = "testResetCode";
 const ttl = 5 * 60_000;
-const normalizedForms = [TEST_RESET_PHONE, "972" + TEST_RESET_PHONE.slice(1), "+972" + TEST_RESET_PHONE.slice(1)];
+const nationalForms = [TEST_RESET_PHONE, "972" + TEST_RESET_PHONE.slice(1)];
+const normalizedForms = [...nationalForms, "+972" + TEST_RESET_PHONE.slice(1)];
 const sharedAccount = "האיפוס נעצר כי החשבון מקושר למספר נוסף או למנוי משותף.";
 const ends = (text: string): IVRResponse => [{ type: "simpleMessage", files: [{ text }] }, { type: "hangup" }];
 const codePrompt = (): IVRResponse => ({
@@ -20,10 +21,11 @@ const codePrompt = (): IVRResponse => ({
   files: [{ text: "שלחנו קוד לכתובת המייל שלך. להזנת הקוד ואישור המחיקה הקישו את שמונה הספרות. לביטול הקישו סולמית." }],
 });
 
-async function reset(env: Env, callId: string) {
+export async function resetTestCaller(env: Env, actor: string, source: { callId: string } | { customerId: string }) {
   const b = new BusinessStore(env.DB);
   const linkId = (await sha256Hex(TEST_RESET_PHONE)).slice(0, 24);
   const id = "tel-" + linkId;
+  if ("customerId" in source && source.customerId !== id) throw new HttpError(403, "האיפוס זמין רק לחשבון הבדיקה.");
   const [account, phones, links, related, family] = await Promise.all([
     env.DB.prepare("SELECT primary_phone FROM customers WHERE id=?").bind(id).first<{ primary_phone: string }>(),
     env.DB.prepare("SELECT customer_id,phone FROM customer_phones WHERE customer_id=? OR phone IN (?,?,?)")
@@ -41,7 +43,6 @@ async function reset(env: Env, callId: string) {
       (account && (visiblePhone(account.primary_phone ?? "") !== TEST_RESET_PHONE || await b.customerForPhone(TEST_RESET_PHONE) !== id))) {
     throw new HttpError(409, sharedAccount);
   }
-  if (!account) return;
   if (await env.DB.prepare(`WITH subs AS (SELECT id FROM subscriptions WHERE customer_id=?)
     SELECT 1 FROM invoices WHERE customer_id<>? AND subscription_id IN subs
     UNION ALL SELECT 1 FROM sales_receipts WHERE customer_id<>? AND subscription_id IN subs
@@ -51,7 +52,10 @@ async function reset(env: Env, callId: string) {
       WHERE (u.customer_id=? AND r.customer_id<>?) OR (r.customer_id=? AND u.customer_id<>?) LIMIT 1`)
     .bind(id, id, id, id, id, id, id, id, id).first()) throw new HttpError(409, sharedAccount);
   const payment = await testCustomerPendingPayment(env.DB, id);
-  if (payment) throw new HttpError(409, "עדיין יש תשלום שממתין לאימות. האיפוס לא בוצע.");
+  if (payment || await env.DB.prepare(`SELECT 1 FROM payment_orders o JOIN payment_issues i ON i.order_id=o.id
+    WHERE o.customer_id=? AND i.status='open' AND i.kind IN ('phone_keva_delete_failed','phone_keva_charge_unknown') LIMIT 1`).bind(id).first()) {
+    throw new HttpError(409, "עדיין יש תשלום שממתין לאימות. האיפוס לא בוצע.");
+  }
   if (await env.DB.prepare(`SELECT 1 FROM usage_allocations WHERE customer_id=? AND billed_seconds IS NULL
     AND julianday(created_at)>julianday('now','-3 hours')
     UNION ALL SELECT 1 FROM active_calls a JOIN call_customers c USING(call_id) WHERE c.customer_id=? AND a.lease_expires_at>? LIMIT 1`)
@@ -63,19 +67,28 @@ async function reset(env: Env, callId: string) {
     .bind(id).all<{ id: string; keva_id: string | null; entitlement_id: string | null }>();
   for (const order of standing) {
     if (!order.keva_id || await env.DB.prepare(`SELECT 1 FROM subscriptions WHERE id=? AND customer_id<>?
-      UNION ALL SELECT 1 FROM standing_orders WHERE keva_id=? AND customer_id<>? LIMIT 1`)
-      .bind(order.entitlement_id, id, order.keva_id, id).first()) throw new HttpError(409, sharedAccount);
+      UNION ALL SELECT 1 FROM standing_orders WHERE keva_id=? AND customer_id<>?
+      UNION ALL SELECT 1 FROM nedarim_kevas WHERE keva_id=? AND
+        ((customer_id IS NOT NULL AND customer_id<>?) OR (phone<>'' AND ${storedPhoneDigits} NOT IN (?,?)))
+      UNION ALL SELECT 1 FROM phone_keva_enrollments e JOIN payment_orders o ON o.id=e.order_id
+        WHERE e.keva_id=? AND o.customer_id<>? LIMIT 1`)
+      .bind(order.entitlement_id, id, order.keva_id, id, order.keva_id, id, ...nationalForms, order.keva_id, id).first()) {
+      throw new HttpError(409, sharedAccount);
+    }
   }
   if (await env.DB.prepare(`SELECT 1 FROM nedarim_kevas k WHERE k.enabled=1
-    AND (k.customer_id=? OR k.phone IN (?,?,?))
+    AND (k.customer_id=? OR ${storedPhoneDigits} IN (?,?))
     AND NOT EXISTS(SELECT 1 FROM standing_orders o WHERE o.keva_id=k.keva_id AND o.customer_id=?
       AND (o.state<>'cancelled' OR julianday(o.cancelled_at)>=julianday(k.synced_at))) LIMIT 1`)
-    .bind(id, ...normalizedForms, id).first()) {
+    .bind(id, ...nationalForms, id).first()) {
     throw new HttpError(409, "נמצאה בנדרים פלוס הוראת קבע שלא ניתן לבטל מכאן. האיפוס לא בוצע.");
   }
   const checkout = new CheckoutStore(b);
-  for (const order of standing) await checkout.cancel(env, order.id, id);
-  await eraseTestCustomer(env, { id, phone: TEST_RESET_PHONE }, callId);
+  for (const order of standing) {
+    try { await checkout.cancel(env, order.id, id); }
+    catch { throw new HttpError(502, "לא הצלחנו לבטל הוראת קבע בנדרים פלוס. האיפוס לא הושלם."); }
+  }
+  return eraseTestCustomer(env, { id, phone: TEST_RESET_PHONE }, actor, "callId" in source ? source.callId : undefined);
 }
 
 export async function testCallerResetResponse(p: Record<string, string>, env: Env, callId: string): Promise<IVRResponse> {
@@ -142,10 +155,10 @@ export async function testCallerResetResponse(p: Record<string, string>, env: En
     .bind(challengeKey, callId, now, state.hash).first();
   if (!used) return ends("הקוד פג או שכבר שימש. האיפוס לא בוצע.");
   try {
-    await reset(env, callId);
+    await resetTestCaller(env, "test-caller-self-reset", { callId });
     return ends("חשבון הבדיקה אופס. בחיוג הבא המערכת תזהה אותך כלקוח חדש.");
   } catch (error) {
-    const reason = error instanceof HttpError && error.status === 409 ? error.message : "האיפוס לא הושלם. אם ניסית לבטל הוראת קבע, כדאי לבדוק את מצבה לפני ניסיון נוסף.";
+    const reason = error instanceof HttpError ? error.message : "האיפוס לא הושלם. אם ניסית לבטל הוראת קבע, כדאי לבדוק את מצבה לפני ניסיון נוסף.";
     return ends(reason);
   }
 }

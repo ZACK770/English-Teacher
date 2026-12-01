@@ -132,6 +132,14 @@ describe("CRM customer reset confirmation", () => {
     expect(html).toContain('aria-describedby="crm-reset-hint"');
     expect(html).toContain("האישור אינו תואם");
   });
+  it("shows full test account reset and the billing warning to the CRM owner", () => {
+    const control = createElement(DeleteCustomer, { person: { id: "test", phone: "+972-52-718-0504" } });
+    const render = role => renderToStaticMarkup(createElement(AdminIdentityContext.Provider, { value: { username: role, role } }, control));
+    expect(render("owner")).toContain("איפוס מלא של חשבון הבדיקה");
+    expect(render("owner")).toContain("האיפוס מבטל הוראות קבע");
+    expect(render("owner")).toContain("0527180504");
+    expect(render("staff")).toBe("");
+  });
 });
 
 describe("CRM filtered customer KPI", () => {
