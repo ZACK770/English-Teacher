@@ -644,6 +644,37 @@ it("serves root options, mode and bots routes and the quota learning key", async
   expect(await call("bots", "/6", "&isaacBotChoice=0")).toMatchObject({ goTo: "/2" });
 });
 
+it("restricts Channel 14 live and Patriots archive to Isaac's phone only", async () => {
+  const ch14Env = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", CH14_RELAY_URL: "https://relay.example/ch14" } as Env;
+  await db.sql.prepare("INSERT OR REPLACE INTO bots (id, label, role, enabled, phone_enabled, web_enabled, active_version, created_at, updated_at) VALUES ('voice-navigator', 'ערוץ 14 שידור חי', 'custom', 1, 1, 0, 1, '2026-10-26T15:14:46Z', '2026-10-26T15:14:46Z')").run();
+  const call = (route: string, path: string, phone: string, extra = "") =>
+    handleCallback(new Request(`https://x/v1/technoline/ivr/${route}?key=cb&PBXcallId=ch14-${phone}&PBXnum=0765673575&PBXextensionPath=${encodeURIComponent(path)}&PBXphone=${encodeURIComponent(phone)}${extra}`), ch14Env, settings(ch14Env), route);
+
+  const otherOpts = await call("options", "/2", "0500000001");
+  expect(otherOpts).toMatchObject({ type: "simpleMenu", enabledKeys: "0,1,2,3,4" });
+  expect(otherOpts.files.map((f: { text?: string }) => f.text ?? "").join(" ")).not.toContain("שירותים נוספים");
+  expect(await call("options", "/2", "0500000001", "&isaacOptions=5")).toMatchObject({ type: "simpleMenu" });
+
+  const otherBots = await call("bots", "/2/6", "0500000001");
+  expect(otherBots).toMatchObject({ type: "simpleMenu", enabledKeys: "0" });
+  expect(otherBots.files[0].text).not.toContain("ערוץ 14");
+
+  const ownerOpts = await call("options", "/2", "0527180504");
+  expect(ownerOpts).toMatchObject({ type: "simpleMenu", enabledKeys: "0,1,2,3,4,5,6" });
+  expect(await call("options", "/2", "0527180504", "&isaacOptions=5")).toMatchObject({ goTo: "/14" });
+  expect(await call("options", "/2", "+972527180504", "&isaacOptions=5")).toMatchObject({ goTo: "/14" });
+
+  const ownerBots = await call("bots", "/2/6", "0527180504");
+  expect(ownerBots).toMatchObject({ type: "simpleMenu", enabledKeys: "1,0" });
+  expect(ownerBots.files[0].text).toContain("ערוץ 14");
+  expect(await call("bots", "/2/6", "0527180504", "&isaacBotChoice=1")).toMatchObject({ goTo: "/7" });
+
+  const sock = { send: vi.fn(), close: vi.fn() };
+  const session = new TutorSession(sock as unknown as WebSocket, ch14Env, settings(ch14Env), crypto.randomUUID(), null);
+  await session.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "test-channel", callId: "ch14-deny", caller: "0500000001" }), "voice-navigator", false);
+  expect(sock.send).toHaveBeenCalledWith(JSON.stringify({ type: "hangup" }));
+});
+
 it("keeps the card-decline instructions when payment blocks a lesson", async () => {
   vi.spyOn(BusinessStore.prototype, "schoolPaymentBlocked").mockResolvedValue(true);
   const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", PUBLIC_BASE_URL: "https://x" } as Env;
