@@ -17,6 +17,7 @@ import { isPhonePromotionPackage } from "./sales-offer-product";
 import { YIDDISH_NOTICE } from "./phone-promotion-copy";
 import type { LessonPlan } from "./learning";
 import { activePhoneSceneOpening } from "./success-scenes";
+import { TEST_RESET_CODE, TEST_RESET_PHONE, testCallerResetResponse } from "./test-caller-reset";
 
 const text = (fallback: string) => z.string().min(10).max(2000).default(fallback);
 export const IVRCopySchema = z.object({
@@ -297,6 +298,14 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
   }
   s = { ...s, systemPhone: system.phone, projectPath: system.base, publicBaseUrl };
   try {
+    if (route === "options" && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
+      if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+      if (env.PORTAL_EMAIL && p.isaacOptions === "7") {
+        if (query.has(TEST_RESET_CODE) || form.getAll(TEST_RESET_CODE).length > 1 ||
+            (p[TEST_RESET_CODE] !== undefined && request.method !== "POST")) throw new HttpError(400, "Invalid callback");
+        return await testCallerResetResponse(p, env, callId);
+      }
+    }
     return await authenticatedCallback(p, env.PUBLIC_BASE_URL ? env : { ...env, PUBLIC_BASE_URL: publicBaseUrl }, s, route, callId, path, clock, request.method, ctx);
   } catch (error) {
     if (error instanceof HttpError && error.status < 500) throw error;
@@ -394,6 +403,10 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     const more = "לשירותים נוספים הקישו 6.";
     if (others && result.files[0].text) result.files[0] = { text: result.files[0].text + " " + more };
     else if (others) result.files.push({ text: more });
+    if (env.PORTAL_EMAIL && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
+      result.enabledKeys += ",7";
+      result.files.push({ text: "לאיפוס חשבון הבדיקה הקישו 7." });
+    }
   }
   if (route === "main" && s.systemPhone === SPEAKCALL_PHONE && env.PHONE_YIDDISH_NOTICE === "on") {
     if (result.type === "simpleMenu" && result.name === "isaacMain") result.files.push({ text: YIDDISH_NOTICE });

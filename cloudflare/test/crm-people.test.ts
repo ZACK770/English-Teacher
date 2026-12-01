@@ -16,6 +16,7 @@ import { pingPirsumfonCaller } from "../src/pirsumfon";
 import { callWithLessonSummary, dispatchCallbacks } from "../src/callbacks";
 import { adCampaignReport } from "../src/ad-entry";
 import { syncCrm } from "../src/crm";
+import { SubscriptionStore } from "../src/subscriptions";
 
 let sql: DatabaseSync, env: Env;
 beforeEach(() => {
@@ -53,6 +54,92 @@ function session(id = "call1", transcript: string | null = JSON.stringify([{ rol
 }
 const request = (path: string, auth = true, method = "GET") => worker.fetch(new Request("https://speakcall.app/v1/admin/crm/" + path, { method, headers: auth ? { Authorization: "Bearer crm-test-secret" } : {} }), env);
 const reset = (confirm: unknown = "0501234567", id = "person1", headers: Record<string, string> = { Authorization: "Bearer crm-test-secret" }) => worker.fetch(new Request("https://speakcall.app/v1/admin/crm/people/" + id, { method: "DELETE", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ confirm }) }), env);
+
+describe("test caller full reset from IVR", () => {
+  const phone = "0527180504";
+  let target: string;
+  let send: ReturnType<typeof vi.fn>;
+  let provider: ReturnType<typeof vi.spyOn>;
+  const call = async (extra: Record<string, string> = {}, caller = "+972527180504") => {
+    const body = new URLSearchParams({
+      callback_key: "pbx-body-secret", PBXcallId: "self-reset-call", PBXphone: caller,
+      PBXnum: "0765673575", PBXextensionPath: "/2", ...extra,
+    });
+    const res = await worker.fetch(new Request("https://speakcall.app/v1/technoline/ivr/options", {
+      method: "POST", body,
+    }), env);
+    expect(res.status).toBe(200);
+    return await res.json() as any;
+  };
+  const requestCode = { isaacOptions: "7", testResetConfirm: "1" };
+  const latestCode = () => send.mock.calls.at(-1)![0].text.match(/\b\d{8}\b/)[0] as string;
+  const order = (id: string, state: string, at = now) => sql.prepare(`INSERT INTO payment_orders
+    (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at)
+    VALUES (?,?,?,?,?,5900,0,?,?,?)`).run(id, id + "-call", target, "school-step", '{"billing":"one_time"}', state, at, at);
+  beforeEach(async () => {
+    send = vi.fn().mockResolvedValue(undefined);
+    provider = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("OK"));
+    Object.assign(env, {
+      TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_BODY_SECRET: "pbx-body-secret",
+      TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", PORTAL_EMAIL: { send },
+      NEDARIM_MOSAD_ID: "test-mosad", NEDARIM_API_KEY: "test-api-key",
+      NEDARIM_PHONE_ENABLED: "true", NEDARIM_PHONE_TERMINAL: "test-terminal", NEDARIM_WEBHOOK_SECRET: "test-secret",
+    });
+    target = await new BusinessStore(env.DB).identifyCall(phone, "old-test-call", "ivr");
+    customer("other", "0507654321");
+  });
+
+  it("requires the designated caller and a single-use, call-bound code, stops renewal and starts fresh", async () => {
+    expect((await call()).enabledKeys.split(",")).toContain("7");
+    expect((await call(requestCode, "0507654321")).enabledKeys.split(",")).not.toContain("7");
+    expect(send).not.toHaveBeenCalled();
+    expect(await call({ isaacOptions: "7" })).toMatchObject({ type: "simpleMenu", name: "testResetConfirm" });
+    expect(await call(requestCode)).toMatchObject({ type: "getDTMF", min: 8, max: 8, maskLog: true, post: true });
+    const code = latestCode();
+    expect(await call({ ...requestCode, testResetCode: code, PBXcallId: "different-call" })).toMatchObject([{ files: [{ text: expect.stringContaining("לא בוצע") }] }, { type: "hangup" }]);
+    expect(provider).not.toHaveBeenCalled();
+
+    const sub = await new SubscriptionStore(env.DB).create(target, "school-step");
+    const pkg = await new BusinessStore(env.DB).record("packages", "school-step");
+    order("paid-test", "paid");
+    order("expired-test", "issued", "2020-01-01T00:00:00Z");
+    sql.prepare("INSERT INTO phone_keva_enrollments(order_id,phone,keva_id) VALUES (?,?,?)").run("paid-test", phone, "12345");
+    sql.prepare(`INSERT INTO standing_orders(id,customer_id,package_id,snapshot,monthly_agorot,first_order_id,state,keva_id,entitlement_id,created_at,updated_at)
+      VALUES (?,?,?, ?,5900,'paid-test','active','12345',?,?,?)`).run("standing", target, "school-step", JSON.stringify(pkg), sub.id, now, now);
+    sql.prepare("INSERT INTO nedarim_kevas(keva_id,enabled,customer_id,raw,synced_at) VALUES ('12345',1,?,'{}',?)").run(target, now);
+    expect(await call({ ...requestCode, testResetCode: code })).toMatchObject([{ files: [{ text: expect.stringContaining("חשבון הבדיקה אופס") }] }, { type: "hangup" }]);
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(new URLSearchParams(String(provider.mock.calls[0][1]?.body)).get("KevaId")).toBe("12345");
+    expect(sql.prepare("SELECT id FROM customers WHERE id IN (?, 'other')").all(target)).toEqual([{ id: "other" }]);
+    for (const table of ["payment_orders", "phone_keva_enrollments", "standing_orders", "subscriptions", "nedarim_kevas"]) {
+      expect(sql.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get(), table).toMatchObject({ n: 0 });
+    }
+    expect(await call({ ...requestCode, testResetCode: code })).toMatchObject([{ files: [{ text: expect.stringContaining("לא בוצע") }] }, { type: "hangup" }]);
+    expect(provider).toHaveBeenCalledTimes(1);
+    const fresh = await call({ PBXcallId: "next-call", PBXextensionPath: "/2" });
+    expect(fresh.name).toBe("isaacOptions");
+    expect(await new BusinessStore(env.DB).record("customers", target)).toMatchObject({ phone, name: "לקוח מהטלפון" });
+    expect(sql.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+
+  it("does not touch the account or call Nedarim when payment is settling", async () => {
+    order("unsettled", "awaiting_settlement");
+    await call(requestCode);
+    expect(await call({ ...requestCode, testResetCode: latestCode() })).toMatchObject([{ files: [{ text: expect.stringContaining("ממתין לאימות") }] }, { type: "hangup" }]);
+    expect(sql.prepare("SELECT id FROM customers WHERE id=?").get(target)).toBeDefined();
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("does not touch a shared account", async () => {
+    const sub = await new SubscriptionStore(env.DB).create(target, "school-step");
+    sql.prepare("INSERT INTO subscription_members(subscription_id,customer_id,added_at) VALUES (?,'other',?)").run(sub.id, now);
+    await call(requestCode);
+    expect(await call({ ...requestCode, testResetCode: latestCode() })).toMatchObject([{ files: [{ text: expect.stringContaining("מנוי משותף") }] }, { type: "hangup" }]);
+    expect(sql.prepare("SELECT id FROM customers WHERE id=?").get(target)).toBeDefined();
+    expect(provider).not.toHaveBeenCalled();
+  });
+});
+
 describe("QA customer exclusion", () => {
   it("keeps unlinked sessions out of product usage while retaining their overall cost", async () => {
     customer(); session("linked"); session("unlinked");
