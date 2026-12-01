@@ -10,6 +10,7 @@ import { grammarCatalog, grammarIds, learningChoices, LearningStore, materialTar
 import { yiddishMaterialTargets, yiddishMaterialsKind, yiddishPreferencesKey } from "./yiddish-lesson";
 import { yiddishVocabulary } from "./vocabulary/yiddish";
 import { activePhoneSceneOpening } from "./success-scenes";
+import { PHONE_TARGET_LOAD } from "./phone-curriculum";
 
 const pace = z.enum(["slow", "normal", "fast"]);
 const corrections = z.enum(["gentle", "balanced", "all"]);
@@ -142,26 +143,28 @@ export async function applyLearnerControls(
   const effective = resolveFreeSelection(requestedTopic, choices.level, paid);
   const chosenTopic = effective.domain === "core" ? "everyday" : effective.domain;
   choices.level = effective.level;
-  const limit = { light: 3, normal: 5, intensive: 8 }[choices.learning_load];
+  const phone = channel === "phone";
+  const limit = (phone ? PHONE_TARGET_LOAD : { light: 3, normal: 5, intensive: 8 })[choices.learning_load];
   const rank = { beginner: 0, intermediate: 1, fluent: 2 };
   const recommended = !words.success && !vocabularyDomains.includes(chosenTopic);
   const store = new LearningStore(b.db);
-  const suggestion = recommended && p.track !== "grammar" ? await store.recommend(customerId, choices.level, plan.success ? plan.data.goal : undefined, limit, paid ? undefined : FREE_DOMAINS, paid ? undefined : "intermediate", channel === "phone") : null;
-  const topic = resolveFreeSelection(suggestion?.topic || (recommended ? recommendedDomains(choices.level, plan.success ? plan.data.goal : undefined).primary[0] : chosenTopic), choices.level, paid).domain;
+  const suggested = recommended && p.track !== "grammar"
+    ? phone
+      ? await store.phoneRecommend(customerId, choices.level, plan.success ? plan.data.goal : undefined, limit, paid ? undefined : FREE_DOMAINS, paid ? undefined : "intermediate")
+      : await store.recommend(customerId, choices.level, plan.success ? plan.data.goal : undefined, limit, paid ? undefined : FREE_DOMAINS, paid ? undefined : "intermediate")
+    : null;
+  const topic = resolveFreeSelection(suggested?.topic || (recommended ? recommendedDomains(choices.level, plan.success ? plan.data.goal : undefined).primary[0] : chosenTopic), choices.level, paid).domain;
   const pool = words.success ? await materialTargets({ id: materialId, words: words.data.words }) : vocabularyCatalog.filter(t => t.domain === topic && rank[t.level as keyof typeof rank] <= rank[choices.level]);
   const grammar = p.track === "grammar" ? grammarCatalog.filter(t => (p.grammar_targets?.length ? p.grammar_targets : ["present"]).includes(t.id)).slice(0, 3) : [];
-  const baseVocabulary = p.track === "grammar" ? [] : suggestion ? suggestion.vocabulary : await store.select(customerId, pool, limit, choices.level, channel === "phone");
-  // Keep the review inside the same permitted topic/material and available level. For a
-  // recommended mixed lesson, include its existing target domains only (including lawful goal picks).
-  const reviewPool = suggestion ? vocabularyCatalog.filter(t => {
-    const allowed = baseVocabulary.filter(v => v.domain === t.domain);
-    return allowed.some(v => rank[t.level as keyof typeof rank] <= rank[v.level as keyof typeof rank]);
-  }) : pool;
-  const review = channel === "phone" && baseVocabulary.length ? await store.withReview(customerId, baseVocabulary, reviewPool, limit, choices.level) : { vocabulary: baseVocabulary, review_vocabulary_ids: [] };
+  const selection = p.track === "grammar" ? { vocabulary: [], review_vocabulary_ids: [] }
+    : suggested ? { vocabulary: suggested.vocabulary, review_vocabulary_ids: "review_vocabulary_ids" in suggested ? suggested.review_vocabulary_ids as string[] : [] }
+    : phone ? await store.phoneSelect(customerId, pool, limit, choices.level)
+    : { vocabulary: await store.select(customerId, pool, limit, choices.level), review_vocabulary_ids: [] };
   const lesson: LessonPlan = {
-    ...choices, topic, level: channel === "phone" ? conversationLevel : choices.level,
-    vocabulary: review.vocabulary, grammar,
-    ...(review.review_vocabulary_ids.length ? { review_vocabulary_ids: review.review_vocabulary_ids } : {}),
+    ...choices, topic, level: phone ? conversationLevel : choices.level,
+    vocabulary: selection.vocabulary, grammar,
+    ...(phone && p.track !== "grammar" ? { phone_curriculum: true as const } : {}),
+    ...(selection.review_vocabulary_ids.length ? { review_vocabulary_ids: selection.review_vocabulary_ids } : {}),
     ...(words.success && p.track !== "grammar" ? { material_status: { id: materialId, rows: words.data.words.length, target_count: pool.length } } : {}),
   };
   const teacherName = teacher?.name || DEFAULT_TEACHER_NAME;

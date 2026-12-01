@@ -276,8 +276,10 @@ describe("quick teacher direction", () => {
     expect(await b.loadContext("preferences:learner-a")).toMatchObject({ plan: { level: "fluent", topic: "business" } });
     const phone = await applyLearnerControls(b, "learner-a", bot, defaults, undefined, "phone");
     const web = await applyLearnerControls(b, "learner-a", bot, defaults);
-    expect(phone).toMatchObject({ intake_pending: false, model: defaults.model, voice: "Puck", lesson: { level: "fluent", topic: "everyday", vocabulary: web.lesson?.vocabulary } });
+    expect(phone).toMatchObject({ intake_pending: false, model: defaults.model, voice: "Puck", lesson: { level: "fluent", topic: "everyday", phone_curriculum: true } });
     expect(web.lesson?.level).toBe("intermediate");
+    expect(phone.lesson?.vocabulary).toHaveLength(6);
+    expect(phone.lesson?.vocabulary.every(t=>t.domain==="everyday" && t.level!=="fluent")).toBe(true);
     expect(phone.learner_instructions).toContain("not elementary greetings or repeat-after-me drills");
   });
 
@@ -2021,7 +2023,7 @@ describe("real learner portal", () => {
     expect(system).not.toContain("First call: before practising, run a short Hebrew intake");
     expect(system).toContain("PHONE DIRECT PRACTICE");
     expect(system).toContain("do not request a name even if unknown");
-    expect(system).toContain("Begin with a warm brief greeting and an achievable exchange");
+    expect(system).toContain("begin with a warm brief greeting and an achievable exchange");
     expect(tutor.artifact.opening_message).not.toContain("ask for their first name");
     expect(system).not.toContain("minutes per lesson");
     expect(system.match(/Ad caller flow \(authoritative/g) ?? []).toHaveLength(ad ? 1 : 0);
@@ -2109,7 +2111,7 @@ describe("real learner portal", () => {
     await b.savePreference("learner-a", { topic: "everyday", level: "beginner" });
     const c = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false), undefined, "phone");
     const opening = await quickOpening(b, "scene-school", c.lesson);
-    expect(opening).toContain('"start and finish a short polite conversation"');
+    expect(opening).toContain('"order a drink politely"');
     expect(opening).toContain("state the concrete goal in Hebrew and set up the scenario");
     expect(opening).not.toContain("פתחו בשאלה אחת שמתאימה לה");
     await b.saveContext("scene-ad", { quick_entry: "school", entry: "ad" });

@@ -11,7 +11,7 @@ const question = 'אפשר לחזור אחריי: "I have a reservation"?';
 function sse(text: string) {
   return new Response("data: " + JSON.stringify({ choices: [{ delta: { content: text } }] }) + "\ndata: [DONE]\n");
 }
-function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }) {
+function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }, selected=plan, reply=question, guard=false) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = { accept: vi.fn(), send: vi.fn(), close: vi.fn(), addEventListener: (name: string, fn: (event: { data: string }) => void) => listeners.set(name, fn) };
   const modelRequests: any[] = []; const requests: string[] = [];
@@ -24,13 +24,13 @@ function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }
         await new Promise(resolve => setTimeout(resolve, 20));
         return Response.json({ choices: [{ message: { content: '{"outcome":"partial","confidence":"high"}' } }] });
       }
-      modelRequests.push(body); return sse(question);
+      modelRequests.push(body); return sse(reply);
     }
     return new Response(JSON.stringify({ result: { audioContent: "AQACAA==" } }) + "\n");
   }) as typeof fetch;
   const engine = new CascadeLive({ sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "mock", voice: "mock" },
     { setup: { systemInstruction: { parts: [{ text: "Original school rules; teach English only." }] } } }, request,
-    mode ? new TranscriptCoach(plan, mode) : undefined, () => true, semantic);
+    mode ? new TranscriptCoach(selected, mode, guard) : undefined, () => true, semantic);
   const input = (text: string, final = true) => listeners.get("message")!({ data: JSON.stringify({ tokens: [{ text, is_final: final }, ...(final ? [{ text: "<end>", is_final: true }] : [])] }) });
   const complete = async () => {
     const events: GeminiEvent[] = [];
@@ -63,6 +63,22 @@ describe("pre-generation hook in the actual CascadeLive engine", () => {
       expect(f.requests.filter(u => u.startsWith("https://openrouter"))).toHaveLength(3);
       f.input("an ambiguous response"); await f.complete();
       expect(f.modelRequests[3].messages[0].content).not.toContain("APPLICATION LESSON COACH");
+    } finally { f.engine.close(); }
+  });
+  it("breaks a repeated cafe phrase locally, without another model call or a grade", async () => {
+    const cafe:LessonPlan={...plan,phone_curriculum:true,topic:"everyday",vocabulary:[
+      {id:"everyday.water",text:"water",meaning_he:"מים",domain:"everyday",level:"beginner"},
+      {id:"everyday.please",text:"please",meaning_he:"בבקשה",domain:"everyday",level:"beginner"},
+    ]};
+    const f=fixture("active",undefined,cafe,'אפשר לחזור אחריי: "Water, please"?',true); await f.engine.connect();
+    try {
+      f.engine.startGreeting("Start now"); await f.complete();
+      f.input("What a please"); await f.complete();
+      f.input("What a please"); const events=await f.complete();
+      expect(f.modelRequests).toHaveLength(2);
+      expect(events).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:"Tea or juice?"}));
+      expect(events).toContainEqual(expect.objectContaining({type:"lesson_coach",details:expect.objectContaining({action:"change_exercise",recovery_reply:"Tea or juice?"})}));
+      expect(events.some(e=>e.type==="tool_call")).toBe(false);
     } finally { f.engine.close(); }
   });
   it("records decisions without changing prompts in shadow mode", async () => {

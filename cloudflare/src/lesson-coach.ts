@@ -8,7 +8,7 @@ import type { SemanticInput } from "./lesson-semantic-observer";
  * It never changes the curriculum, persisted settings, scores, or service entitlements.
  */
 export type CoachMode = "shadow" | "active";
-export const COACH_VERSION = "transcript-v6";
+export const COACH_VERSION = "transcript-v7";
 export function coachMode(value: string | undefined): CoachMode | undefined {
   return value === "shadow" || value === "active" ? value : undefined;
 }
@@ -29,6 +29,8 @@ export interface CoachDecision {
   economy_hint?: true;
   previous_tutor_words?: number;
   directive?: string;
+  /** Fixed safe action for a high-confidence repeated demand in a known scene. */
+  recovery_reply?: string;
 }
 export type CoachEvent = Omit<CoachDecision, "directive"> & { applied: boolean; elapsed_ms: number; directive?: string };
 type Exercise = { target?: LearningTarget; kind: "repeat" | "recall" | "open"; example?: string; key: string };
@@ -185,12 +187,21 @@ export class TranscriptCoach {
     const finish = (outcome: Outcome, action: Action = "none", instruction?: string): CoachDecision => {
       const immediateImitation = instruction === imitationInstruction;
       if (this.guardImitation) instruction = dialogueDirective(outcome, action, instruction);
+      if (this.plan.phone_curriculum && action === "change_exercise" && outcome !== "help") {
+        instruction = "NEXT SPOKEN TURN ONLY: the previous exercise has ended. Begin a new practical action (e.g. offer a different item or ask about another related detail). Do not mention, quote, translate or repeat the previous word or answer. No praise or correction. One short contextual question, then wait. Defer the missed word for later.";
+      }
       if (this.advancedTrial && instruction && outcome !== "name_correction" && outcome !== "feedback_request") {
         instruction = outcome === "help"
           ? "Translate the tutor's last misunderstood English sentence into Hebrew and wait for an answer. Resume the same guided exchange in English after the clarification."
+          : this.plan.phone_curriculum && action === "change_exercise" ? instruction + " Continue with the new practical action in English."
           : (outcome === "repeated" || outcome === "assisted_word" ? "Do not score or praise copied or supplied English as an independent answer. " : "") +
             "Continue the structured scenario with one level-appropriate question or response in English, not a word drill or a repeat request." +
             (outcome === "pace_request" ? " Speak more slowly." : outcome === "too_easy" ? " Increase the complexity of the exchange." : "");
+      }
+      if (this.plan.phone_curriculum && outcome === "unknown" && action === "none" && hasTutor && /[a-z]/i.test(utterance)) {
+        // A learner may have made a meaningful non-target response. Do not grade by
+        // lexical matching or steer back into a word drill. The tutor still interprets it.
+        instruction = "NEXT SPOKEN TURN ONLY: the exchange is already under way. Follow the learner's actual topic for this turn, even if different from a listed word. Ask one short relevant follow-up about what they said, or respond in character to a real request. If unclear, clarify once. Do not steer back to a planned scene now. No greeting, introduction, vocabulary demand, translation quiz or recap. Aim under 15 words." + (this.advancedTrial ? " English only, unless clarification in Hebrew was requested." : "");
       }
       // A target in an unclassified learner turn may be valid independent speech.
       // Never let a conservative observer's abstention disqualify it.
@@ -248,8 +259,19 @@ export class TranscriptCoach {
         this.priorUncompletedPhrase = demand;
         if (demand === previousDemand) {
           reset();
-          return finish("unknown", "change_exercise",
+          const decision = finish("unknown", "change_exercise",
             "BREAK THE LOOP NOW: the same full-sentence demand has already been repeated without a matching transcript. Do not quote, translate, explain or ask for that sentence again. Respond to any intelligible part of the learner's latest message with ONE new short question about that message. If it is unclear, ask one brief clarification in Hebrew, not an unrelated exercise. No grade. Revisit the assigned target later without abandoning it.");
+          // A repeated model phrase in the cafe is a frequent known failure. Use a
+          // fixed, short alternative conversational action only when the active
+          // curriculum and repeated demand both establish that scene. No grading.
+          if (this.plan.phone_curriculum && this.mode === "active" &&
+            /\b(?:water|tea|coffee|juice)\b/.test(demand) &&
+            this.plan.vocabulary.some(t=>/^(?:water|tea|coffee|juice|please)$/i.test(t.text))) {
+            const choices = ["Tea or juice?", "Coffee or water?", "Cake or bread?"];
+            const next = choices.find(q=>normalize(q).split(" ").filter(w=>w!=="or").every(w=>!contains(demand,w)));
+            if (next) decision.recovery_reply = next;
+          }
+          return decision;
         }
       }
     }

@@ -495,6 +495,20 @@ export class CascadeLive {
   }
 
   private async answerWithCoach(text: string, signal: AbortSignal, decision?: CoachDecision, input?: SemanticInput) {
+    if (decision?.mode === "active" && decision.recovery_reply && !signal.aborted) {
+      // Narrow local recovery; no repeat/LLM delay, no invented assessment. The
+      // same normal TTS, transcript, history and interruption pipeline is used.
+      const reply = spokenHebrewText(decision.recovery_reply);
+      this.history.push({ role: "user", content: text });
+      this.events.push({ type: "transcript", role: "tutor", text: reply, rawText: reply });
+      await this.speak(reply, signal);
+      if (signal.aborted) return;
+      this.history.push({ role: "assistant", content: reply });
+      this.coach?.tutorCompleted(reply);
+      this.events.push({ type: "transcript", role: "tutor", text: "", finished: true });
+      this.events.push({ type: "turn_complete" });
+      return;
+    }
     let guidance = decision?.mode === "active" || decision?.immediate_imitation ? decision.directive : undefined;
     if (this.semantic && input && decision?.outcome === "unknown") {
       const settings = this.semantic;
@@ -510,7 +524,7 @@ export class CascadeLive {
         } });
         return directive;
       };
-      if (settings.mode === "active" && decision.mode === "active") guidance = await observe();
+      if (settings.mode === "active" && decision.mode === "active") guidance = [guidance, await observe()].filter(Boolean).join(" ") || undefined;
       else void observe().catch(() => {}); // no extra wait or teacher self-report in shadow
     }
     if (!signal.aborted) await this.answer(text, signal, guidance);

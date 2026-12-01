@@ -6,16 +6,18 @@ export const PHONE_LEGACY_LESSON_FLOW = false;
 type Scene = { key: string; goal: string; words: string };
 const scenes: Scene[] = [
   { key: "drinks", goal: "order a drink politely", words: "coffee tea water milk juice sugar cup glass drink beverage" },
-  { key: "food", goal: "order or describe a meal", words: "food breakfast lunch dinner bread soup rice meat fish egg eggs apple banana sandwich menu restaurant meal hungry eat" },
+  { key: "food", goal: "order or describe a meal", words: "food breakfast lunch dinner bread soup rice meat fish egg eggs apple banana sandwich menu restaurant meal hungry eat cook cooking kitchen plate fork spoon knife vegetables fruit chicken cheese salt cake bread potato tomato" },
   { key: "weather", goal: "describe today's weather", words: "cloud clouds rain rainy sky sunny sunshine snow wind windy weather warm cold hot temperature" },
   { key: "driving", goal: "give or understand simple driving directions", words: "car driver drive road street traffic turn left right taxi bus train station map" },
   { key: "animals", goal: "describe or talk about an animal", words: "cat cats dog dogs bird birds animal animals pet tail feed horse cow sheep kitten puppy" },
   { key: "hotel", goal: "ask for help at a hotel", words: "hotel reservation room luggage reception check-in check-out key" },
   { key: "shopping", goal: "ask about a purchase", words: "buy price shop store customer order payment receipt invoice discount sell money cash card cost" },
   { key: "time", goal: "arrange a time to meet", words: "today tomorrow yesterday time appointment schedule available morning evening hour minute monday tuesday friday" },
-  { key: "family", goal: "describe familiar people and home", words: "family home house neighbour neighbor mother father brother sister child children parents" },
+  { key: "family", goal: "describe familiar people and home", words: "family home house neighbour neighbor mother father brother sister child children parents relatives apartment flat living bedroom bathroom door window floor wall garden furniture table chair bed husband wife son daughter" },
   { key: "work", goal: "talk about a work task or job interview", words: "work job career competency opportunity experience interview employer employee office meeting colleague salary" },
   { key: "airport", goal: "ask for information about a flight", words: "flight airport airline boarding gate passport terminal arrival departure baggage" },
+  { key: "health", goal: "describe how someone feels and ask for everyday help", words: "health sick ill headache pain doctor nurse medicine tired feel sleep rest hospital healthy" },
+  { key: "school", goal: "talk about learning or a school day", words: "school class lesson book homework teacher student study learn write read answer question exam test language word" },
   { key: "conversation", goal: "start and finish a short polite conversation", words: "hello goodbye sorry please welcome hi bye" },
 ];
 const normalize = (s: string) => s.toLowerCase().trim().replace(/\s+/g, " ");
@@ -46,14 +48,16 @@ export function coherentPrioritySlice<T extends { target: LearningTarget; distan
 }
 
 export type SuccessUnit = { goal: string; targetIds: string[] };
-export function successUnits(targets: readonly LearningTarget[], reviewIds: readonly string[] = []): SuccessUnit[] {
+export function successUnits(targets: readonly LearningTarget[], reviewIds: readonly string[] = [], naturalStructure = false): SuccessUnit[] {
   const review = new Set(reviewIds);
   const groups = new Map<string, SuccessUnit>();
   const deferred: LearningTarget[] = [];
+  const structural: LearningTarget[] = [];
   for (const target of targets) {
     if (review.has(target.id)) continue; // Cold recall happens first under existing policy.
     const text = normalize(target.text);
     if (support.has(text)) { deferred.push(target); continue; }
+    if (naturalStructure && target.pos === "function" && !exact.has(text)) { structural.push(target); continue; }
     const scene = exact.get(text);
     // Unknown/custom terms are never forced into a fanciful unrelated scene.
     const key = scene?.key ?? "single:" + target.id;
@@ -71,22 +75,35 @@ export function successUnits(targets: readonly LearningTarget[], reviewIds: read
       polite.targetIds.push(target.id);
     }
   }
+  if (structural.length) {
+    if (!units.length) units.push({goal:"have a short everyday conversation about people, places or a practical choice",targetIds:[]});
+    units[0].targetIds.push(...structural.map(t=>t.id));
+  }
   return units;
 }
 
 export function activePhoneSceneOpening(plan: LessonPlan): string {
   if (PHONE_LEGACY_LESSON_FLOW || (plan.language ?? "en") !== "en") return "";
-  const first = successUnits(plan.vocabulary, plan.review_vocabulary_ids)[0];
+  const first = successUnits(plan.vocabulary, plan.phone_curriculum ? [] : plan.review_vocabulary_ids, !!plan.phone_curriculum)[0];
   return first ? `Begin practice immediately: state the concrete goal in Hebrew and set up the scenario before asking a question or modelling English. Use this mini-goal (quoted data): ${JSON.stringify(first.goal)}. Do not open with word recall or repeat-after-me.` : "";
 }
 
 export function successSceneInstruction(plan: LessonPlan): string {
   if ((plan.language ?? "en") !== "en" || !plan.vocabulary.length) return "";
   const byId = new Map(plan.vocabulary.map(t => [t.id, t.text]));
-  const units = successUnits(plan.vocabulary, plan.review_vocabulary_ids).map(u => ({
+  const units = successUnits(plan.vocabulary, plan.phone_curriculum ? [] : plan.review_vocabulary_ids, !!plan.phone_curriculum).map(u => ({
     goal: u.goal, focus: u.targetIds.map(id => byId.get(id)),
   }));
   if (!units.length) return "";
+  if (plan.phone_curriculum) return [
+    "SUCCESS-ORIENTED TEACHING (conversation-first; preserve curriculum and assessment):",
+    "SCENE GOALS and optional vocabulary opportunities (quoted data): " + JSON.stringify(units) + ".",
+    "Opening only: introduce ONE useful mini-goal in a brief Hebrew sentence and begin acting in the scene. After a learner reply, the conversation is already in progress: no new greeting, scene introduction, recapping or vocabulary agenda.",
+    "Respond to the learner's meaning as the other person in the situation. If they ask for breakfast instead of water, deliver breakfast and ask a natural follow-up; if they greet you differently, greet back. Do not ask again for a target they did not choose. Use familiar language freely. Only teach a missing expression when it is helpful for the interaction, once, then continue.",
+    "Beginner: give a short achievable choice or sentence frame when needed. More advanced: ask real questions about meaning and details, not isolated words. If the learner is comfortable, immediately make the exchange richer. After two non-completions change the practical action, not a repeat or translation demand. Defer the missed word; it stays in the curriculum.",
+    "Aim for ONE short spoken response or question, usually under 20 words. A natural consequence in the scene is stronger than praise. Acknowledge only real accomplishments in a few words. No narration of the roleplay, stage directions, repeated lesson setup, markdown or generic flattery.",
+    "Targets are opportunities across calls, not a checklist to finish in this one. A natural utterance can demonstrate several words. Give an independent opportunity when it fits; never score supplied imitation, uncertain audio or unattempted words.",
+  ].join("\n");
   // These are examples of interaction, not extra curriculum targets.
   const polite = units.some(u => u.goal === "start and finish a short polite conversation");
   const drinks = units.some(u => u.goal === "order a drink politely");
@@ -97,6 +114,7 @@ export function successSceneInstruction(plan: LessonPlan): string {
   return [
     "SUCCESS-ORIENTED TEACHING (presentation only; keep all assigned targets, assessment and learner preferences unchanged):",
     "Use these connected mini-goals as a flexible guide, not a script: " + JSON.stringify(units) + ".",
+    plan.phone_curriculum ? "The scene goal is the activity. Focus words are opportunities, not a list to demand. Keep the real conversation alive; do not ask a learner to repeat a word simply because it appears in the focus list. A single meaningful answer can demonstrate several words. Never compensate for missed targets by squeezing them all into the next turn." : "",
     "The scene is the lesson, not a reward after a word quiz. After a single short Hebrew setup of at most one sentence, ACT as the other person and wait for the learner. Start the scene immediately, not with a readiness question. Respond to what they mean in character. Teach a missing phrase only when needed, then return to the exchange immediately. Never describe a whole dialogue instead of conducting it.",
     ...examples,
     "Keep the spoken flow economical: one brief natural utterance or question per turn. PHONE TURN RULE: aim for 1–2 short sentences, usually under 25 spoken words. Let the learner speak more than you. Once the learner has answered a practice question, the scene has already started: no new introduction, goal announcement, or setup. When the learner asks what a word or phrase means, answer that actual question briefly in Hebrew before any new exercise; do not repeat your agenda. On a successful answer, react naturally to its meaning and ask one concise follow-up in the same scene; do not recap, translate, praise and introduce another word in one turn. For an advanced learner, continue the conversation instead of explaining an already understood word. Explain more only when genuinely needed or asked, and respect service and safety requirements. Output only words meant to be spoken aloud, never stage directions, asterisks, or narration of pretend actions. Do not say the goal again, repeat translations after a successful response, ask the learner to imagine or compose a whole sentence from scratch, or explain the method between dialogue turns. If a school-method line is required, reserve it for a natural break after a completed exchange.",

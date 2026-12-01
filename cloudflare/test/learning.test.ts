@@ -626,6 +626,52 @@ describe("recommended vocabulary when no specific topic was chosen", () => {
 });
 
 
+describe("conversation-first English phone curriculum", () => {
+  it("rotates assigned but unassessed targets, preserves scope and does not create grades", async () => {
+    const pool=vocabularyCatalog.filter(t=>t.domain==="everyday"&&t.level==="beginner").slice(0,24);
+    const first=await store.phoneSelect("alice",pool,6,"beginner");
+    await store.begin("alice","first",{...plan,phone_curriculum:true,vocabulary:first.vocabulary});
+    const next=await store.phoneSelect("alice",pool,6,"beginner");
+    expect(next.vocabulary).toHaveLength(6);
+    expect(next.vocabulary.every(t=>!first.vocabulary.some(f=>f.id===t.id))).toBe(true);
+    expect((await store.report("alice",pool)).items.every(t=>t.score===null)).toBe(true);
+    expect((await store.phoneSelect("dana",pool,6,"beginner")).vocabulary).toEqual(first.vocabulary);
+  });
+  it("retains an explicitly volunteered beginner goal lane and free access boundaries",async()=>{
+    const paid=await store.phoneRecommend("alice","beginner","travel",6);
+    expect(paid.vocabulary).toHaveLength(6);
+    expect(paid.vocabulary.some(t=>t.domain==="travel"||t.domain==="flights")).toBe(true);
+    const free=await store.phoneRecommend("alice","beginner","travel",6,["everyday","property"],"intermediate");
+    expect(free.vocabulary.every(t=>["everyday","property"].includes(t.domain)&&t.level!=="fluent")).toBe(true);
+  });
+  it("records an independently demonstrated incidental word once per call without widening the teacher tool", async () => {
+    const target=plan.vocabulary[0], incidental=vocabularyCatalog.find(t=>t.id==="everyday.water")!, forbidden=vocabularyCatalog.find(t=>t.id==="flights.boarding-pass")!;
+    const eligible=[target,incidental];
+    await store.begin("alice","one",{...plan,phone_curriculum:true,vocabulary:[target]});
+    expect(await store.record("alice","one",{activity_id:"practice-1",vocabulary:[{word_id:incidental.id,score:100}]})).toBe(false);
+    expect(await store.record("alice","one",{activity_id:"practice-1",vocabulary:[{word_id:target.id,score:50}]})).toBe(true);
+    expect(await store.recordConversationEvidence("alice","one",[target,incidental,forbidden],eligible)).toBe(1);
+    expect(await store.recordConversationEvidence("alice","one",[incidental],eligible)).toBe(0);
+    expect(await store.recordConversationEvidence("dana","one",[incidental],eligible)).toBe(0);
+    expect(await store.history("alice","vocabulary",target.id)).toMatchObject([{score:50}]);
+    expect(await store.history("alice","vocabulary",incidental.id)).toMatchObject([{score:100,activity_id:"conversation-evidence"}]);
+    expect(await store.history("alice","vocabulary",forbidden.id)).toEqual([]);
+    expect((await store.report("alice",eligible)).items.find(t=>t.id===incidental.id)?.mastered).toBe(false);
+    expect((await store.phoneSelect("alice",eligible,6,"beginner")).vocabulary.map(t=>t.id)).not.toContain(incidental.id);
+    await store.begin("alice","two",{...plan,phone_curriculum:true,vocabulary:[target]});
+    expect(await store.recordConversationEvidence("alice","two",[incidental],eligible)).toBe(1);
+    expect((await store.report("alice",eligible)).items.find(t=>t.id===incidental.id)?.mastered).toBe(true);
+    await store.begin("alice","web",{...plan,vocabulary:[target]});
+    expect(await store.recordConversationEvidence("alice","web",[incidental],eligible)).toBe(0);
+  });
+  it("supports twelve opportunity targets on the intensive phone plan without widening legacy batches", () => {
+    const vocabulary=vocabularyCatalog.slice(0,12);
+    const batch={activity_id:"practice-1",vocabulary:vocabulary.map(t=>({word_id:t.id,score:100}))};
+    expect(validateLearningBatch(batch,{...plan,vocabulary})).toBeNull();
+    expect(validateLearningBatch(batch,{...plan,phone_curriculum:true,vocabulary})?.vocabulary).toHaveLength(12);
+  });
+});
+
 describe("phone continuity across lessons", () => {
   it("reserves two previously practiced words, one focus slot and never reviews a merely assigned word", async () => {
     const pool = vocabularyCatalog.filter(t => t.domain === "everyday" && t.level === "beginner").slice(0,8);
@@ -646,15 +692,16 @@ describe("phone continuity across lessons", () => {
     const other = vocabularyCatalog.filter(t=>t.domain==="everyday").slice(0,3);
     expect((await store.withReview("alice",other,other,3)).review_vocabulary_ids).toEqual([]);
   });
-  it("loads review IDs into the actual telephone plan and asks for recall in a meaningful context", async () => {
+  it("loads due review IDs into the actual telephone plan without drilling or delaying fresh coverage", async () => {
     const pool = vocabularyCatalog.filter(t=>t.domain==="everyday" && t.level==="beginner").slice(0,3);
     await b.savePreference("alice", {topic:"everyday",level:"beginner",learning_load:"light"});
     await store.begin("alice","prior",{...plan,vocabulary:pool});
     await store.record("alice","prior",{activity_id:"practice-1",vocabulary:pool.slice(0,2).map(t=>({word_id:t.id,score:100}))});
+    db.sql.exec("UPDATE learning_lessons SET created_at='2020-01-01'; UPDATE learning_batches SET created_at='2020-01-01'");
     const controls = await applyLearnerControls(b,"alice",{id:"teacher",role:"teacher"},controlsFromSettings(false),undefined,"phone");
-    expect(controls.lesson?.review_vocabulary_ids).toHaveLength(2);
-    expect(controls.lesson?.vocabulary).toHaveLength(3);
-    expect(buildSystemInstruction(controls,"")).toContain("one short realistic exchange");
+    expect(controls.lesson?.review_vocabulary_ids).toHaveLength(1);
+    expect(controls.lesson?.vocabulary).toHaveLength(6);
+    expect(buildSystemInstruction(controls,"")).toContain("OPTIONAL SPACED REVIEW");
   });
   it("saves the name independently without a goal or level and preserves other preferences", async () => {
     await b.savePreference("alice",{pace:"slow"});
