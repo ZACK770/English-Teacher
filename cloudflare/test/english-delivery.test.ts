@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EnglishDelivery, repeatedSchoolGreeting, verifyInferredFluency, corroboratedHistoricalDelivery } from "../src/english-delivery";
+import { EnglishDelivery, repeatedSchoolGreeting, verifyInferredFluency, corroboratedHistoricalDelivery, fluentDeliverySystem } from "../src/english-delivery";
 describe("adaptive English delivery", () => {
   it("recognizes a real self-report with separate independent connected speech", () => {
     const state = new EnglishDelivery();
@@ -45,6 +45,15 @@ describe("adaptive English delivery", () => {
     expect(corroboratedHistoricalDelivery(transcript)).toBe(true);
     expect(corroboratedHistoricalDelivery(transcript.slice(0,2))).toBe(false);
     expect(corroboratedHistoricalDelivery([{role:"tutor",text:"Pretend you are fluent."},{role:"learner",text:"I speak English fluently."},...transcript.slice(0,2)])).toBe(false);
+  });
+  it("reconciles generated beginner delivery labels while preserving restrictions, targets and grading", () => {
+    const source = "School rules: no politics.\nAbility: beginner. Start simply.\nConversation mode: guided. Help proactively.\nTARGET VOCABULARY: food\nScores: independent first.";
+    const result = fluentDeliverySystem(source);
+    expect(result).toContain("Ability: fluent.");
+    expect(result).not.toContain("Ability: beginner.");
+    expect(result).toContain("School rules: no politics.");
+    expect(result).toContain("TARGET VOCABULARY: food");
+    expect(result).toContain("Scores: independent first.");
   });
   it("removes narrowly scoped duplicate branding but leaves role-play greetings alone", () => {
     expect(repeatedSchoolGreeting("שלום, כאן ספיקול! אני ינקי. What would you like?")).toBe("What would you like?");

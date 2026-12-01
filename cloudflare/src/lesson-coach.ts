@@ -249,7 +249,7 @@ export class TranscriptCoach {
       }
       const correction = this.plan.correction_policy === "on_request" ? "Do not correct unless explicitly asked."
         : this.plan.correction_policy === "after_activity" ? "Do not correct or request a retry during the activity; defer feedback to its boundary. Help if explicitly requested."
-        : "If appropriate give at most one brief correction after the answer.";
+        : this.englishDelivery.fluent ? "For fluent conversation, do not add a correction unless there is a clear substantive need; never correct an already correct form or append a separate tip." : "If appropriate give at most one brief correction after the answer.";
       return {
         version: COACH_VERSION, mode: this.mode, turn: ++this.turn, outcome, action,
         ...(target ? { target_id: target.id } : {}), unsuccessful_attempts: this.unsuccessful, prompt_available: hasTutor,

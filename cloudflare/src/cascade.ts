@@ -1,4 +1,4 @@
-import { repeatedSchoolGreeting } from "./english-delivery";
+import { fluentDeliverySystem, repeatedSchoolGreeting } from "./english-delivery";
 import { spokenHebrewText } from "./spoken-hebrew";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
 import { b64decode, concat, meanSquare } from "./audio";
@@ -564,7 +564,8 @@ export class CascadeLive {
 
   private async answer(text: string, signal: AbortSignal, guidance?: string) {
     const originalSystem = this.setup.systemInstruction?.parts?.map((part) => part.text ?? "").join("\n") ?? "";
-    const system = this.schoolScope ? originalSystem.replace(SCHOOL_SCOPE_FINAL, "") : originalSystem;
+    const scopedSystem = this.schoolScope ? originalSystem.replace(SCHOOL_SCOPE_FINAL, "") : originalSystem;
+    const system = this.schoolScope && this.coach?.deliveryFluent() ? fluentDeliverySystem(scopedSystem) : scopedSystem;
     const tools = (this.setup.tools ?? []).flatMap((group) => group.functionDeclarations ?? [])
       .map(({ name, description, parameters }) => ({
         type: "function", function: { name, description, parameters: parameters ?? { type: "object" } },
