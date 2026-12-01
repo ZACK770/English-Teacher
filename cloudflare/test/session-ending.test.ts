@@ -13,6 +13,18 @@ function session() {
 
 const complete = { name: "end_session", args: { reason: "task_completed" } };
 
+it("does not store prohibited tutor recap text on an English school phone call",async()=>{
+  const tutor=session();
+  tutor.schoolCascade=true;
+  tutor.controls.phone_lesson=true;
+  tutor.latency=vi.fn().mockResolvedValue(undefined);
+  const summary={name:"record_lesson_summary",args:{summary_he:"תרגלנו שיחה על סרטים",success_he:"השתתפות",next_step_he:"המשך",points:10}};
+  expect(await tutor.recordTool(summary)).toBe(false);
+  expect(tutor.meter.lessonSummary).toBeNull();
+  expect(await tutor.recordTool({...summary,args:{...summary.args,summary_he:"תרגלנו תיאור של מזג האוויר"}})).toBe(true);
+  expect(tutor.meter.lessonSummary.summary_he).toBe("תרגלנו תיאור של מזג האוויר");
+});
+
 it("only opens the phone trial wrap-up within the deadline window and permits completion with pending intake", async () => {
   const tutor = session();
   tutor.ai = { prompt: vi.fn(), addContext: vi.fn() };

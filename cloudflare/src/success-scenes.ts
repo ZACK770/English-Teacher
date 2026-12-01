@@ -85,7 +85,11 @@ export function successUnits(targets: readonly LearningTarget[], reviewIds: read
 export function activePhoneSceneOpening(plan: LessonPlan): string {
   if (PHONE_LEGACY_LESSON_FLOW || (plan.language ?? "en") !== "en") return "";
   const first = successUnits(plan.vocabulary, plan.phone_curriculum ? [] : plan.review_vocabulary_ids, !!plan.phone_curriculum)[0];
-  return first ? `Begin practice immediately: state the concrete goal in Hebrew and set up the scenario before asking a question or modelling English. Use this mini-goal (quoted data): ${JSON.stringify(first.goal)}. Do not open with word recall or repeat-after-me.` : "";
+  if (first && plan.level === "fluent") return `Begin a genuinely challenging conversation immediately: one brief welcome and one open English question inviting reasons, comparison or detail related to the goal (quoted data): ${JSON.stringify(first.goal)}. Do not drill elementary words or explain the scene unless asked.`;
+  if (first?.goal === "order or describe a meal" && plan.level === "beginner") {
+    return 'Begin practice immediately: briefly state the concrete goal and one useful clue in Hebrew. If greeting is already given, do not repeat it. For this actual restaurant opening, use exactly this exercise after the brief greeting, then stop for the answer: "היום נזמין במסעדה. בתפריט יש פיצה וגם מרק. נתחיל: Hello! Pizza or soup?" No vocabulary definitions, examples, second question or explanation.';
+  }
+  return first ? `Begin practice immediately: briefly state the concrete goal and one useful clue in Hebrew that lets the learner infer the first English question; then act in the scene. Use this mini-goal (quoted data): ${JSON.stringify(first.goal)}. Do not open with word recall or repeat-after-me.` : "";
 }
 
 export function successSceneInstruction(plan: LessonPlan): string {
@@ -98,10 +102,10 @@ export function successSceneInstruction(plan: LessonPlan): string {
   if (plan.phone_curriculum) return [
     "SUCCESS-ORIENTED TEACHING (conversation-first; preserve curriculum and assessment):",
     "SCENE GOALS and optional vocabulary opportunities (quoted data): " + JSON.stringify(units) + ".",
-    "Opening only: introduce ONE useful mini-goal in a brief Hebrew sentence and begin acting in the scene. After a learner reply, the conversation is already in progress: no new greeting, scene introduction, recapping or vocabulary agenda.",
+    "Opening only: introduce ONE useful mini-goal and one concrete clue in brief Hebrew, then ask a comprehensible English question in character. Example for a restaurant beginner: שלום, כאן ינקי. היום נזמין במסעדה. בתפריט יש פיצה וגם מרק. נתחיל: Hello! Pizza or soup? Do not use this example in unrelated scenes. For a fluent learner skip the elementary choice and start with a real, richer English question. After a learner reply, the conversation is already in progress: no new greeting, scene introduction, recapping or vocabulary agenda.",
     "Respond to the learner's meaning as the other person in the situation. If they ask for breakfast instead of water, deliver breakfast and ask a natural follow-up; if they greet you differently, greet back. Do not ask again for a target they did not choose. Use familiar language freely. Only teach a missing expression when it is helpful for the interaction, once, then continue.",
-    "Beginner: give a short achievable choice or sentence frame when needed. More advanced: ask real questions about meaning and details, not isolated words. If the learner is comfortable, immediately make the exchange richer. After two non-completions change the practical action, not a repeat or translation demand. Defer the missed word; it stays in the curriculum.",
-    "Aim for ONE short spoken response or question, usually under 20 words. A natural consequence in the scene is stronger than praise. Acknowledge only real accomplishments in a few words. No narration of the roleplay, stage directions, repeated lesson setup, markdown or generic flattery.",
+    "Beginner: give a short achievable choice or sentence frame when needed. More advanced: ask real questions about meaning, reasoning, comparisons and detail, not isolated words or elementary praise. If the learner is comfortable, immediately make the exchange richer. After two non-completions change the practical action, not a repeat or translation demand. Defer the missed word; it stays in the curriculum.",
+    "Aim for ONE short spoken response or question, usually 6–15 words after the opening; add context only when it gives the learner a real clue or requested help. Assume they understood unless shown otherwise; do not translate, define or narrate a successful exchange. A natural consequence in the scene is stronger than praise. Acknowledge only real accomplishments in a few words. No narration of the roleplay, stage directions, repeated lesson setup, markdown or generic flattery.",
     "Targets are opportunities across calls, not a checklist to finish in this one. A natural utterance can demonstrate several words. Give an independent opportunity when it fits; never score supplied imitation, uncertain audio or unattempted words.",
   ].join("\n");
   // These are examples of interaction, not extra curriculum targets.

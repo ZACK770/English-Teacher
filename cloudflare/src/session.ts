@@ -1,3 +1,4 @@
+import { verifyInferredFluency } from "./english-delivery";
 import { resolveTurnTuning } from "./turn-tuning";
 import { hasEligibleSummaryCallResponse, isEmailConfirmation, matchesEmailReadBack, normalizeSalesEmail, PHONE_NUMBER_GUIDANCE, recordSalesTool, revokesSummaryCall, SALES_TOOL_NAMES, type SalesToolResult, SUMMARY_CALLBACK_GUIDANCE } from "./ad-entry";
 import { AsyncQueue, sleep } from "./async";
@@ -30,6 +31,7 @@ import { applyLearnerControls, goalFromLearnerSpeech, MaterialSchema, materialsK
 import { LearningStore, materialTargets, validateLearningBatch, vocabularyCatalog } from "./learning";
 import { ConversationEvidence, conversationCandidates, assessConversationEvidence } from "./conversation-evidence";
 import { isProVocabularySelection } from "./pro-access";
+import { allowedSchoolTarget, restrictedSchoolTopic } from "./school-scope";
 import { masteredKnowledge, reviewDue } from "./phone-curriculum";
 import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
@@ -588,6 +590,17 @@ export class TutorSession {
       }
       // Only after the phone has hung up and billing/lease settlement has completed.
       // No additional model latency or interruption in the lesson itself.
+      // A delivery recommendation is separate from saved learner preferences,
+      // vocabulary grades, access and the original lesson. No write for anonymous,
+      // blocked or non-school calls. The next call can begin at the observed level.
+      if (this.schoolCascade && !this.offerCall && !this.safetyMuted && this.controls?.lesson?.phone_curriculum && this.controls.store_transcripts &&
+          this.ai instanceof CascadeLive && this.ai.observedFluent() && this.customerId && !this.customerId.startsWith("anonymous-")) {
+        const verified = this.ai.fluentByDeclaration() || (!!this.cascadeConfig && await verifyInferredFluency(this.conversationEvidence.snapshot(),this.cascadeConfig.model,this.cascadeConfig.openrouterKey));
+        if (verified) {
+          await this.b.saveContext("english-delivery:" + this.customerId, { level: "fluent", observed_at: new Date().toISOString() }).catch(() => {});
+        }
+        await this.progress.logDiagnostic(this.profileId, this.callId, "english_delivery_observed", { level:"fluent", verified }).catch(() => {});
+      }
       await this.saveConversationEvidence().catch(() => {});
       if (willCallWithSummary) {
         const text = lessonSummaryAudioText(this.meter.lessonSummary?.points, this.meter.learnerTurns);
@@ -763,6 +776,8 @@ export class TutorSession {
         this.failureStarted ??= event.since;
       } else if (event.type === "lesson_coach") {
         await this.latency("lesson_coach_turn", event.details).catch(() => {});
+      } else if (event.type === "school_scope_redirect") {
+        await this.latency("school_scope_redirect", { direction:event.direction, topic:event.topic }).catch(()=>{});
       } else if (event.type === "lesson_coach_semantic") {
         await this.latency("lesson_coach_semantic", event.details).catch(() => {});
       } else if (event.type === "pilot_interruption") {
@@ -932,7 +947,7 @@ export class TutorSession {
     const store = new LearningStore(this.env.DB);
     const known = new Map((await store.stats(this.customerId)).map(r=>[r.target_id,r]));
     const scored = await store.scoredVocabularyIds(this.customerId,this.callId);
-    eligible = eligible.filter(t => !scored.has(t.id) &&
+    eligible = eligible.filter(t => allowedSchoolTarget(t) && !scored.has(t.id) &&
       (!masteredKnowledge(known.get(t.id)) || reviewDue({...known.get(t.id),last_exposed:undefined},Date.now())));
     const candidates = conversationCandidates(turns,eligible,new Set(plan.vocabulary.map(t=>t.id)));
     if (!candidates.length) return;
@@ -976,7 +991,8 @@ export class TutorSession {
         void this.latency("cascade_speech_recovery", { provider, reason }).catch(() => {});
       },
     };
-    return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback);
+    return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback,
+      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level} : undefined);
   }
 
   private async reconnectGemini(preservePlayback = false) {
@@ -1114,15 +1130,16 @@ export class TutorSession {
         const guarded = this.ai instanceof CascadeLive && this.lessonCoachMode() === "active";
         const assisted = new Set(guarded && this.ai instanceof CascadeLive ? this.ai.knownAssistedOnlyTargets() : []);
         const imitation = new Set(this.ai instanceof CascadeLive ? this.ai.knownImitationOnlyTargets() : []);
-        const omitted = batch.vocabulary.filter(v=>imitation.has(v.word_id) || (v.score === 100 && assisted.has(v.word_id))).map(v=>v.word_id);
+        const unheard = new Set(guarded && this.ai instanceof CascadeLive ? this.ai.unheardTargets() : []);
+        const omitted = batch.vocabulary.filter(v=>imitation.has(v.word_id) || (v.score === 100 && (assisted.has(v.word_id) || unheard.has(v.word_id)))).map(v=>v.word_id);
         const remaining = {...batch,vocabulary:batch.vocabulary.filter(v=>!omitted.includes(v.word_id))};
         // Never assign a zero for missing independent evidence, or suppress an ambiguous
         // contextual response. Explicitly supported repetition alone cannot prove 100.
         const saved = omitted.length && !remaining.vocabulary.length && !remaining.grammar.length ? false
           : await new LearningStore(this.env.DB).record(this.customerId, this.callId, remaining);
         if (omitted.length) {
-          await this.latency("lesson_coach_score_check", { repetition_only_100: batch.vocabulary.filter(v=>v.score === 100 && omitted.includes(v.word_id)).length, omitted: omitted.length }).catch(() => {});
-          this.ai?.addContext("APPLICATION NOTE: the application omitted scores where the observed evidence was supplied repetition only. Do not praise or score mere imitation, or tell the learner that this proves failure. Continue naturally; seek independent recall later rather than re-submitting the same grade.");
+          await this.latency("lesson_coach_score_check", { repetition_only_100: batch.vocabulary.filter(v=>v.score === 100 && (imitation.has(v.word_id)||assisted.has(v.word_id))).length, unheard_100: batch.vocabulary.filter(v=>v.score===100&&unheard.has(v.word_id)).length, omitted: omitted.length }).catch(() => {});
+          this.ai?.addContext("APPLICATION NOTE: the application omitted scores where the observed evidence was supplied repetition only or the exact word was not observed. Do not praise or score mere imitation, or tell the learner that this proves failure. Continue naturally; seek independent recall later rather than re-submitting the same grade.");
           return {saved,omitted_vocabulary_ids:omitted,reason:"assisted_only"};
         }
         await this.progress.logDiagnostic(this.profileId, this.callId, "learning_batch_result", { saved, vocabulary_count: Array.isArray(args.vocabulary) ? args.vocabulary.length : null, grammar_count: Array.isArray(args.grammar) ? args.grammar.length : null }).catch(() => {});
@@ -1170,6 +1187,9 @@ export class TutorSession {
       const saved = await saveIntake(this.b, this.customerId, await phoneTeacherFor(this.progress, this.profileId), { ...intakeArgs, goal }, { lessonBotId: this.profileId, previewTeacher, allowLower: this.controls?.phone_lesson });
       await this.progress.logDiagnostic(this.profileId, this.callId, "intake_saved", { saved, goal, model_goal: args.goal, level: args.level, topic: args.topic ?? null }).catch(() => {});
       if (saved && this.controls) {
+        if (this.controls.phone_lesson && args.level !== undefined) {
+          await this.b.saveContext("english-delivery:" + this.customerId, { level: null }).catch(() => {});
+        }
         const controls = this.controls = { ...this.controls, intake_pending: false };
         const bot = { id: this.profileId, role: "teacher" } as const;
         const refresh = (teacher?: string) => applyLearnerControls(this.b, this.customerId, bot, controls, teacher, this.portal ? "web" : "phone", false, this.cascadeConfig?.voice);
@@ -1224,6 +1244,13 @@ export class TutorSession {
       await this.b.saveContext(this.callId.slice(0, this.callId.lastIndexOf("~")), { language });
       await this.b.savePreference(this.customerId, { language });
       return true;
+    }
+    if (this.schoolCascade && this.controls?.phone_lesson && this.controls.lesson && (this.controls.lesson.language??"en")==="en"
+      && ["record_lesson_summary","record_learning_observation"].includes(call.name??"")
+      && Object.values(args).some(v=>typeof v==="string"&&restrictedSchoolTopic(v))) {
+      // Do not write a restricted phrase into a generated recap or learning record.
+      await this.latency("school_scope_redirect",{direction:"record",topic:"restricted_summary"}).catch(()=>{});
+      return false;
     }
     return this.meter.recordLearning(call.name ?? "", args);
   }
@@ -1378,7 +1405,7 @@ export class TutorSession {
     if (!silenceNudgeDue(now, this.lastHuman, this.lastTutorAudio, this.silenceNudges)) return;
     this.silenceNudges++;
     this.nudgedAt = this.lastTutorAudio = now;
-    this.ai.prompt(this.controls.trial_phone && this.trialEnglish
+    this.ai.prompt(this.controls.trial_phone && (this.trialEnglish || (this.ai instanceof CascadeLive && this.ai.deliveryFluent()))
       ? 'APPLICATION NOTE: briefly check whether the learner can hear you. If the learner did not understand the last English sentence, translate that sentence into Hebrew and wait. Keep the same structured English exchange; do not restart intake or switch the lesson back to Hebrew.'
       : this.controls.trial_phone || (this.schoolCascade && this.controls.sales)
       ? AD_SCHOOL_SILENCE_NUDGE_NOTE : this.controls.phone_lesson ? PHONE_SILENCE_NUDGE_NOTE : SILENCE_NUDGE_NOTE);

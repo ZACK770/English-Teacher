@@ -8,13 +8,13 @@ const plan: LessonPlan = { level: "beginner", conversation_mode: "guided", corre
   learning_load: "light", topic: "travel", closing_activity: "roleplay", grammar: [],
   vocabulary: [{ id: "travel.reservation", text: "reservation", meaning_he: "הזמנה", domain: "travel", level: "beginner" }] };
 const question = 'אפשר לחזור אחריי: "I have a reservation"?';
-function sse(text: string) {
-  return new Response("data: " + JSON.stringify({ choices: [{ delta: { content: text } }] }) + "\ndata: [DONE]\n");
+function sse(text: string|string[]) {
+  return new Response((Array.isArray(text)?text:[text]).map(part=>"data: "+JSON.stringify({choices:[{delta:{content:part}}]})+"\n").join("")+"data: [DONE]\n");
 }
-function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }, selected=plan, reply=question, guard=false) {
+function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }, selected=plan, reply:string|string[]=question, guard=false, school=false) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = { accept: vi.fn(), send: vi.fn(), close: vi.fn(), addEventListener: (name: string, fn: (event: { data: string }) => void) => listeners.set(name, fn) };
-  const modelRequests: any[] = []; const requests: string[] = [];
+  const modelRequests: any[] = []; const requests: string[] = []; const spoken:string[]=[];
   const request = (async (url: string, init: RequestInit) => {
     requests.push(url);
     if (url.startsWith("https://stt-rt")) return { webSocket: socket } as unknown as Response;
@@ -26,11 +26,12 @@ function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }
       }
       modelRequests.push(body); return sse(reply);
     }
+    if(url.startsWith("https://api.inworld")) spoken.push(JSON.parse(String(init.body)).text);
     return new Response(JSON.stringify({ result: { audioContent: "AQACAA==" } }) + "\n");
   }) as typeof fetch;
   const engine = new CascadeLive({ sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "mock", voice: "mock" },
     { setup: { systemInstruction: { parts: [{ text: "Original school rules; teach English only." }] } } }, request,
-    mode ? new TranscriptCoach(selected, mode, guard) : undefined, () => true, semantic);
+    mode ? new TranscriptCoach(selected, mode, guard) : undefined, () => true, semantic, undefined, school?{level:selected.level}:undefined);
   const input = (text: string, final = true) => listeners.get("message")!({ data: JSON.stringify({ tokens: [{ text, is_final: final }, ...(final ? [{ text: "<end>", is_final: true }] : [])] }) });
   const complete = async () => {
     const events: GeminiEvent[] = [];
@@ -43,7 +44,7 @@ function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }
     await new Promise(resolve => setTimeout(resolve, 5));
     return events;
   };
-  return { engine, modelRequests, requests, input, complete };
+  return { engine, modelRequests, requests, spoken, input, complete };
 }
 describe("pre-generation hook in the actual CascadeLive engine", () => {
   it("evaluates the final Soniox transcript before the next LLM request in active mode", async () => {
@@ -80,6 +81,50 @@ describe("pre-generation hook in the actual CascadeLive engine", () => {
       expect(events).toContainEqual(expect.objectContaining({type:"lesson_coach",details:expect.objectContaining({action:"change_exercise",recovery_reply:"Tea or juice?"})}));
       expect(events.some(e=>e.type==="tool_call")).toBe(false);
     } finally { f.engine.close(); }
+  });
+  it("redirects explicit restricted learner topics before model generation and does not retain the rejected wording in model history",async()=>{
+    const f=fixture("active",undefined,plan,"What do you like to eat?",true,true);
+    await f.engine.connect();
+    try {
+      f.engine.startGreeting("Start now"); await f.complete();
+      f.input("Can we discuss movies?"); const rejected=await f.complete();
+      expect(f.modelRequests).toHaveLength(1);
+      expect(rejected).toContainEqual({type:"school_scope_redirect",direction:"input",topic:"screen"});
+      expect(rejected).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:"What do you like to eat?"}));
+      f.input("I really want to talk about movies."); const second=await f.complete();
+      expect(f.modelRequests).toHaveLength(1);
+      expect(second).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:"Where do you like to walk?"}));
+      f.input("I live with my wife and children."); const allowed=await f.complete();
+      expect(allowed.some(e=>e.type==="school_scope_redirect")).toBe(false);
+      expect(f.modelRequests).toHaveLength(2);
+      expect(JSON.stringify(f.modelRequests[1].messages)).not.toContain("Can we discuss movies?");
+      expect(JSON.stringify(f.modelRequests[1].messages)).toContain("I live with my wife and children.");
+    }finally{f.engine.close();}
+  });
+  it("preserves a mixed explicit end request while removing the restricted topic from the model input",async()=>{
+    const f=fixture("active",undefined,plan,"Goodbye!",true,true);
+    await f.engine.connect();
+    try {
+      f.engine.startGreeting("Start now"); await f.complete();
+      f.input("I do not want to discuss movies. Please end the call.");
+      await f.complete();
+      expect(f.modelRequests).toHaveLength(2);
+      expect(f.modelRequests[1].messages.at(-1)?.content).toBe("Please end the call now.");
+      expect(JSON.stringify(f.modelRequests[1].messages)).not.toContain("I do not want to discuss movies");
+      expect(f.modelRequests[1].messages[0].content).toContain("FINAL SCHOOL CONTENT BOUNDARY");
+    }finally{f.engine.close();}
+  });
+  it("replaces prohibited generated speech before transcript or synthesis, even for a permitted learner input",async()=>{
+    const f=fixture("active",undefined,plan,["Let us discuss mo","vies. ","This should not be spoken."],true,true);
+    await f.engine.connect();
+    try {
+      f.engine.startGreeting("Start now");const events=await f.complete();
+      expect(events).toContainEqual({type:"school_scope_redirect",direction:"output",topic:"screen"});
+      expect(f.spoken).toEqual(["What do you like to eat?"]);
+      const tutor=events.filter(e=>e.type==="transcript"&&e.role==="tutor").map(e=>"text" in e?e.text:"").join(" ");
+      expect(tutor).not.toContain("movies");
+      expect(tutor).not.toContain("should not be spoken");
+    }finally{f.engine.close();}
   });
   it("records decisions without changing prompts in shadow mode", async () => {
     const f = fixture("shadow"); await f.engine.connect();

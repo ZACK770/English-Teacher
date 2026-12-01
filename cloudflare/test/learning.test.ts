@@ -423,17 +423,29 @@ describe("learner settings to Gemini", () => {
     expect(tools.map(t => t.name)).toEqual(["report_learning_batch", "record_lesson_summary", "end_session", "save_intake"]);
     expect(JSON.stringify(tools)).not.toContain("business.liability");
   });
-  it("bases phone lesson language on independent answers, not the saved level or role-play mode", async () => {
+  it("remembers observed phone delivery without overriding explicit preferences or free vocabulary access", async () => {
+    db.sql.exec("DELETE FROM sales_receipts WHERE customer_id='alice'");
+    await b.saveContext("english-delivery:alice", {level:"fluent"});
+    const bot = {id:"isaac-basic",role:"teacher" as const};
+    const phone = await applyLearnerControls(b,"alice",bot,controlsFromSettings(false),undefined,"phone");
+    expect(phone.lesson).toMatchObject({level:"fluent",conversation_mode:"conversation",correction_policy:"after_activity"});
+    expect(phone.lesson?.vocabulary.every(t=>t.level!=="fluent")).toBe(true);
+    expect(phone.opening_message).toContain("genuinely challenging conversation");
+    expect((await applyLearnerControls(b,"alice",bot,controlsFromSettings(false))).lesson?.level).toBe("beginner");
+    await b.savePreference("alice",{level:"beginner"});
+    expect((await applyLearnerControls(b,"alice",bot,controlsFromSettings(false),undefined,"phone")).lesson?.level).toBe("beginner");
+  });
+  it("uses a known fluent delivery level without repeating basic calibration, respecting role-play", async () => {
     await b.savePreference("alice", { level: "fluent", conversation_mode: "roleplay" });
     const bot = { id: "isaac-advanced", role: "teacher" as const };
     const base = { ...controlsFromSettings(false), base_prompt: "Use mostly English by default." };
     const phone = await applyLearnerControls(b, "alice", bot, base, undefined, "phone");
     const system = buildSystemInstruction(phone, "Earlier lessons used English.");
     expect(phone.lesson?.level).toBe("fluent");
-    expect(system).toContain("Start and teach in natural, gender-neutral Hebrew at every level");
-    expect(system).toContain("at least three consecutive correct, relevant English answers the learner phrased independently");
+    expect(system).toContain("Brief Hebrew greeting and enough scene context");
+    expect(system).toContain("do not require three answers again each call");
     expect(system).toContain("Repeating or reading an example");
-    expect(system).toContain("silence, an unrelated answer, 'מה?' or 'לא הבנתי'), respond in Hebrew immediately");
+    expect(system).toContain("One clarification, Hebrew answer or short response does not downgrade ability");
     expect(system).toContain("following the phone language policy even in role-play");
     expect(system).not.toContain("Explain in Hebrew only when asked");
     expect(system).not.toContain("means fluent: use natural mostly-English conversation");
@@ -627,6 +639,17 @@ describe("recommended vocabulary when no specific topic was chosen", () => {
 
 
 describe("conversation-first English phone curriculum", () => {
+  it("does not issue restricted entertainment or political words from the English bank or custom material",async()=>{
+    const pool=[
+      {id:"material.x.movie",text:"movie",meaning_he:"סרט",domain:"material:x",level:"custom"},
+      {id:"material.x.date",text:"date",meaning_he:"תאריך",domain:"material:x",level:"custom"},
+      {id:"material.x.song",text:"song",meaning_he:"שיר",domain:"material:x",level:"custom"},
+      {id:"material.x.family",text:"family",meaning_he:"משפחה",domain:"material:x",level:"custom"},
+    ];
+    const selection=await store.phoneSelect("alice",pool,6,"beginner");
+    expect(selection.vocabulary.map(t=>t.text)).toEqual(["date","family"]);
+  });
+
   it("rotates assigned but unassessed targets, preserves scope and does not create grades", async () => {
     const pool=vocabularyCatalog.filter(t=>t.domain==="everyday"&&t.level==="beginner").slice(0,24);
     const first=await store.phoneSelect("alice",pool,6,"beginner");

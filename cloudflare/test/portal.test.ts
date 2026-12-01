@@ -2112,10 +2112,10 @@ describe("real learner portal", () => {
     const c = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false), undefined, "phone");
     const opening = await quickOpening(b, "scene-school", c.lesson);
     expect(opening).toContain('"order a drink politely"');
-    expect(opening).toContain("state the concrete goal in Hebrew and set up the scenario");
+    expect(opening).toContain("briefly state the concrete goal and one useful clue in Hebrew");
     expect(opening).not.toContain("פתחו בשאלה אחת שמתאימה לה");
     await b.saveContext("scene-ad", { quick_entry: "school", entry: "ad" });
-    expect(await quickOpening(b, "scene-ad", c.lesson)).toContain("set up the scenario");
+    expect(await quickOpening(b, "scene-ad", c.lesson)).toContain("one useful clue in Hebrew");
     expect(await runtimeContext(b, "scene-ad", true)).not.toContain("Beginners practise a useful short English sentence");
   });
 

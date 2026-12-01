@@ -36,6 +36,24 @@ describe("independent final-transcript lesson coach", () => {
     expect(c.observeLearner("I made a reservation yesterday.").directive).toBeUndefined();
     expect(c.knownImitationOnlyTargets()).toEqual([]);
   });
+  it("only translates the understood restaurant choice on explicit beginner confusion", () => {
+    const coach = new TranscriptCoach({...plan,phone_curriculum:true},"active",true);
+    coach.tutorCompleted("Hello! Pizza or soup?");
+    const d=coach.observeLearner("מה? לא הבנתי.");
+    expect(d).toMatchObject({outcome:"help",recovery_reply:"פיצה או מרק?"});
+  });
+  it("omits both copied words in an unquoted model phrase without changing vocabulary mastery", () => {
+    const vocab = [{id:"test.thank-you",text:"thank you",meaning_he:"תודה",level:"beginner",domain:"everyday"},{id:"test.goodbye",text:"goodbye",meaning_he:"להתראות",level:"beginner",domain:"everyday"}] as LessonPlan["vocabulary"];
+    const coach = new TranscriptCoach({...plan,phone_curriculum:true,vocabulary:vocab},"active",true);
+    coach.tutorCompleted("איך אפשר לומר תודה ולהתראות? באנגלית אומרים Thank you, goodbye.");
+    expect(coach.observeLearner("Thank you, goodbye.").immediate_imitation).toBe(true);
+    expect(coach.knownImitationOnlyTargets()).toEqual(["test.thank-you","test.goodbye"]);
+    expect(coach.unheardTargets()).toEqual([]);
+    const independent = new TranscriptCoach({...plan,phone_curriculum:true,vocabulary:vocab},"active",true);
+    independent.tutorCompleted("What will you say before leaving?");
+    independent.observeLearner("Thanks for the visit.");
+    expect(independent.unheardTargets()).toEqual(["test.thank-you","test.goodbye"]);
+  });
   it("keeps active scene coaching in character without weakening assisted score protection", () => {
     const c = new TranscriptCoach(plan, "active", true);
     c.tutorCompleted(phrase);
@@ -52,7 +70,7 @@ describe("independent final-transcript lesson coach", () => {
     c.tutorCompleted("What would you tell the hotel if your room was not ready?");
     expect(c.observeLearner("לא הבנתי")).toMatchObject({
       outcome: "help",
-      directive: expect.stringContaining("last misunderstood English sentence into Hebrew"),
+      directive: expect.stringContaining(level === "fluent" ? "Rephrase only the last question" : "last misunderstood English sentence into Hebrew"),
     });
     c.tutorCompleted(phrase);
     const copy = c.observeLearner("I have a reservation.");

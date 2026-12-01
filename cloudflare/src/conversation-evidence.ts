@@ -1,4 +1,5 @@
 import type { LearningTarget } from "./learning";
+import { restrictedSchoolTopic } from "./school-scope";
 
 /** No guesswork from ASR, translations, stemming or a supplied English answer.
  * The lexical filter is NOT a grader; it only builds candidates for a separate assessor. */
@@ -78,7 +79,7 @@ export function conversationCandidates(turns: readonly EvidenceTurn[], eligible:
       continue;
     }
     const englishWords=words.filter(english);
-    if (!previousTutor || drill.test(previousTutor) || meta.test(t.text) || /["“”]/.test(t.text) || englishWords.length<2) continue;
+    if (!previousTutor || restrictedSchoolTopic(t.text) || drill.test(previousTutor) || meta.test(t.text) || /["“”]/.test(t.text) || englishWords.length<2) continue;
     if (englishWords.length >= 3 && !englishWords.some(w=>frame.has(w)) && !index.has(phrase(t.text))) continue;
     for(const g of new Set(learnerGrams(t.text,max))) {
       if(supplied.has(g) || (g.split(" ").length===1&&englishWords.length<3)) continue;
