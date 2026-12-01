@@ -8,7 +8,7 @@ const labels: Record<ProviderId, string> = {
   'google-tts': 'Google Cloud TTS', inworld: 'Inworld', soniox: 'Soniox',
   'workers-ai': 'Cloudflare Workers AI', technoline: 'טכנוליין / ימות — שיגור הודעות', nedarim: 'נדרים פלוס',
 };
-const accounts = { worker: 'מפתח השרת', 'school-voice': 'מפתח מורה אנגלית', shared: 'מפתח משותף לשרת ולמורה אנגלית', yiddish: 'שלוחה 5 — יידיש' };
+const accounts = { billing: 'חשבון חיוב', worker: 'מפתח השרת', 'school-voice': 'מפתח מורה אנגלית', shared: 'מפתח משותף לשרת ולמורה אנגלית', yiddish: 'שלוחה 5 — יידיש' };
 const resetLabels: Record<string, string> = { daily: 'יומית', weekly: 'שבועית', monthly: 'חודשית' };
 const usd = (value: number) => value.toLocaleString('he-IL', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 });
 const number = (value: number) => value.toLocaleString('he-IL', { maximumFractionDigits: 2 });
@@ -16,6 +16,8 @@ const date = (iso: string) => new Date(iso).toLocaleDateString('he-IL', { timeZo
 
 function balanceText(row: ProviderBalance) {
   switch (row.status) {
+    case 'account-balance': return <b>{usd(row.balance!)}</b>;
+    case 'invoiced': return 'חיוב לפי שימוש, ללא יתרה בתשלום מראש';
     case 'key-limit': return <><b>{usd(row.balance!)}</b> זמינים מתוך {usd(row.keyLimit!)}{row.keyReset && <> · מכסה {resetLabels[row.keyReset]}</>}</>;
     case 'no-key-limit': return 'לא הוגדרה מכסה למפתח';
     case 'no-api': return 'אין API ליתרה';
@@ -28,6 +30,7 @@ function usageText(row: ProviderBalance) {
   const usage = row.usage;
   if (!usage) return row.keyUsage === undefined ? 'אין נתונים' : `${usd(row.keyUsage)} שימוש מצטבר במפתח`;
   switch (usage.kind) {
+    case 'provider-usd': return `${usd(usage.amount)} לפי נתוני הספק · ${usd(usage.amount / 7)} ליום בממוצע`;
     case 'estimated-usd': return `${usd(usage.amount)} · אומדן משיחות שתועדו`;
     case 'openrouter-week-usd': return <>{usd(usage.amount)} מתחילת שבוע UTC{row.keyUsage !== undefined && <><br />{usd(row.keyUsage)} מצטבר במפתח</>}</>;
     case 'characters': return `${number(usage.amount)} תווי הקראה`;
@@ -73,13 +76,13 @@ export function ProviderBalancesPanel({ request }: { request: <T>(path: string, 
     {error && <p className="crm-error" role="alert">לא ניתן לטעון יתרות ספקים. אפשר לנסות שוב.</p>}
     {report && <>
       <p className="crm-muted">נתוני שימוש: מ־{date(report.windowStart)} עד {date(report.windowEnd)} (לא כולל, UTC), אלא אם צוין אחרת. עדכון: {new Date(report.generatedAt).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem' })}.</p>
-      <p className="crm-muted">OpenRouter: המכסה ותחזית המיצוי הן של המפתח בלבד, לא של החשבון. יתרת החשבון דורשת מפתח ניהול. נתוני שלוחה 5 מתקבלים בנפרד ממעבדת הקול.</p>
+      <p className="crm-muted">OpenRouter: מכסת המפתח היא של המפתח בלבד, לא של החשבון. יתרת החשבון דורשת מפתח ניהול. נתוני שלוחה 5 מתקבלים בנפרד ממעבדת הקול.</p>
       <div className="crm-table-panel crm-table-scroll"><table>
         <thead><tr><th scope="col">ספק / חשבון</th><th scope="col">יתרה / מכסה</th><th scope="col">שימוש / תקבולים</th><th scope="col">צפי למיצוי</th></tr></thead>
         <tbody>{report.items.map(entry => entry.account === 'yiddish' && yiddish ? yiddish : entry).map(row => <tr key={row.id + ':' + (row.account ?? '')}>
           <th scope="row">{labels[row.id]}{row.account && <><br /><small>{accounts[row.account]}</small></>}</th>
           <td>{balanceText(row)}</td><td>{usageText(row)}</td>
-          <td>{row.daysLeft === null ? 'אין צפי זמין' : row.daysLeft === 0 ? 'המכסה מוצתה' : row.daysLeft < 1 ? 'פחות מיום' : `כ־${number(row.daysLeft)} ימים`}{row.forecastExcludesByok && <><br /><small>לפי קצב קרדיט OpenRouter בלבד; שימוש ב־BYOK עשוי לקצר את הצפי</small></>}</td>
+          <td>{row.daysLeft === null ? 'אין צפי זמין' : row.daysLeft === 0 ? row.status === 'account-balance' ? 'היתרה מוצתה' : 'המכסה מוצתה' : row.daysLeft < 1 ? 'פחות מיום' : `כ־${number(row.daysLeft)} ימים`}{row.forecastExcludesByok && <><br /><small>לפי קצב קרדיט OpenRouter בלבד; שימוש ב־BYOK עשוי לקצר את הצפי</small></>}</td>
         </tr>)}</tbody>
       </table></div>
     </>}

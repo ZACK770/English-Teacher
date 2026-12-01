@@ -39,6 +39,68 @@ async function openRouter(key: string, account: ProviderBalance["account"], now:
   return openRouterKeyBalance(reply?.data, account, now);
 }
 
+function prepaidBalance(id: ProviderId, balance: number | undefined, spend: number | undefined): ProviderBalance {
+  if (balance === undefined) return item(id, "unavailable", spend, "provider-usd");
+  return {
+    ...item(id, "account-balance", spend, "provider-usd"), balance,
+    daysLeft: balance === 0 ? 0 : spend ? balance * 7 / spend : null,
+  };
+}
+
+async function openRouterFunding(key: string | undefined, start: string, end: string): Promise<ProviderBalance> {
+  const account = "billing" as const;
+  if (!key) return { ...item("openrouter", "permission-required"), account };
+  const headers = { Authorization: "Bearer " + key };
+  const [credits, activity] = await Promise.all([
+    providerJson<{ data?: { total_credits?: unknown; total_usage?: unknown } }>("https://openrouter.ai/api/v1/credits", { headers }),
+    providerJson<{ data?: { date?: unknown; usage?: unknown }[] }>("https://openrouter.ai/api/v1/activity", { headers }),
+  ]);
+  const purchased = nonnegative(credits?.data?.total_credits);
+  const used = nonnegative(credits?.data?.total_usage);
+  const balance = purchased === undefined || used === undefined ? undefined : Math.max(0, purchased - used);
+  const days = Array.isArray(activity?.data) && activity.data.every(row => typeof row?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.date))
+    ? activity.data.filter(row => String(row.date) >= start.slice(0, 10) && String(row.date) < end.slice(0, 10))
+    : undefined;
+  const spend = days?.every(row => nonnegative(row.usage) !== undefined)
+    ? days.reduce((sum, row) => sum + Number(row.usage), 0) : undefined;
+  return { ...prepaidBalance("openrouter", balance, spend), account };
+}
+
+async function sonioxFunding(key: string | undefined, start: string, end: string): Promise<ProviderBalance> {
+  if (!key) return item("soniox", "permission-required");
+  const headers = { Authorization: "Bearer " + key };
+  const base = "https://api.soniox.com/v1/organization/";
+  const params = new URLSearchParams({ start_time: start, end_time: end });
+  const [funding, usage] = await Promise.all([
+    providerJson<{ available_balance_usd?: unknown; invoice_billing_enabled?: unknown; balance_exhausted?: unknown }>(base + "balance", { headers }),
+    providerJson<{ total?: { total_cost_usd?: unknown } }>(base + "usage/summary?" + params, { headers }),
+  ]);
+  const spend = decimal(usage?.total?.total_cost_usd);
+  if (funding?.invoice_billing_enabled === true) return item("soniox", "invoiced", spend, "provider-usd");
+  const balance = funding?.invoice_billing_enabled === false
+    ? funding.balance_exhausted === true ? 0 : decimal(funding.available_balance_usd)
+    : undefined;
+  return prepaidBalance("soniox", balance, spend);
+}
+
+function fundingRows(env: Env, start: string, end: string) {
+  return Promise.all([
+    openRouterFunding(env.OPENROUTER_MANAGEMENT_API_KEY, start, end),
+    sonioxFunding(env.SONIOX_ORG_API_KEY, start, end),
+  ] as const);
+}
+
+function balanceWindow(now: number) {
+  const generatedAt = new Date(now).toISOString();
+  const dayEnd = Date.parse(generatedAt.slice(0, 10));
+  return { generatedAt, windowStart: new Date(dayEnd - 7 * DAY).toISOString(), windowEnd: new Date(dayEnd).toISOString() };
+}
+
+export function refreshProviderFunding(env: Env, now: number) {
+  const { windowStart, windowEnd } = balanceWindow(now);
+  return fundingRows(env, windowStart, windowEnd);
+}
+
 type MeterTotals = { gemini: number | null; paid: number | null; unclassified: number | null; google: number | null; inworld: number | null; soniox: number | null };
 async function meteredSpend(env: Env, start: string, end: string) {
   return env.DB.prepare(`
@@ -110,10 +172,7 @@ async function verifiedCollections(env: Env, start: string, end: string) {
 }
 
 async function buildReport(env: Env, now: number): Promise<ProviderBalanceReport> {
-  const generatedAt = new Date(now).toISOString();
-  const dayEnd = Date.parse(generatedAt.slice(0, 10));
-  const windowStart = new Date(dayEnd - 7 * DAY).toISOString();
-  const windowEnd = new Date(dayEnd).toISOString();
+  const { generatedAt, windowStart, windowEnd } = balanceWindow(now);
   const voice = schoolVoice(env);
   const openRouterRows = voice.then(async config => {
     const workerKey = env.PBX_PILOT_OPENROUTER_KEY;
@@ -123,20 +182,22 @@ async function buildReport(env: Env, now: number): Promise<ProviderBalanceReport
     if (schoolKey) keys.set(schoolKey, keys.has(schoolKey) ? "shared" : "school-voice");
     return keys.size ? Promise.all([...keys].map(([key, account]) => openRouter(key, account, now))) : [item("openrouter", "unavailable")];
   });
-  const [meters, router, inworld, campaigns, collections] = await Promise.all([
+  const [meters, router, inworld, campaigns, collections, [routerFunding, soniox]] = await Promise.all([
     meteredSpend(env, windowStart, windowEnd), openRouterRows,
     voice.then(config => inworldUsage(config?.inworldKey || env.PBX_PILOT_INWORLD_KEY, windowStart, windowEnd)),
-    campaignUsage(env, windowStart, windowEnd), verifiedCollections(env, windowStart, windowEnd),
+    campaignUsage(env, windowStart, windowEnd), verifiedCollections(env, windowStart, windowEnd), fundingRows(env, windowStart, windowEnd),
   ]);
+  const sonioxEstimate = nonnegative(meters?.soniox);
   return { generatedAt, windowStart, windowEnd, items: [
-    ...router,
+    routerFunding, ...router,
     { ...item("openrouter", "unavailable"), account: "yiddish" },
     item("gemini", "no-api", nonnegative(meters?.gemini)),
     ...(env.GEMINI_PAID_TEACHER_API_KEY || meters?.paid != null ? [item("gemini-paid", "no-api", nonnegative(meters?.paid))] : []),
     ...(meters?.unclassified == null ? [] : [item("gemini-unclassified", "unavailable", nonnegative(meters.unclassified))]),
     item("google-tts", "no-api", nonnegative(meters?.google)),
     inworld === undefined ? item("inworld", "no-api", nonnegative(meters?.inworld)) : item("inworld", "no-api", inworld, "characters"),
-    item("soniox", "permission-required", nonnegative(meters?.soniox)),
+    !soniox.usage && sonioxEstimate !== undefined
+      ? { ...soniox, usage: { kind: "estimated-usd", amount: sonioxEstimate } } : soniox,
     item("workers-ai", "no-api"),
     item("technoline", "no-api", campaigns, "campaign-units"),
     item("nedarim", "no-api", collections, "collections-ils"),
