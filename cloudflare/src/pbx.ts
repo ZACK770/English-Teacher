@@ -45,7 +45,7 @@ export function ivrResponse(route: string, p: Record<string, string>, copy: IVRC
   if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
   const routes: Record<string, [string, string, string, Record<string, string>]> = {
     main: ["isaacMain", copy.welcome, "1,2,9,3,4,5", { "1": "/1", "2": "/2", "9": "/2", "3": "/3", "4": "/4", "5": "/6" }],
-    options: ["isaacOptions", copy.options, "0,1,2,3,4,6", { "0": "", "1": "/2/1", "2": "/2/2", "3": "/3", "4": "/4", "6": "/2/6" }],
+    options: ["isaacOptions", copy.options, "0,1,2,3,4,5,6", { "0": "", "1": "/2/1", "2": "/2/2", "3": "/3", "4": "/4", "5": "/14", "6": "/2/6" }],
     school: ["isaacTeacher", copy.school, "0,1,2,3,9", { "0": "", "1": "/7", "2": "/3", "3": "/4", "9": "/2" }],
     translator: ["isaacTranslation", copy.translator, "0,1,2,9", { "0": "", "1": "/2/1", "2": "/1", "9": "/2/9", START: "/2/1" }],
     languages: ["isaacLanguage", copy.languages, "0,1,2,3,4,5,6,7", { "0": "/9", ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [String(i), "/2/1"])) }],
@@ -384,7 +384,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   }
   if (route === "options" && result.type === "simpleMenu") {
     const others = (await progress.listBots()).some((bot) => bot.enabled && bot.phone_enabled && !["teacher", "translator"].includes(bot.role));
-    result.enabledKeys = "0,1,2,3,4" + (others ? ",6" : "");
+    result.enabledKeys = "0,1,2,3,4,5" + (others ? ",6" : "");
     const more = "לשירותים נוספים הקישו 6.";
     if (others && result.files[0].text) result.files[0] = { text: result.files[0].text + " " + more };
     else if (others) result.files.push({ text: more });
