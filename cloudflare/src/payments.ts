@@ -97,6 +97,10 @@ export class PaymentStore {
     await this.db.prepare(`UPDATE payment_orders SET state='failed',updated_at=? WHERE id=? AND state IN ('issued','awaiting_settlement')
       AND NOT EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')`)
       .bind(nowIso(), orderId).run();
+    if (["", "0", "undefined", "null"].includes(String(data.TransactionId ?? ""))) {
+      await this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='סירוב אומת מול הסולק' WHERE order_id=? AND kind='direct_unknown' AND status='open' AND EXISTS(SELECT 1 FROM payment_orders WHERE id=? AND channel='direct' AND state='failed')")
+        .bind(nowIso(),orderId,orderId).run();
+    }
     if (env && ["", "0", "undefined", "null"].includes(String(data.TransactionId ?? ""))) {
       const wrongNumber = /מספר כרטיס אשראי שגוי|מספר כרטיס האשראי שגוי/.test(safeMessage(message));
       await notifyPhonePaymentRefusal(env, orderId, wrongNumber).catch(() => console.warn("Payment refusal voice dispatch failed"));
@@ -399,7 +403,7 @@ export class PaymentStore {
     const receiptId = randomHex(10);
     const settlement = [
       this.db.prepare("UPDATE payment_orders SET state='paid',transaction_id=?,confirmation=?,receipt_id=?,updated_at=? WHERE id=? AND state!='paid'").bind(transactionId, confirmation, receiptId, now, orderId),
-      this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='התשלום אושר מול הסולק' WHERE order_id=? AND status='open' AND kind IN ('refusal','pbx_failure','hanukkah_installments_unverified')").bind(now, orderId),
+      this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='התשלום אושר מול הסולק' WHERE order_id=? AND status='open' AND kind IN ('refusal','pbx_failure','hanukkah_installments_unverified','direct_unknown','direct_declined')").bind(now, orderId),
       this.db.prepare("INSERT INTO console_audit(action,entity_id,created_at) VALUES (?,?,?)").bind("payment:nedarim_verified", orderId, now),
     ];
     if ((order.channel === "web" && pkg.billing === "monthly") || pkg.duration_months) {

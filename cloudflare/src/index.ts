@@ -1,3 +1,4 @@
+import { directLab } from "./nedarim-direct-lab";
 import { type Env, bearer, secureEqual, settings, HttpError } from "./env";
 import { ingestEvent } from "./analytics";
 import { dispatchPracticeReminders } from "./practice-reminders";
@@ -80,6 +81,8 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
     const identity = await adminIdentity(request, env);
     if (!identity) throw new HttpError(401, "Unauthorized");
     if (!identity.bearer && request.method !== "GET") requireOrigin(request);
+    const labResponse = await directLab(request,env,path,identity.role === "owner");
+    if (labResponse) return labResponse;
     const safetyResponse = await adminContentSafety(request, env, path, identity);
     if (safetyResponse) return safetyResponse;
     const crmResponse = await crmPeople(request, env, path, identity);
