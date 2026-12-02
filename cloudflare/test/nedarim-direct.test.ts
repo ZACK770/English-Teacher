@@ -47,6 +47,7 @@ describe("independent Nedarim gateway",()=>{
     expect(interpretDirectResult({Status:"Error",MosadId:"7654321"},order,config.mosad)).toEqual({state:"unknown"});
     expect(interpretDirectResult({...accepted,TransactionId:"0"},order,config.mosad)).toEqual({state:"unknown"});
     expect(interpretDirectResult({Status:"Error",Message:"sensitive provider echo"},order,config.mosad)).toEqual({state:"declined"});
+    expect(interpretDirectResult({Status:"Error",Message:".שגיאת מערכת, נסה שנית",ErrorCode:"",Source:"Transaction",MosadNumber:config.mosad,MasofId:config.mosad,Amount:"1.00"},order,config.mosad)).toEqual({state:"unknown"});
     expect(interpretDirectResult({Status:"Error",TransactionId:"12345"},order,config.mosad)).toEqual({state:"unknown"});
     expect(interpretDirectResult({Status:"OK",Amount:"1",KevaId:"987"},order,config.mosad)).toEqual({state:"unknown"});
     expect(validCard({...card,number:"1111111111111111"})).toBe(false);
