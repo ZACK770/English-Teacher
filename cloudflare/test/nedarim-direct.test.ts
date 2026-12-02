@@ -17,7 +17,7 @@ describe("independent Nedarim gateway",()=>{
     const send=vi.fn(async(url:string,init:RequestInit)=>{
       expect(init.redirect).toBe("error");expect(init.method).toBe("POST");
       const form=new URLSearchParams(String(init.body));
-      expect(form.get("Amount")).toBe("1.00");expect(form.get("Groupe")).toBe("dibura-"+order.id);
+      expect(form.get("Amount")).toBe("1.00");expect(form.get("MasofId")).toBe("synthetic");expect(form.get("Groupe")).toBe("dibura-"+order.id);
       expect(form.get("AjaxId")).toBe("dibura-direct-"+order.id);
       if(url.endsWith("/DebitCard.aspx")){expect(form.get("Tashloumim")).toBe("1");return Response.json(accepted);}
       expect(url.endsWith("/DebitKeva.aspx")).toBe(true);expect(form.get("Tashloumim")).toBe("3");
@@ -35,7 +35,7 @@ describe("independent Nedarim gateway",()=>{
       expect(form.get("Amount")).toBe("20.00");
       expect(form.get("Currency")).toBe("1");
       expect(form.get("Tashloumim")).toBe("1");
-      expect(form.get("MasofId")).toBe("Online");
+      expect(form.has("MasofId")).toBe(false);
       expect(form.has("ApiPassword")).toBe(false);
       return Response.json({...accepted,Amount:"20.00"});
     });

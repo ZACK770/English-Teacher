@@ -61,7 +61,7 @@ export async function submitDirectNedarim(config:Config,order:DirectOrder,card:D
     ...(config.apiPassword?{ApiPassword:config.apiPassword}:{}),ClientName:order.clientName,Phone:order.phone,ClientId:"",
     CardNumber:card.number.replace(/[ -]/g,""),Tokef:card.expiry.replace("/",""),CVV:card.cvv,
     Amount:(order.amountAgorot/100).toFixed(2),Currency:"1",Groupe:"dibura-"+order.id,
-    Avour:"SpeakCall",Token:"",Zeout:card.identity??"",MasofId:config.terminal??"Online",AjaxId:"dibura-direct-"+order.id
+    Avour:"SpeakCall",Token:"",Zeout:card.identity??"",...(config.terminal?.trim()?{MasofId:config.terminal.trim()}:{}),AjaxId:"dibura-direct-"+order.id
   });
   try {
     const response=await request(BASE+(order.kind==="regular"?"DebitCard.aspx":"DebitKeva.aspx"),{
