@@ -1,5 +1,7 @@
 # Nedarim Plus telephone payments
 
+For the independent, non-Technoline gateway and its QA limits, see [Direct Nedarim API](nedarim-direct-api.md).
+
 ## Dedicated phone promotions
 
 The authenticated Technoline callbacks are `/v1/technoline/ivr/offer-month`
