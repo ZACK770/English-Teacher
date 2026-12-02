@@ -7,7 +7,7 @@ export type DirectOrder = {
   id:string; amountAgorot:number; clientName:string; phone:string;
   kind:DirectKind; installments?:number; renewalDay?:number; renewalCount?:number;
 };
-type Config = { mosad:string; apiPassword:string; terminal:string };
+type Config = { mosad:string; apiPassword?:string; terminal?:string };
 export type DirectResult =
   | { state:"declined" }
   | { state:"unknown" }
@@ -51,17 +51,17 @@ export function interpretDirectResult(data:unknown, order:DirectOrder, mosad:str
  * support is provisional until verified against our terminal; no voice/PBX dependency.
  * A finite renewal count is required for the lab; never guess indefinite semantics. */
 export async function submitDirectNedarim(config:Config,order:DirectOrder,card:DirectCard,request:typeof fetch=fetch):Promise<DirectResult> {
-  if(!validCard(card)||! /^[0-9]{7}$/.test(config.mosad)||!config.apiPassword||!config.terminal||
+  if(!validCard(card)||! /^[0-9]{7}$/.test(config.mosad)||
     ! /^[0-9a-f]{32}$/.test(order.id)||!Number.isSafeInteger(order.amountAgorot)||order.amountAgorot<=0||!order.clientName.trim())throw new Error("Invalid direct payment input");
   if(order.kind==="regular"&&(!Number.isInteger(order.installments??1)||(order.installments??1)<1||(order.installments??1)>36))throw new Error("Invalid installments");
   if(order.kind==="standing"&&(!Number.isInteger(order.renewalCount)||order.renewalCount!<1||order.renewalCount!>120||!Number.isInteger(order.renewalDay)||order.renewalDay!<1||order.renewalDay!>28))throw new Error("Unverified standing order terms");
   const payload=new URLSearchParams({
     ...(order.kind==="regular"?{Mosad:config.mosad,Adresse:"",Tashloumim:String(order.installments??1)}:
       {MosadId:config.mosad,Street:"",City:"",mail:"",Day:String(order.renewalDay),Tashloumim:String(order.renewalCount),ChoosedCard:""}),
-    ApiPassword:config.apiPassword,ClientName:order.clientName,Phone:order.phone,ClientId:"",
+    ...(config.apiPassword?{ApiPassword:config.apiPassword}:{}),ClientName:order.clientName,Phone:order.phone,ClientId:"",
     CardNumber:card.number.replace(/[ -]/g,""),Tokef:card.expiry.replace("/",""),CVV:card.cvv,
     Amount:(order.amountAgorot/100).toFixed(2),Currency:"1",Groupe:"dibura-"+order.id,
-    Avour:"SpeakCall",Token:"",Zeout:card.identity??"",MasofId:config.terminal,AjaxId:"dibura-direct-"+order.id
+    Avour:"SpeakCall",Token:"",Zeout:card.identity??"",MasofId:config.terminal??"Online",AjaxId:"dibura-direct-"+order.id
   });
   try {
     const response=await request(BASE+(order.kind==="regular"?"DebitCard.aspx":"DebitKeva.aspx"),{

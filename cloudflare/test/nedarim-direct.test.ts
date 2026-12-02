@@ -27,6 +27,20 @@ describe("independent Nedarim gateway",()=>{
     expect(await submitDirectNedarim(config,{...order,kind:"standing",renewalDay:15,renewalCount:3},card,send as unknown as typeof fetch)).toMatchObject({state:"accepted",kevaId:"77777"});
     expect(send).toHaveBeenCalledTimes(2);
   });
+  it("matches the documented CRM regular request for 20 ILS without management API key",async()=>{
+    const send=vi.fn(async(url:string,init:RequestInit)=>{
+      expect(url).toBe("https://www.matara.pro/nedarimplus/V6/Files/WebServices/DebitCard.aspx");
+      const form=new URLSearchParams(String(init.body));
+      expect(form.get("Mosad")).toBe("7019554");
+      expect(form.get("Amount")).toBe("20.00");
+      expect(form.get("Currency")).toBe("1");
+      expect(form.get("Tashloumim")).toBe("1");
+      expect(form.get("MasofId")).toBe("Online");
+      expect(form.has("ApiPassword")).toBe(false);
+      return Response.json({...accepted,Amount:"20.00"});
+    });
+    expect(await submitDirectNedarim({mosad:"7019554"},{...order,amountAgorot:2000},card,send as unknown as typeof fetch)).toMatchObject({state:"accepted",amountAgorot:2000});
+  });
   it("does not guess ambiguous or mismatched successes; never returns provider text",()=>{
     expect(interpretDirectResult({...accepted,Amount:"2"},order,config.mosad)).toEqual({state:"unknown"});
     expect(interpretDirectResult({...accepted,Groupe:"wrong"},order,config.mosad)).toEqual({state:"unknown"});
@@ -105,6 +119,20 @@ describe("owner-only direct lab state machine",()=>{
     expect(status).toMatchObject({state:"paid"});
     expect(db.sql.prepare("SELECT COUNT(*) n FROM sales_receipts").get()!.n).toBe(1);
   });
+  it("allows only the specifically configured owner to test the inactive hidden package without publishing it",async()=>{
+    Object.assign(env,{NEDARIM_DIRECT_VOICE_MODE:"live",NEDARIM_DIRECT_QA_CAPTURE_ALLOWED:"on",NEDARIM_DIRECT_VOICE_PACKAGE_ID:"qa",NEDARIM_DIRECT_TEST_PHONE:"0500000001"});
+    db.sql.exec("UPDATE customers SET source='' WHERE id='qc'");
+    const b=new BusinessStore(env.DB);
+    await b.save("packages",{...await b.record("packages","qa"),active:false},"qa");
+    expect(await directVoiceMode(env,"qc","0500000001",false,true)).toBe("live");
+    expect(await directVoiceMode(env,"qc","0500000001",false,false)).toBeNull();
+    const p=await (await call("/prepare",{customer_id:"qc",package_id:"qa",request_id:requestId}))!.json() as any;
+    expect(p).toMatchObject({state:"selected",amount_ils:1});
+    expect((await b.record("packages","qa"))?.active).toBe(false);
+    const provider=vi.fn(async()=>Response.json(accepted));
+    expect(await (await call("/charge",{order_id:p.order_id,card,confirm_charge:true},true,provider as unknown as typeof fetch))!.json()).toMatchObject({state:"awaiting_settlement",provider_state:"accepted"});
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
   it("voice QA sends a direct gateway request only after private final consent; no Technoline path",async()=>{
     Object.assign(env,{NEDARIM_DIRECT_VOICE_MODE:"live",NEDARIM_DIRECT_CAPTURE_APPROVED:"yes",NEDARIM_DIRECT_VOICE_PACKAGE_ID:"qa",QA_PHONE_TRIAL_CALLER:"0500000001"});
     expect(await directVoiceMode(env,"qc","0500000001",true)).toBe("live");
@@ -114,7 +142,7 @@ describe("owner-only direct lab state machine",()=>{
     vi.stubGlobal("fetch",send);
     try {
       const capture=vi.fn().mockResolvedValueOnce("כן").mockResolvedValueOnce(card.number).mockResolvedValueOnce(card.expiry).mockResolvedValueOnce(card.cvv).mockResolvedValueOnce("כן");
-      expect(await runDirectVoicePayment(env,"qc","live",capture,new AbortController().signal)).toEqual({saved:true,status:"pending"});
+      expect(await runDirectVoicePayment(env,"qc","live",capture,new AbortController().signal)).toEqual({saved:true,status:"accepted_pending"});
       expect(send).toHaveBeenCalledTimes(1);
       expect(capture.mock.calls.flat().join(" ")).not.toContain(card.number);
       const row=db.sql.prepare("SELECT state,channel FROM payment_orders").get();

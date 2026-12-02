@@ -1,14 +1,14 @@
 import { type Env, randomHex } from "./env";
 import { isQaCustomer } from "./qa-customers";
-import { directLab } from "./nedarim-direct-lab";
+import { directLab,isConfiguredDirectTestOwner } from "./nedarim-direct-lab";
 import { validCard, type DirectCard } from "./nedarim-direct";
 
 export const DIRECT_VOICE_TOOL = {
   name:"direct_payment_test", description:"Start the owner QA direct-payment voice flow only on a genuine request to test payment. The server handles private capture and confirmation. Never request or repeat card data yourself.",
   parameters:{type:"object",properties:{},additionalProperties:false}
 };
-export const DIRECT_VOICE_GUIDANCE = "OWNER QA DIRECT PAYMENT: if the caller explicitly requests a test charge, call direct_payment_test promptly. Do not ask them for card data, collect it in the normal conversation, or send it to a tool. The application handles the private capture and consent. Only call after a genuine request, not in exercises. When the tool returns, explain its status briefly; a simulation is not a real payment, pending is not paid, and only status paid is a confirmed charge. Do not offer another test charge in this call.";
-export type VoicePaymentResult={saved:boolean;status:"cancelled"|"unavailable"|"simulation_accepted"|"simulation_declined"|"simulation_unknown"|"paid"|"failed"|"pending"};
+export const DIRECT_VOICE_GUIDANCE = "OWNER QA DIRECT PAYMENT: if the caller explicitly requests a test charge, call direct_payment_test promptly. Do not ask them for card data, collect it in the normal conversation, or send it to a tool. The application handles the private capture and consent. Only call after a genuine request, not in exercises. When the tool returns, explain its status briefly; a simulation is not a real payment, pending is not paid; accepted_pending means Nedarim accepted the direct request but ledger verification is pending, and only status paid is a confirmed charge. Do not offer another test charge in this call.";
+export type VoicePaymentResult={saved:boolean;status:"cancelled"|"unavailable"|"simulation_accepted"|"simulation_declined"|"simulation_unknown"|"paid"|"failed"|"pending"|"accepted_pending"};
 type Capture = (prompt:string)=>Promise<string|null>;
 const hebrew:Record<string,string>={אפס:"0",אחת:"1",אחד:"1",שתיים:"2",שניים:"2",שתים:"2",שלוש:"3",שלושה:"3",ארבע:"4",ארבעה:"4",חמש:"5",חמישה:"5",שש:"6",שישה:"6",שבע:"7",שבעה:"7",שמונה:"8",תשע:"9",תשעה:"9",zero:"0",one:"1",two:"2",three:"3",four:"4",five:"5",six:"6",seven:"7",eight:"8",nine:"9"};
 export function digitText(s:string,max:number):string|null{
@@ -22,12 +22,14 @@ export function explicitDirectTestRequest(s:string){
     && !/(?:לא רוצה|אל ת|בלי חיוב|don't|do not|cancel)/i.test(s);
 }
 export function affirmativeDirect(s:string){return /^(?:כן|מאשר(?:ת)?|אני מאשר(?:ת)?|כן מאשר(?:ת)?|yes|confirm|i confirm)[.!\s]*$/i.test(s.trim());}
-export async function directVoiceMode(env:Env,customerId:string,phone:string,qaVerified:boolean){
-  if(!qaVerified||!phone||phone!==env.QA_PHONE_TRIAL_CALLER||!await isQaCustomer(env.DB,customerId))return null;
+export async function directVoiceMode(env:Env,customerId:string,phone:string,qaVerified:boolean,ownerVerified=false){
+  const qa=qaVerified&&!!phone&&phone===env.QA_PHONE_TRIAL_CALLER&&await isQaCustomer(env.DB,customerId);
+  const owner=ownerVerified&&!!phone&&phone===env.NEDARIM_DIRECT_TEST_PHONE&&await isConfiguredDirectTestOwner(env,customerId);
+  if(!qa&&!owner)return null;
   if(env.NEDARIM_DIRECT_VOICE_MODE==="simulation")return "simulation" as const;
-  // A live isolated speech recognizer must be approved and configured separately.
-  // Do not use a normal cloud ASR/LLM for real card data merely because it is present.
-  if(env.NEDARIM_DIRECT_VOICE_MODE==="live"&&env.NEDARIM_DIRECT_TEST_ENABLED==="on"&&env.NEDARIM_DIRECT_TERMINAL&&env.NEDARIM_DIRECT_VOICE_PACKAGE_ID&&env.NEDARIM_DIRECT_CAPTURE_APPROVED==="yes"&&env.NEDARIM_MOSAD_ID&&env.NEDARIM_API_KEY&&env.NEDARIM_WEBHOOK_SECRET)return "live" as const;
+  // The narrowly allowlisted owner QA test is not a commercial capture approval.
+  const captureAllowed=env.NEDARIM_DIRECT_CAPTURE_APPROVED==="yes"||(owner&&env.NEDARIM_DIRECT_QA_CAPTURE_ALLOWED==="on");
+  if(env.NEDARIM_DIRECT_VOICE_MODE==="live"&&env.NEDARIM_DIRECT_TEST_ENABLED==="on"&&env.NEDARIM_DIRECT_VOICE_PACKAGE_ID&&captureAllowed&&env.NEDARIM_MOSAD_ID&&env.NEDARIM_API_KEY&&env.NEDARIM_WEBHOOK_SECRET)return "live" as const;
   return null;
 }
 const actorPath="/v1/admin/nedarim/direct-lab";
@@ -43,7 +45,7 @@ export async function runDirectVoicePayment(env:Env,customerId:string,mode:"simu
   try{
     let prepared:Record<string,any>|null=null;
     if(mode==="live"){
-      if(env.NEDARIM_DIRECT_VOICE_MODE!=="live"||env.NEDARIM_DIRECT_CAPTURE_APPROVED!=="yes"||env.NEDARIM_DIRECT_TEST_ENABLED!=="on")return {saved:false,status:"unavailable"};
+      if(env.NEDARIM_DIRECT_VOICE_MODE!=="live"||env.NEDARIM_DIRECT_TEST_ENABLED!=="on"||!(env.NEDARIM_DIRECT_CAPTURE_APPROVED==="yes"||(env.NEDARIM_DIRECT_QA_CAPTURE_ALLOWED==="on"&&await isConfiguredDirectTestOwner(env,customerId))))return {saved:false,status:"unavailable"};
       prepared=await lab(env,"/prepare",{customer_id:customerId,package_id:env.NEDARIM_DIRECT_VOICE_PACKAGE_ID,request_id:randomHex(16)});
       if(!prepared||prepared.state!=="selected"||!(prepared.amount_ils>0&&prepared.amount_ils<=1))return {saved:false,status:"unavailable"};
     }
@@ -83,6 +85,6 @@ export async function runDirectVoicePayment(env:Env,customerId:string,mode:"simu
       if(check?.state==="paid")return {saved:true,status:"paid"};
       if(check?.state==="failed")return {saved:true,status:"failed"};
     }
-    return {saved:true,status:"pending"};
+    return {saved:true,status:result?.provider_state==="accepted"?"accepted_pending":"pending"};
   }catch{return signal.aborted?stopped():{saved:false,status:"unavailable"};}
 }

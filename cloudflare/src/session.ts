@@ -466,7 +466,7 @@ export class TutorSession {
         this.controls = { ...this.controls, summary_callback: true, custom_instructions: this.controls.custom_instructions + "\n" + (trial ? TRIAL_SUMMARY_ON_REQUEST : SUMMARY_CALLBACK_GUIDANCE) };
       }
       if (this.schoolCascade && this.cascadeConfig && this.env.AI && this.controls?.lesson && !this.offerCall && !this.portal && !this.pilotBrowser) {
-        this.directVoiceTest = await directVoiceMode(this.env,this.customerId,visiblePhone(this.callerPhone)??"",qaPhoneTrial).catch(()=>null);
+        this.directVoiceTest = await directVoiceMode(this.env,this.customerId,visiblePhone(this.callerPhone)??"",qaPhoneTrial,shared && !!callContext.primary_teacher_entry).catch(()=>null);
         if(this.directVoiceTest) this.controls.custom_instructions += "\n" + DIRECT_VOICE_GUIDANCE;
       }
       const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial);
