@@ -7,17 +7,17 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action https://www.matara.pro; base-uri 'none'">
 <title>נדרים פלוס — בדיקת חיוב ישיר</title>
 <style>
-*{box-sizing:border-box}body{font:16px/1.5 system-ui,Arial,sans-serif;background:#f1f5f9;color:#17233b;margin:0;padding:24px}main{max-width:790px;margin:auto;padding:24px;background:white;border-radius:14px;box-shadow:0 8px 30px #17334e16}h1{margin:0 0 8px;font-size:1.7rem}p{margin:8px 0 16px}.note{background:#fff3d6;padding:14px;border-radius:9px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.wide{grid-column:1/-1}label{display:block;font-weight:650}input{display:block;width:100%;font:inherit;padding:10px;border:1px solid #9baac0;border-radius:7px;margin-top:4px;background:#fff}input[type=checkbox]{display:inline;width:auto;margin:0 0 0 5px}button{font:inherit;font-weight:700;border:0;border-radius:8px;padding:12px 20px;background:#135d9e;color:white;cursor:pointer}button:disabled{opacity:.55;cursor:default}button.secondary{background:#e5ecf4;color:#183454}pre{direction:ltr;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;background:#17233b;color:#e5efff;padding:14px;border-radius:8px;min-height:6rem;font-size:.85rem}small{font-weight:400;color:#4c5970}.actions{display:flex;gap:10px;flex-wrap:wrap} @media(max-width:550px){body{padding:10px}main{padding:15px}.grid{grid-template-columns:1fr}}
+*{box-sizing:border-box}body{font:16px/1.5 system-ui,Arial,sans-serif;background:#f1f5f9;color:#17233b;margin:0;padding:24px}main{max-width:790px;margin:auto;padding:24px;background:white;border-radius:14px;box-shadow:0 8px 30px #17334e16}h1{margin:0 0 8px;font-size:1.7rem}p{margin:8px 0 16px}.note{background:#fff3d6;padding:14px;border-radius:9px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.wide{grid-column:1/-1}label{display:block;font-weight:650}input,select{display:block;width:100%;font:inherit;padding:10px;border:1px solid #9baac0;border-radius:7px;margin-top:4px;background:#fff}input[type=checkbox]{display:inline;width:auto;margin:0 0 0 5px}button{font:inherit;font-weight:700;border:0;border-radius:8px;padding:12px 20px;background:#135d9e;color:white;cursor:pointer}button:disabled{opacity:.55;cursor:default}button.secondary{background:#e5ecf4;color:#183454}pre{direction:ltr;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;background:#17233b;color:#e5efff;padding:14px;border-radius:8px;min-height:6rem;font-size:.85rem}small{font-weight:400;color:#4c5970}.actions{display:flex;gap:10px;flex-wrap:wrap} @media(max-width:550px){body{padding:10px}main{padding:15px}.grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body><main>
 <h1>בדיקת סליקה ישירה · נדרים פלוס</h1>
 <p>הטופס שולח בקשת POST ישירות לנדרים פלוס. הוא אינו משתמש בספיקול, בטכנוליין או בשרת ביניים.</p>
-<p class="note"><strong>חיוב אמיתי אפשרי.</strong> השתמש רק במוסד ובכרטיס שלך ובהסכמת בעל הכרטיס. ברירת המחדל היא 1 ₪. אין לשלוח שוב אם התוצאה לא ברורה; יש לבדוק תחילה את העסקאות בנדרים.</p>
-<form id="payment" method="post" action="https://www.matara.pro/nedarimplus/V6/Files/WebServices/DebitCard.aspx" target="_blank" rel="noopener noreferrer" autocomplete="off">
+<p class="note"><strong>חיוב אמיתי אפשרי.</strong> השתמש רק במוסד ובכרטיס שלך ובהסכמת בעל הכרטיס. ברירת המחדל היא 5 ₪ לבדיקת סף הסליקה; אפשר לשנות ל־1 ₪. אין לשלוח שוב אם התוצאה לא ברורה; יש לבדוק תחילה את העסקאות בנדרים.</p>
+<form id="payment" method="post" action="https://www.matara.pro/nedarimplus/V6/Files/WebServices/DebitCard.aspx" target="_blank" rel="noopener noreferrer" autocomplete="off" accept-charset="UTF-8">
 <div class="grid">
 <label>מזהה מוסד (Mosad)<input name="Mosad" id="mosad" dir="ltr" inputmode="numeric" pattern="[0-9]{7}" maxlength="7" required placeholder="7 ספרות"></label>
-<label>סכום לחיוב (₪)<input name="Amount" id="amount" dir="ltr" type="number" min="0.01" max="20" step="0.01" value="1.00" required></label>
+<label>סכום לחיוב (₪)<input name="Amount" id="amount" dir="ltr" type="number" min="0.01" max="20" step="0.01" value="5.00" required></label>
 <label>שם בעל הכרטיס<input name="ClientName" required maxlength="100"></label>
 <label>טלפון (אם נדרש)<input name="Phone" dir="ltr" type="tel" maxlength="20"></label>
 <label class="wide">מספר כרטיס<input name="CardNumber" id="card" dir="ltr" inputmode="numeric" pattern="[0-9 \-]{13,25}" maxlength="25" required autocomplete="off"></label>
@@ -25,6 +25,8 @@
 <label>CVV<input name="CVV" id="cvv" dir="ltr" type="password" inputmode="numeric" pattern="[0-9]{3,4}" maxlength="4" required autocomplete="off"></label>
 <label>תעודת זהות (אם נדרש)<input name="Zeout" id="identity" dir="ltr" inputmode="numeric" pattern="[0-9]{5,9}" maxlength="9" autocomplete="off"></label>
 <label>מזהה מסוף (MasofId) — אופציונלי<input name="MasofId" id="terminal" dir="ltr" maxlength="50" placeholder="להשאיר ריק אם אינו ידוע"><small>לא נשלח אם השדה ריק. אין ערך Online כברירת מחדל.</small></label>
+<label>סוג תשלום (PaymentType) — אופציונלי<select name="PaymentType" id="paymentType"><option value="">לא לשלוח (ברירת מחדל)</option><option value="RAGIL">RAGIL — תשלום רגיל</option></select><small>לבדיקה נפרדת בלבד, אם שליחה בלעדיו נכשלת.</small></label>
+<label>סיסמת סליקה ישירה (ApiPassword) — אופציונלי<input name="ApiPassword" id="apiPassword" type="password" dir="ltr" autocomplete="off" maxlength="200" placeholder="רק אם נדרים אישרו שנדרש"><small>אין להכניס סיסמת ניהול; ערך זה נשלח רק לנדרים ואינו נרשם ביומן.</small></label>
 <input type="hidden" name="Adresse" value=""><input type="hidden" name="ClientId" value="">
 <input type="hidden" name="Tashloumim" value="1"><input type="hidden" name="Currency" value="1">
 <input type="hidden" name="Groupe" id="group"><input type="hidden" name="Avour" value="SpeakCall QA">
@@ -43,7 +45,7 @@ const by=id=>document.getElementById(id);
 const form=by("payment"),log=by("log");
 const append=(msg)=>{log.textContent+=new Date().toISOString()+"  "+msg+"\n";};
 let submitted=false;
-append("Ready — no request made.");
+append("Version 2 — Ready, no request made.");
 form.addEventListener("submit",event=>{
  if(submitted){event.preventDefault();return;}
  const number=by("card").value.replace(/[ -]/g,"");
@@ -57,12 +59,16 @@ form.addEventListener("submit",event=>{
  by("card").value=number;by("amount").value=amount.toFixed(2);
  by("reference").value=ref;by("group").value=ref;
  by("terminal").value=by("terminal").value.trim();by("terminal").disabled=!by("terminal").value;
+ by("paymentType").disabled=!by("paymentType").value;
+ by("apiPassword").disabled=!by("apiPassword").value;
  submitted=true;by("submit").disabled=true;
  append("POST "+form.action);
  append("Mosad="+by("mosad").value+" | Amount="+amount.toFixed(2)+" ILS | reference="+ref);
- append("MasofId "+(by("terminal").disabled?"omitted":"provided")+" | ApiPassword omitted.");
+ append("MasofId "+(by("terminal").disabled?"omitted":"provided")+" | PaymentType "+(by("paymentType").disabled?"omitted":by("paymentType").value)+" | ApiPassword "+(by("apiPassword").disabled?"omitted":"provided (redacted)")+".");
+ append("Field names: "+Array.from(new FormData(form).keys()).join(", "));
+ append("CardNumber: "+number.length+" digits; Tokef: MMYY; CVV: "+by("cvv").value.length+" digits (no values logged).");
  append("Browser submitting form; no result confirmed. Inspect new tab. Do not retry until transaction status is known.");
- setTimeout(()=>{["card","expiry","cvv","identity"].forEach(id=>{by(id).value="";});},0);
+ setTimeout(()=>{["card","expiry","cvv","identity","apiPassword"].forEach(id=>{by(id).value="";});},0);
 });
 by("copy").addEventListener("click",async()=>{try{await navigator.clipboard.writeText(log.textContent);append("Log copied.");}catch{const r=document.createRange();r.selectNodeContents(log);const s=getSelection();s.removeAllRanges();s.addRange(r);}});
 </script></body></html>
