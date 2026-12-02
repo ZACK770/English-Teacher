@@ -774,7 +774,8 @@ export class CascadeLive {
         resolve(result);
       };
       const abort = () => finish({ saved: false });
-      const timer = setTimeout(abort, 8000);
+      // Only this QA tool can conduct a bounded private multi-turn collection.
+      const timer = setTimeout(abort, call.name === "direct_payment_test" ? 120000 : 8000);
       this.toolReplies.set(id, finish);
       signal.addEventListener("abort", abort, { once: true });
       this.events.push({ type: "tool_call", calls: [call] });

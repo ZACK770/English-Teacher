@@ -1,3 +1,4 @@
+import { runDirectVoicePayment,directVoiceMode } from "../src/direct-voice-payment";
 import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync,readdirSync } from "node:fs";
@@ -103,6 +104,34 @@ describe("owner-only direct lab state machine",()=>{
     const status=await (await call("/order?id="+first.order_id))!.json();
     expect(status).toMatchObject({state:"paid"});
     expect(db.sql.prepare("SELECT COUNT(*) n FROM sales_receipts").get()!.n).toBe(1);
+  });
+  it("voice QA sends a direct gateway request only after private final consent; no Technoline path",async()=>{
+    Object.assign(env,{NEDARIM_DIRECT_VOICE_MODE:"live",NEDARIM_DIRECT_CAPTURE_APPROVED:"yes",NEDARIM_DIRECT_VOICE_PACKAGE_ID:"qa",QA_PHONE_TRIAL_CALLER:"0500000001"});
+    expect(await directVoiceMode(env,"qc","0500000001",true)).toBe("live");
+    expect(await directVoiceMode(env,"qc","0500000002",true)).toBeNull();
+    expect(await directVoiceMode(env,"qc","0500000001",false)).toBeNull();
+    const send=vi.fn(async(url:string)=>{expect(url).toContain("/DebitCard.aspx");return Response.json(accepted);});
+    vi.stubGlobal("fetch",send);
+    try {
+      const capture=vi.fn().mockResolvedValueOnce("כן").mockResolvedValueOnce(card.number).mockResolvedValueOnce(card.expiry).mockResolvedValueOnce(card.cvv).mockResolvedValueOnce("כן");
+      expect(await runDirectVoicePayment(env,"qc","live",capture,new AbortController().signal)).toEqual({saved:true,status:"pending"});
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(capture.mock.calls.flat().join(" ")).not.toContain(card.number);
+      const row=db.sql.prepare("SELECT state,channel FROM payment_orders").get();
+      expect(row).toMatchObject({state:"awaiting_settlement",channel:"direct"});
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("voice QA never charges on final refusal or absent capture approval",async()=>{
+    Object.assign(env,{NEDARIM_DIRECT_VOICE_MODE:"live",NEDARIM_DIRECT_CAPTURE_APPROVED:"yes",NEDARIM_DIRECT_VOICE_PACKAGE_ID:"qa"});
+    const send=vi.fn(async()=>Response.json(accepted));vi.stubGlobal("fetch",send);
+    try {
+      const capture=vi.fn().mockResolvedValueOnce("כן").mockResolvedValueOnce(card.number).mockResolvedValueOnce(card.expiry).mockResolvedValueOnce(card.cvv).mockResolvedValueOnce("לא");
+      expect(await runDirectVoicePayment(env,"qc","live",capture,new AbortController().signal)).toMatchObject({status:"cancelled"});
+      expect(send).not.toHaveBeenCalled();
+      env.NEDARIM_DIRECT_CAPTURE_APPROVED="no";
+      expect(await runDirectVoicePayment(env,"qc","live",capture,new AbortController().signal)).toMatchObject({status:"unavailable"});
+      expect(send).not.toHaveBeenCalled();
+    }finally{vi.unstubAllGlobals();}
   });
   it("does not retry or create another outstanding charge after a timeout",async()=>{
     const p=await (await call("/prepare",{customer_id:"qc",package_id:"qa",request_id:requestId}))!.json() as any;

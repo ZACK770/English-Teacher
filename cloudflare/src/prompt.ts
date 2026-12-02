@@ -1,3 +1,4 @@
+import { DIRECT_VOICE_TOOL } from "./direct-voice-payment";
 import { SALES_TOOLS, SUMMARY_CALLBACK_TOOL } from "./ad-entry";
 import type { Settings } from "./env";
 import { sha256Hex } from "./env";
@@ -30,6 +31,7 @@ export interface PromptCallContext {
   customerId?: string;
   practiceReminders?: boolean;
   masteryDomain?: boolean;
+  directVoiceTest?: boolean;
 }
 
 export function buildSetupPayload(c: TutorControls, systemInstruction: string, profileId: string, s: Settings, call: PromptCallContext = {}) {
@@ -50,6 +52,7 @@ export function buildSetupPayload(c: TutorControls, systemInstruction: string, p
   const tools: Record<string, unknown>[] = c.lesson
     ? [...(c.lesson.vocabulary.length + c.lesson.grammar.length ? [learningTool(c.lesson)] : []), LESSON_SUMMARY_TOOL, END_SESSION_TOOL, c.phone_lesson ? PHONE_INTAKE_TOOL : INTAKE_TOOL, ...salesTools, ...(c.summary_callback ? [SUMMARY_CALLBACK_TOOL] : []), ...(call.practiceReminders && call.customerId && !call.customerId.startsWith("anonymous-") ? [PRACTICE_REMINDER_TOOL] : [])]
     : [OBSERVATION_TOOL, LESSON_SUMMARY_TOOL, END_SESSION_TOOL, TRANSLATION_LANGUAGE_TOOL];
+  if (c.lesson && c.phone_lesson && call.directVoiceTest) tools.push(DIRECT_VOICE_TOOL);
   if (c.lesson && c.phone_lesson && call.customerId && !call.customerId.startsWith("anonymous-")) tools.push(SAVE_LEARNER_NAME_TOOL);
   if (c.lesson && call.masteryDomain && call.customerId && !call.customerId.startsWith("anonymous-")) tools.push(MASTERY_DOMAIN_TOOL);
   return {

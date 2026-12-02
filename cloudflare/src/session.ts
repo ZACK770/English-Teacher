@@ -1,3 +1,4 @@
+import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
 import { verifyInferredFluency } from "./english-delivery";
 import { resolveTurnTuning } from "./turn-tuning";
 import { hasEligibleSummaryCallResponse, isEmailConfirmation, matchesEmailReadBack, normalizeSalesEmail, PHONE_NUMBER_GUIDANCE, recordSalesTool, revokesSummaryCall, SALES_TOOL_NAMES, type SalesToolResult, SUMMARY_CALLBACK_GUIDANCE } from "./ad-entry";
@@ -135,6 +136,9 @@ export class TutorSession {
   private b: BusinessStore;
   private progress: ProgressStore;
   private recorder?: CallRecorder;
+  private directVoiceTest: "simulation"|"live"|null = null;
+  private directVoiceAttempted = false;
+  private privatePaymentAudio: AsyncQueue<Uint8Array>|null = null;
   private safety: ContentTurn | null = null;
   private safetyMuted = false;
   private safetyTimer?: ReturnType<typeof setTimeout>;
@@ -172,6 +176,12 @@ export class TutorSession {
       return;
     }
     if (data.byteLength % 2) return;
+    if (this.privatePaymentAudio) {
+      // While the private collection is active, audio never enters the ordinary
+      // live model, recorder, conversation transcript or lesson observer.
+      if (this.privatePaymentAudio.size + data.byteLength <= 640000) this.privatePaymentAudio.push(new Uint8Array(data));
+      return;
+    }
     this.recorder?.receive(new Uint8Array(data));
     this.input.push(new Uint8Array(data));
   }
@@ -455,9 +465,13 @@ export class TutorSession {
         && this.controls.session_end_action === "hangup" && callContext.summary_callback_caller === await sha256Hex(normalizePhone(this.callerPhone)!)) {
         this.controls = { ...this.controls, summary_callback: true, custom_instructions: this.controls.custom_instructions + "\n" + (trial ? TRIAL_SUMMARY_ON_REQUEST : SUMMARY_CALLBACK_GUIDANCE) };
       }
+      if (this.schoolCascade && this.cascadeConfig && this.env.AI && this.controls?.lesson && !this.offerCall && !this.portal && !this.pilotBrowser) {
+        this.directVoiceTest = await directVoiceMode(this.env,this.customerId,visiblePhone(this.callerPhone)??"",qaPhoneTrial).catch(()=>null);
+        if(this.directVoiceTest) this.controls.custom_instructions += "\n" + DIRECT_VOICE_GUIDANCE;
+      }
       const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial);
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
-      this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain });
+      this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain, directVoiceTest: !!this.directVoiceTest });
       if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stopForBudget(reason), { paid });
       else if (this.env.CASCADE_BUDGET_MODE === "on") releaseBudget = await acquireCascadeBudget(this.env, () => this.meter.cascadeCosts().total, reason => this.stopForBudget(reason));
       if (this.abort.signal.aborted) return;
@@ -740,7 +754,7 @@ export class TutorSession {
       this.meter.inputAudioBytes += pcm.byteLength;
       batch = [];
       if (this.reconnecting) await this.reconnecting;
-      if (!this.abort.signal.aborted && !this.reason && !this.safetyMuted) {
+      if (!this.abort.signal.aborted && !this.reason && !this.safetyMuted && !this.privatePaymentAudio) {
         try { this.ai!.sendAudio(pcm); } catch { this.ai?.close(); }
       }
     }
@@ -1090,8 +1104,73 @@ export class TutorSession {
     return saved;
   }
 
-  private async recordTool(call: ToolCall): Promise<SalesToolResult | { saved: false; reason: "confirmation_required"; next_step: string } | { saved: boolean; omitted_vocabulary_ids: string[]; reason: "assisted_only" }> {
+  private latestLearnerSpeech() {
+    const turns=this.meter.transcript;
+    const out:string[]=[];
+    for(let i=turns.length-1;i>=0;i--){
+      const t=turns[i];if(t.role==="tutor"&&out.length)break;
+      if(t.role==="learner")out.unshift(t.text);
+    }
+    return out.join(" ").slice(-1000);
+  }
+
+  private async capturePaymentSpeech(prompt:string,signal:AbortSignal):Promise<string|null>{
+    const queue=this.privatePaymentAudio,config=this.cascadeConfig,ai=this.env.AI;
+    if(!queue||!config||!ai||signal.aborted)return null;
+    // Only fixed prompts (or masked four-digit suffix) go to TTS. The captured
+    // utterance is never sent to the conversational model or telemetry.
+    const notice=await synthesizeCascadeNotice(config,prompt);
+    this.meter.recordUsage({cascade_tts_usd:notice.cost});
+    const [pcm]=downsample24kTo8k(notice.pcm24k,new Uint8Array(0));
+    this.enqueue(pcm);
+    if(this.partial.length){const tail=new Uint8Array(FRAME_BYTES);tail.set(this.partial);this.partial=new Uint8Array();this.output.push(tail);}
+    const playbackDeadline=Date.now()+Math.ceil(pcm.length/16)+8000;
+    while(this.output.length&&Date.now()<playbackDeadline&&!signal.aborted)await sleep(40,signal);
+    if(this.output.length||signal.aborted)return null;
+    await sleep(300,signal);
+    queue.discard(x=>{x.fill(0);return true;});
+    const captureSignal=AbortSignal.any([signal,AbortSignal.timeout(18000)]);
+    const frames:Uint8Array[]=[];
+    let speaking=false,silentMs=0,heardMs=0,bytes=0;
+    try {
+      while(!captureSignal.aborted){
+        const chunk=await queue.next(captureSignal);if(!chunk)break;
+        const ms=chunk.byteLength/16,active=meanSquare(chunk)>=180*180;
+        if(active){speaking=true;silentMs=0;heardMs+=ms;}
+        else if(speaking)silentMs+=ms;
+        if(speaking){frames.push(chunk);bytes+=chunk.byteLength;}else chunk.fill(0);
+        if(speaking&&(silentMs>=850||heardMs>=14500||bytes>520000))break;
+      }
+    }catch{/* bounded capture ends */}
+    if(!speaking||heardMs<100||signal.aborted){for(const f of frames)f.fill(0);return null;}
+    const pcm16=upsample8kTo16k(concat(frames));
+    try { return await whisperTurn(ai,pcm16,signal); }
+    finally { pcm16.fill(0);for(const f of frames)f.fill(0);queue.discard(x=>{x.fill(0);return true;}); }
+  }
+
+  private async handleDirectVoiceTest():Promise<VoicePaymentResult>{
+    const fail={saved:false,status:"unavailable" as const};
+    if(!this.directVoiceTest||this.directVoiceAttempted||this.finalSent||this.safetyMuted||!explicitDirectTestRequest(this.latestLearnerSpeech()))return fail;
+    const remaining=this.meteredAt!==null?this.allowanceMs-(Date.now()-this.meteredAt):0;
+    if(remaining<(this.directVoiceTest==="live"?110000:35000))return fail;
+    this.directVoiceAttempted=true;
+    this.privatePaymentAudio=new AsyncQueue<Uint8Array>(x=>x.byteLength);
+    this.input.discard(()=>true);
+    try {
+      // Always finish before the exceptional tool timeout; a charge that already
+      // crossed the provider boundary remains pending if the call disconnects.
+      const signal=AbortSignal.any([this.abort.signal,AbortSignal.timeout(this.directVoiceTest==="live"?95000:30000)]);
+      return await runDirectVoicePayment(this.env,this.customerId,this.directVoiceTest,prompt=>this.capturePaymentSpeech(prompt,signal),signal);
+    }finally{
+      this.privatePaymentAudio?.discard(x=>{x.fill(0);return true;});
+      this.privatePaymentAudio?.end();this.privatePaymentAudio=null;
+      this.lastHuman=Date.now();
+    }
+  }
+
+  private async recordTool(call: ToolCall): Promise<SalesToolResult | VoicePaymentResult | { saved: false; reason: "confirmation_required"; next_step: string } | { saved: boolean; omitted_vocabulary_ids: string[]; reason: "assisted_only" }> {
     const args = call.args ?? {};
+    if (call.name === "direct_payment_test") return this.handleDirectVoiceTest();
     if (call.name === "save_mastery_domain") {
       if (!this.masteryDomain || !this.controls?.lesson) return false;
       const saved = await saveMasteryDomain(this.env.DB, this.customerId, args.domain).catch(() => false);
@@ -1370,6 +1449,7 @@ export class TutorSession {
         this.stopForAllowance();
         return;
       }
+      if (this.privatePaymentAudio) { await sleep(100,this.abort.signal); continue; }
       this.maybeWrapUpTrial(Date.now());
       if (!this.finalSent && !this.reconnecting && Date.now() - this.lastHuman >= this.controls!.idle_timeout_seconds * 1000) { this.stop("idle_timeout"); return; }
       this.maybeOpenSalesWindow(Date.now());
