@@ -111,8 +111,24 @@ export async function directLab(request:Request,env:Env,path:string,owner:boolea
     } else {
       // Accepted only means provider acknowledged. PaymentStore's existing signed
       // callback/authenticated history still controls actual ledger settlement.
-      await env.DB.prepare("UPDATE payment_orders SET state='awaiting_settlement',updated_at=? WHERE id=? AND state='issued'").bind(nowIso(),order.id).run();
+      await env.DB.prepare("UPDATE payment_orders SET state='awaiting_settlement',confirmation=?,updated_at=? WHERE id=? AND state='issued'")
+        .bind(result.state==="accepted"?result.confirmation??"":"",nowIso(),order.id).run();
       if(result.state==="unknown")await directIssue(env,order.id,"direct_unknown","awaiting_settlement","תוצאת חיוב ישיר אינה ודאית. אין לחייב שוב לפני אימות מול נדרים.").catch(()=>{});
+      if(result.state==="accepted"&&result.transactionId&&result.confirmation){
+        // Fast independent verification for the live conversation. Do not
+        // advance the global report cursor, retry a charge, or trust an echo.
+        const tx=Number(result.transactionId);
+        if(Number.isSafeInteger(tx)&&tx>0){
+          try{
+            const store=new PaymentStore(b);
+            const rows=await store.providerRows(env,"GetHistoryJson",tx-1,provider,4500);
+            const matches=rows.filter(row=>String(row.TransactionId??"")===result.transactionId&&
+              String(row.Groupe??"")==="dibura-"+order.id&&String(row.Confirmation??"")===result.confirmation&&
+              (!row.MosadNumber||String(row.MosadNumber)===env.NEDARIM_MOSAD_ID));
+            if(matches.length===1)await store.settle({...matches[0],MosadNumber:env.NEDARIM_MOSAD_ID},env.NEDARIM_MOSAD_ID!);
+          }catch{/* leave pending for the existing signed webhook / reconciliation */}
+        }
+      }
     }
     return response({...safeOrder(await loadOrder(env,order.id)),provider_state:result.state});
   }

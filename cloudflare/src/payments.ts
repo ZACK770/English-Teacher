@@ -126,13 +126,14 @@ export class PaymentStore {
     return { resolved: !!result.meta.changes };
   }
 
-  async providerRows(env: Env, action: string, lastId: number): Promise<Record<string, any>[]> {
+  async providerRows(env: Env, action: string, lastId: number, request: typeof fetch = fetch, timeoutMs = 20000): Promise<Record<string, any>[]> {
     try {
-      const response = await fetch("https://matara.pro/nedarimplus/Reports/Manage3.aspx", {
+      const response = await request("https://matara.pro/nedarimplus/Reports/Manage3.aspx", {
         method: "POST",
         body: new URLSearchParams({ Action: action, MosadId: env.NEDARIM_MOSAD_ID ?? "", ApiPassword: env.NEDARIM_API_KEY ?? "", LastId: String(lastId), MaxId: "2000" }),
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
+      if (!response.ok) throw new Error("Provider report failed");
       const data = await response.json();
       if (!Array.isArray(data) || data.length > 2000) throw new Error("Unexpected provider response");
       return data;
