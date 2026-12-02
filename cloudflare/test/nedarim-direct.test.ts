@@ -17,7 +17,7 @@ describe("independent Nedarim gateway",()=>{
     const send=vi.fn(async(url:string,init:RequestInit)=>{
       expect(init.redirect).toBe("error");expect(init.method).toBe("POST");
       const form=new URLSearchParams(String(init.body));
-      expect(form.get("Amount")).toBe("1.00");expect(form.get("Groupe")).toBe("dibura-"+order.id);
+      expect(form.get("Amount")).toBe("1.00");expect(form.get("MasofId")).toBe("synthetic");expect(form.get("Groupe")).toBe("dibura-"+order.id);
       expect(form.get("AjaxId")).toBe("dibura-direct-"+order.id);
       if(url.endsWith("/DebitCard.aspx")){expect(form.get("Tashloumim")).toBe("1");return Response.json(accepted);}
       expect(url.endsWith("/DebitKeva.aspx")).toBe(true);expect(form.get("Tashloumim")).toBe("3");
@@ -35,7 +35,7 @@ describe("independent Nedarim gateway",()=>{
       expect(form.get("Amount")).toBe("20.00");
       expect(form.get("Currency")).toBe("1");
       expect(form.get("Tashloumim")).toBe("1");
-      expect(form.get("MasofId")).toBe("Online");
+      expect(form.has("MasofId")).toBe(false);
       expect(form.has("ApiPassword")).toBe(false);
       return Response.json({...accepted,Amount:"20.00"});
     });
@@ -47,6 +47,8 @@ describe("independent Nedarim gateway",()=>{
     expect(interpretDirectResult({Status:"Error",MosadId:"7654321"},order,config.mosad)).toEqual({state:"unknown"});
     expect(interpretDirectResult({...accepted,TransactionId:"0"},order,config.mosad)).toEqual({state:"unknown"});
     expect(interpretDirectResult({Status:"Error",Message:"sensitive provider echo"},order,config.mosad)).toEqual({state:"declined"});
+    expect(interpretDirectResult({Status:"Error",Message:".שגיאת מערכת, נסה שנית",ErrorCode:"",Source:"Transaction",MosadNumber:config.mosad,MasofId:config.mosad,Amount:"1.00"},order,config.mosad)).toEqual({state:"unknown"});
+    expect(interpretDirectResult({Status:"Error",Message:"סירוב - מסגרת מלאה או תוקף שגוי",ErrorCode:"004",Source:"Transaction",MosadNumber:config.mosad,MasofId:"Online",Amount:"1.00",LastNum:"0000",Tokef:"1229"},order,config.mosad)).toEqual({state:"declined"});
     expect(interpretDirectResult({Status:"Error",TransactionId:"12345"},order,config.mosad)).toEqual({state:"unknown"});
     expect(interpretDirectResult({Status:"OK",Amount:"1",KevaId:"987"},order,config.mosad)).toEqual({state:"unknown"});
     expect(validCard({...card,number:"1111111111111111"})).toBe(false);
@@ -100,12 +102,12 @@ describe("owner-only direct lab state machine",()=>{
     const payload={customer_id:"qc",package_id:"qa",request_id:requestId};
     const first=await (await call("/prepare",payload))!.json() as any;
     expect(await (await call("/prepare",payload))!.json()).toEqual(first);
-    const provider=vi.fn(async()=>Response.json(accepted));
+    const provider=vi.fn(async(url:string)=>Response.json(url.includes("Manage3.aspx")?[]:accepted));
     const submit={order_id:first.order_id,card,confirm_charge:true};
     const res=await (await call("/charge",submit,true,provider as unknown as typeof fetch))!.json() as any;
     expect(res).toMatchObject({provider_state:"accepted",state:"awaiting_settlement",receipt_id:null});
     expect((await call("/charge",submit,true,provider as unknown as typeof fetch))!.status).toBe(409);
-    expect(provider).toHaveBeenCalledTimes(1);
+    expect(provider).toHaveBeenCalledTimes(2);
     expect(db.sql.prepare("SELECT COUNT(*) n FROM sales_receipts").get()!.n).toBe(0);
     const event={...accepted,MosadNumber:config.mosad,Groupe:"dibura-"+first.order_id};
     const raw=JSON.stringify(event),ts=String(Math.floor(Date.now()/1000));
@@ -119,6 +121,30 @@ describe("owner-only direct lab state machine",()=>{
     expect(status).toMatchObject({state:"paid"});
     expect(db.sql.prepare("SELECT COUNT(*) n FROM sales_receipts").get()!.n).toBe(1);
   });
+  it("returns paid immediately only after matching authenticated history",async()=>{
+    const p=await (await call("/prepare",{customer_id:"qc",package_id:"qa",request_id:requestId}))!.json() as any;
+    const event={...accepted,Groupe:"dibura-"+p.order_id,MosadNumber:config.mosad};
+    const provider=vi.fn(async(url:string,init:RequestInit)=>{
+      if(url.includes("DebitCard.aspx"))return Response.json(event);
+      expect(url).toContain("Manage3.aspx");
+      const fields=new URLSearchParams(String(init.body));
+      expect(fields.get("Action")).toBe("GetHistoryJson");
+      expect(fields.get("LastId")).toBe("12344");
+      return Response.json([event]);
+    });
+    const res=await (await call("/charge",{order_id:p.order_id,card,confirm_charge:true},true,provider as unknown as typeof fetch))!.json();
+    expect(res).toMatchObject({state:"paid",provider_state:"accepted"});
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM sales_receipts").get()!.n).toBe(1);
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+  it("never grants access on explicit refusal, and does not read history to retry it",async()=>{
+    const p=await (await call("/prepare",{customer_id:"qc",package_id:"qa",request_id:requestId}))!.json() as any;
+    const provider=vi.fn(async()=>Response.json({Status:"Error",ErrorCode:"004",Message:"סירוב - מסגרת מלאה או תוקף שגוי"}));
+    const res=await (await call("/charge",{order_id:p.order_id,card,confirm_charge:true},true,provider as unknown as typeof fetch))!.json();
+    expect(res).toMatchObject({state:"failed",provider_state:"declined",receipt_id:null});
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM sales_receipts").get()!.n).toBe(0);
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
   it("allows only the specifically configured owner to test the inactive hidden package without publishing it",async()=>{
     Object.assign(env,{NEDARIM_DIRECT_VOICE_MODE:"live",NEDARIM_DIRECT_QA_CAPTURE_ALLOWED:"on",NEDARIM_DIRECT_VOICE_PACKAGE_ID:"qa",NEDARIM_DIRECT_TEST_PHONE:"0500000001"});
     db.sql.exec("UPDATE customers SET source='' WHERE id='qc'");
@@ -129,21 +155,21 @@ describe("owner-only direct lab state machine",()=>{
     const p=await (await call("/prepare",{customer_id:"qc",package_id:"qa",request_id:requestId}))!.json() as any;
     expect(p).toMatchObject({state:"selected",amount_ils:1});
     expect((await b.record("packages","qa"))?.active).toBe(false);
-    const provider=vi.fn(async()=>Response.json(accepted));
+    const provider=vi.fn(async(url:string)=>Response.json(url.includes("Manage3.aspx")?[]:accepted));
     expect(await (await call("/charge",{order_id:p.order_id,card,confirm_charge:true},true,provider as unknown as typeof fetch))!.json()).toMatchObject({state:"awaiting_settlement",provider_state:"accepted"});
-    expect(provider).toHaveBeenCalledTimes(1);
+    expect(provider).toHaveBeenCalledTimes(2);
   });
   it("voice QA sends a direct gateway request only after private final consent; no Technoline path",async()=>{
     Object.assign(env,{NEDARIM_DIRECT_VOICE_MODE:"live",NEDARIM_DIRECT_CAPTURE_APPROVED:"yes",NEDARIM_DIRECT_VOICE_PACKAGE_ID:"qa",QA_PHONE_TRIAL_CALLER:"0500000001"});
     expect(await directVoiceMode(env,"qc","0500000001",true)).toBe("live");
     expect(await directVoiceMode(env,"qc","0500000002",true)).toBeNull();
     expect(await directVoiceMode(env,"qc","0500000001",false)).toBeNull();
-    const send=vi.fn(async(url:string)=>{expect(url).toContain("/DebitCard.aspx");return Response.json(accepted);});
+    const send=vi.fn(async(url:string)=>{if(url.includes("Manage3.aspx"))return Response.json([]);expect(url).toContain("/DebitCard.aspx");return Response.json(accepted);});
     vi.stubGlobal("fetch",send);
     try {
       const capture=vi.fn().mockResolvedValueOnce("כן").mockResolvedValueOnce(card.number).mockResolvedValueOnce(card.expiry).mockResolvedValueOnce(card.cvv).mockResolvedValueOnce("כן");
       expect(await runDirectVoicePayment(env,"qc","live",capture,new AbortController().signal)).toEqual({saved:true,status:"accepted_pending"});
-      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(2);
       expect(capture.mock.calls.flat().join(" ")).not.toContain(card.number);
       const row=db.sql.prepare("SELECT state,channel FROM payment_orders").get();
       expect(row).toMatchObject({state:"awaiting_settlement",channel:"direct"});
