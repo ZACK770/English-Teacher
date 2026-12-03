@@ -1354,3 +1354,79 @@ describe("marketing campaign recipient preflight", () => {
     expect(await response.text()).not.toContain("0501234567");
   });
 });
+
+describe("durable conversational phone service intake",()=>{
+  const call="service-call";
+  function caller() {
+    customer();
+    sql.prepare("INSERT INTO call_customers VALUES (?,?,?,'phone',?)").run(call,"person1","service-bot",now);
+  }
+  const records=()=>sql.prepare("SELECT body FROM console_records WHERE kind='crm-care' ORDER BY id").all().map(r=>JSON.parse(String(r.body)));
+  it("records explicit cancellation before optional reason, remains open on interruption, and never cancels or charges automatically",async()=>{
+    const {recordServiceIntake}=await import("../src/service-intake");
+    caller();
+    await new SubscriptionStore(env.DB).create("person1","school-step");
+    const initial=await recordServiceIntake(env.DB,{customerId:"person1",callId:call,kind:"cancel_request"});
+    expect(initial).toMatchObject({state:"open",callbackQueued:false});
+    expect(records()).toHaveLength(1);
+    expect(records()[0]).toMatchObject({service_kind:"cancel_request",details:""});
+    expect(records()[0].title).toContain("טרם בוצע ביטול");
+    expect((await (await request("care")).json() as any[]).map(i=>i.id)).toContain(initial.id);
+    const details=await recordServiceIntake(env.DB,{customerId:"person1",callId:call,kind:"cancel_request",details:"הלקוח ביקש להפסיק בסוף החודש"});
+    expect(details.id).toBe(initial.id);
+    await recordServiceIntake(env.DB,{customerId:"person1",callId:call,kind:"cancel_request"});
+    expect(records()).toHaveLength(1);
+    expect(records()[0].details).toContain("בסוף החודש");
+    expect(sql.prepare("SELECT status FROM subscriptions").get()?.status).toBe("active");
+    expect(sql.prepare("SELECT COUNT(*) n FROM payment_orders").get()?.n).toBe(0);
+    expect(sql.prepare("SELECT COUNT(*) n FROM callback_requests").get()?.n).toBe(0);
+  });
+  it("creates one manual, exact-number callback only after explicit confirmation; never opens auto-dial",async()=>{
+    const {recordServiceIntake}=await import("../src/service-intake");caller();
+    const base={customerId:"person1",callId:call,kind:"complaint" as const};
+    const first=await recordServiceIntake(env.DB,{...base,callbackPhone:"0500000002"});
+    expect(first.callbackQueued).toBe(false);
+    expect((await recordServiceIntake(env.DB,{...base,callback:true})).callbackQueued).toBe(false);
+    const confirmed={...base,callback:true,callbackPhone:"+972500000002"};
+    expect((await recordServiceIntake(env.DB,confirmed)).callbackQueued).toBe(true);
+    expect((await recordServiceIntake(env.DB,confirmed)).callbackQueued).toBe(true);
+    expect((await recordServiceIntake(env.DB,{...confirmed,callbackPhone:"0500000003"})).callbackQueued).toBe(false);
+    expect(records()).toHaveLength(2);
+    const item=records().find(i=>i.kind==="callback");
+    expect(item).toMatchObject({callback_phone:"0500000002",source:"service-intake"});
+    const today=await (await request("care")).json() as any[];
+    expect(today.find(i=>i.id===item.id)).toMatchObject({kind:"callback",title:expect.stringContaining("0500000002")});
+    expect(sql.prepare("SELECT COUNT(*) n FROM callback_requests").get()?.n).toBe(0);
+  });
+  it("rejects caller mismatch, never reopens staff-closed task, and redacts volunteered card sequence",async()=>{
+    const {recordServiceIntake}=await import("../src/service-intake");caller();customer("second","0500000004");
+    const base={customerId:"person1",callId:call,kind:"service" as const};
+    await expect(recordServiceIntake(env.DB,{...base,customerId:"second"})).rejects.toThrow("not verified");
+    expect(records()).toHaveLength(0);
+    const result=await recordServiceIntake(env.DB,{...base,details:"הוזנו 1234 5678 9012 3456"});
+    expect(records()[0].details).not.toContain("1234");
+    sql.prepare("UPDATE console_records SET body=json_set(body,'$.closed',?) WHERE kind='crm-care' AND id=?").run(now,result.id);
+    const again=await recordServiceIntake(env.DB,{...base,details:"new detail",callback:true,callbackPhone:"0500000005"});
+    expect(again).toEqual({id:result.id,state:"closed",callbackQueued:false});
+    expect(records()).toHaveLength(1);
+    expect(records()[0].details).not.toBe("new detail");
+  });
+});
+
+it("withdraws only the explicitly requested manual callback on the same authenticated call, idempotently",async()=>{
+  const {recordServiceIntake,withdrawServiceCallback}=await import("../src/service-intake");
+  customer();customer("other","0500000005");
+  const callId="withdraw-call",customerId="person1";
+  sql.prepare("INSERT INTO call_customers VALUES (?,?,?,'phone',?)").run(callId,customerId,"service-bot",now);
+  const input={customerId,callId,kind:"cancel_request" as const,callback:true,callbackPhone:"0500000002"};
+  const caseResult=await recordServiceIntake(env.DB,input);
+  expect(caseResult.callbackQueued).toBe(true);
+  await expect(withdrawServiceCallback(env.DB,{customerId:"other",callId})).rejects.toThrow("not verified");
+  expect(await withdrawServiceCallback(env.DB,{customerId,callId})).toEqual({withdrawn:true});
+  expect(await withdrawServiceCallback(env.DB,{customerId,callId})).toEqual({withdrawn:true});
+  expect((await recordServiceIntake(env.DB,input)).callbackQueued).toBe(false);
+  const items=await (await request("care")).json() as any[];
+  expect(items.map(i=>i.id)).toEqual([caseResult.id]);
+  expect(sql.prepare("SELECT json_extract(body,'$.closed') closed FROM console_records WHERE id=?").get(caseResult.id)?.closed).toBeNull();
+  expect(sql.prepare("SELECT COUNT(*) n FROM callback_requests").get()?.n).toBe(0);
+});
