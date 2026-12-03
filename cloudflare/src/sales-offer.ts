@@ -4,9 +4,10 @@ import { type Env, HttpError, extensionPath, nowIso } from "./env";
 import { ExistingMonthlyEnrollmentError, monthlyEnrollmentMessage, PaymentStore, paymentResponse } from "./payments";
 import { SCHOOL_FREE_POLICY } from "../../src/pricing";
 import { isQaCustomer, qaCustomerSql } from "./qa-customers";
-import { CONTACT_SUPPRESSED, isContactSuppressed, suppressedContactSql } from "./contact-suppression";
+import { CONTACT_SUPPRESSED, contactOptOutConfirmation, suppressVerifiedCaller, isContactSuppressed, suppressedContactSql } from "./contact-suppression";
 import { offerMenu, recordedOfferMenu, SALES_OFFER_CAP_SQL, SALES_OFFER_PACKAGE } from "./sales-offer-product";
 import { withFailureRecording } from "./phone-audio";
+import { visiblePhone } from "./phone";
 import { HANUKKAH_AD, HANUKKAH_PACKAGE, MONTH_AD } from "./phone-promotion-copy";
 export { SALES_OFFER_RECORDING, SALES_OFFER_TEXT } from "./sales-offer-product";
 
@@ -320,6 +321,13 @@ export async function salesOfferResponse(b: BusinessStore, env: Env, base: strin
   if (!context.offer_call) return null;
   const pay = () => paymentResponse(new PaymentStore(b), env, base, p, customerId, [SALES_OFFER_PACKAGE]);
   const offer = await b.record("sales-offers", context.offer_call);
+  // Honor removal even if the offer subsequently expired or the campaign paused.
+  if (p.PBXcallStatus !== "HANGUP" && p.isaacOffer === "9" && offer && offer.customer_id === customerId &&
+    offer.call_id === p.PBXcallId && ["answered", "offered"].includes(offer.status) && visiblePhone(offer.phone) &&
+    (!p.PBXphone || visiblePhone(p.PBXphone) === visiblePhone(offer.phone))) {
+    await suppressVerifiedCaller(env, offer.phone);
+    return contactOptOutConfirmation();
+  }
   if (!offer || offer.customer_id !== customerId || offer.call_id !== p.PBXcallId || offer.expires_at <= nowIso() ||
     !salesOfferAllowed(env, offer.phone) || await isContactSuppressed(b.db, offer.phone, customerId) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId)) return null;
   if (p.PBXcallStatus === "HANGUP") {

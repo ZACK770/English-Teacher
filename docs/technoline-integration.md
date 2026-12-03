@@ -301,3 +301,27 @@ https://pbx.tlivr.com/ivrExtensionsApiDocs.html
 https://pbx.tlivr.com/apiModuleDocs.html
 https://pbx.tlivr.com/streamingApiDocs.html
 https://app.tlivr.com/pbxDocsCenter.html
+
+### Marketing opt-out (dedicated callback)
+
+Marketing campaign recordings may offer key 9 for removal only when that
+campaign's key 9 destination is a dedicated Technoline API extension bound to
+`/v1/technoline/ivr/opt-out` (usual authenticated provider POST with
+`addParams.callback_key`; never publish the secret). Do not reassign unrelated
+ordinary menu key 9 or the existing translation/service functions. A dedicated
+extension's entry is the opt-out request; there is no further digit, name,
+confirmation prompt, or new account requirement. Its normalized visible
+provider caller is suppressed even if not registered. The caller hears success
+only after durable suppression; incoming service, lesson, and transactional
+payment notices are unaffected. Repeated visits are idempotent.
+
+Worker-controlled outbound sales-offer menus independently expose key 9 and
+play a separate removal instruction after the offer WAV; their ordinary
+purchase key remains 1. Externally uploaded/manual provider marketing
+campaigns do **not** automatically inherit this wiring or suppression filter:
+filter the upload against the current contact suppression records and configure
+the campaign's own key 9 destination. Before sending broadly, verify the exact provider
+campaign key map and make an authorized canary call: press 9, listen for the
+confirmation, confirm the normalized number's suppression row, verify a later
+campaign selection excludes it. Do not claim this works on a live PBX without
+that check.
