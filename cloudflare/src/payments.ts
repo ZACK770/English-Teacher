@@ -5,7 +5,7 @@ import { SubscriptionStore } from "./subscriptions";
 import { providerTime } from "./nedarim";
 import { reconcilePhoneKeva } from "./keva-sync";
 import { recordReleasedProviderEvidence, releasedLateHoldSql, RELEASED_STATE, LATE_ISSUE } from "./payment-release-evidence";
-import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge } from "./phone-keva-charge";
+import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge, guardPhoneKevaCreation } from "./phone-keva-charge";
 import { visiblePhone } from "./phone";
 import { withFailureRecording } from "./phone-audio";
 import { notifyPhonePaymentRefusal } from "./payment-refusal-voice";
@@ -741,6 +741,7 @@ export async function handleWebhook(request: Request, env: Env): Promise<Record<
       } else if (String(data.Status ?? "").toLowerCase() === "error") {
         await store.recordOrderRefusal(data, env);
       } else {
+        if (keva && !data.TransactionId) await guardPhoneKevaCreation(env, phoneEnrollment[1], String(data.KevaId));
         await reconcilePhoneKeva(env, phoneEnrollment[1], keva ? String(data.KevaId) : undefined);
       }
       return { recorded: true };
