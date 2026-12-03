@@ -134,6 +134,41 @@ class VoiceQA(unittest.TestCase):
             self.assertIsNone(request.get_header("Cookie"))
             self.assertTrue(request.get_header("Authorization").startswith("Bearer "))
 
+    def test_worker_hostname_is_exact_and_requires_machine_identity(self):
+        host = qa.PILOT_WORKER_HOST
+        token = "a" * 64
+        api = qa.LabAPI(token, machine=True, host=host)
+        self.assertEqual(api.ws, "wss://" + host + "/dashboard/pilot-888/qa/trial")
+        self.assertEqual(api.origin, "https://" + host)
+        with self.assertRaises(qa.QAError):
+            qa.LabAPI(token, host=host)
+        for invalid in (
+            "https://" + host,
+            host + ".example.org",
+            host + ":8443",
+            "english-engine.a0527698420.workers.dev",
+            "example.org",
+        ):
+            with self.assertRaises(qa.QAError):
+                qa.LabAPI(token, machine=True, host=invalid)
+        call_id = "lab-web-qa-" + "1" * 24
+        with patch.object(api.opener, "open", return_value=io.BytesIO(b'{"summary":{}}')) as req:
+            api.read_call(call_id)
+            request = req.call_args.args[0]
+            self.assertTrue(request.full_url.startswith("https://" + host + "/dashboard/"))
+            self.assertIsNone(request.get_header("Cookie"))
+
+    @unittest.skipUnless(importlib.util.find_spec("websockets"), "websockets not installed")
+    def test_websocket_never_follows_redirect(self):
+        from websockets.datastructures import Headers
+        from websockets.exceptions import InvalidStatus
+        from websockets.http11 import Response
+
+        connector = qa.no_redirect_websocket_connector()
+        conn = connector("wss://" + qa.PILOT_WORKER_HOST + "/dashboard/pilot-888/qa/trial")
+        error = InvalidStatus(Response(307, "Redirect", Headers([("Location", "wss://example.org")])))
+        self.assertIs(conn.process_redirect(error), error)
+
     def test_independent_openrouter_audio_schema_and_offline_conversion(self):
         audio = qa.OpenRouterASR("test-key")
         response = b'{"choices":[{"message":{"content":"Hello"}}]}'

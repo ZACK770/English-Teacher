@@ -55,6 +55,30 @@ describe("dedicated machine-only 888 QA",()=>{
     expect(fetch.mock.calls[0][0].headers.get("Cookie")).toBeNull();
   });
 
+  it("allows only the exact official isolated Worker hostname in addition to the canonical QA host",async()=>{
+    const direct="https://english-teacher-pilot-888.a0527698420.workers.dev";
+    const fetch=vi.fn(async (_request:Request)=>new Response("isolated"));
+    const calls={idFromName:vi.fn(),get:()=>({fetch})} as unknown as DurableObjectNamespace;
+    const e=env({CALLS:calls});
+    const trial={...authorization,Upgrade:"websocket"};
+    for(const wrong of [
+      "http://english-teacher-pilot-888.a0527698420.workers.dev",
+      direct+":8443", direct+".example.org",
+      "https://english-engine.a0527698420.workers.dev",
+      "https://other-worker.a0527698420.workers.dev",
+    ]) {
+      expect((await pilot.fetch(new Request(wrong+path+"/trial",{headers:trial}),e)).status).toBe(401);
+    }
+    expect((await pilot.fetch(new Request(direct+path+"/trial",{headers:{Upgrade:"websocket"}}),e)).status).toBe(401);
+    expect((await pilot.fetch(new Request(direct+path+"/calls?id=real-phone-id",{headers:authorization}),e)).status).toBe(400);
+    expect((await pilot.fetch(new Request(direct+"/dashboard/pilot-888/settings",{headers:authorization}),e)).status).toBe(404);
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await pilot.fetch(new Request(direct+path+"/trial",{headers:trial}),e)).status).toBe(200);
+    expect(fetch.mock.calls[0][0].url).toBe(direct+"/v1/internal/voice-qa-trial");
+    expect((await pilot.fetch(new Request(direct+path+"/calls?id="+id,{headers:authorization}),e)).status).toBe(200);
+    expect(fetch.mock.calls[1][0].url).toBe(direct+"/v1/internal/voice-qa-calls?id="+id);
+  });
+
   it("enforces a rolling 10-call quota and only remembers server registered QA IDs",async()=>{
     const storage=durableStorage(), now=1_000_000_000;
     for(let i=0;i<10;i++)expect(await reserveQA(storage,now+i)).toBe(true);

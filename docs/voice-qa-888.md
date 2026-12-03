@@ -45,7 +45,8 @@ from a development branch.
 This machine authorization is intentionally **not** an admin login and never needs
 an owner password, browser cookies, or existing admin token. It is disabled when
 the dedicated secret is absent or malformed. It only grants GET WebSocket trial
-on the canonical pilot route, and GET diagnostics for an exact server-registered
+on the canonical pilot route or its exact official isolated Worker hostname, and
+GET diagnostics for an exact server-registered
 anonymous `lab-web-qa-*` ID (seven-day access). No settings, lists, customer calls,
 provider credentials, production APIs or payments can be read or changed. The
 server accepts only the five predefined model/voice presets, fixed lesson-coach
@@ -68,6 +69,12 @@ python scripts/voice_qa_888.py --mode lab --confirm-lab \
   --profile advanced --preset baseline --max-duration 120 \
   --output-dir /tmp/voice-qa-888-machine-001
 ```
+
+In authorized QA environments that support the official isolated Worker hostname,
+explicitly select it with
+`--lab-host english-teacher-pilot-888.a0527698420.workers.dev`. This is machine-bearer
+only, never an owner-login destination. No arbitrary hosts or URL redirects are
+accepted; requests still use the same isolated pilot Worker and quota.
 
 Start with one profile/preset. The machine matrix has a 10-test ceiling; spread
 larger runs across days. No automatic retries are issued, and a test without the
