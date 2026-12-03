@@ -1,5 +1,6 @@
 import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
 import { explicitLearnerStop } from "./lesson-speech-guard";
+import { loadPilotTeacherControls } from "./pilot-teacher-controls";
 import { verifyInferredFluency } from "./english-delivery";
 import { resolveTurnTuning } from "./turn-tuning";
 import { hasEligibleSummaryCallResponse, isEmailConfirmation, matchesEmailReadBack, normalizeSalesEmail, PHONE_NUMBER_GUIDANCE, recordSalesTool, revokesSummaryCall, SALES_TOOL_NAMES, type SalesToolResult, SUMMARY_CALLBACK_GUIDANCE } from "./ad-entry";
@@ -371,6 +372,11 @@ export class TutorSession {
       } : {});
       const defaults = profileId === this.s.adultStudentId ? adultControls(this.s.storeTranscripts) : controlsFromSettings(this.s.storeTranscripts);
       this.controls = await this.progress.loadControls(profileId, defaults);
+      if (cascadePilot && profileId === "isaac-basic") {
+        const result = await loadPilotTeacherControls((this.env as Env & {ADMIN_DB?:D1Database}).ADMIN_DB, this.controls);
+        this.controls = result.controls;
+        await this.latency("pilot_teacher_prompt_source",{source:result.source,...(result.reason?{reason:result.reason}:{})}).catch(()=>{});
+      }
       const callContext = await this.b.loadContext(this.callId);
       this.offerCall = !!callContext.offer_call && !this.portal;
       const adCall = callContext.entry === "ad";

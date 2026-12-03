@@ -1801,6 +1801,32 @@ describe("real learner portal", () => {
     expect(prompt).toHaveBeenCalledWith(expect.stringContaining("Intake is complete: do not ask for name, level or goal again."));
     expect(session.controls.lesson).toBe(controls.lesson);
   });
+  it("compiles the actual approved production profile for an isolated 888 call without production writes",async()=>{
+    const local=controlsFromSettings(true);
+    const approved="You are an approved English teacher for all ages. Prefer natural short conversation.";
+    await progress.createBot({id:"isaac-basic",label:"Teacher",role:"teacher",description:"",audience:"general",channel_id:"pilot-channel",
+      enabled:true,phone_enabled:true,web_enabled:false},local);
+    const first=vi.fn(async()=>({settings_json:JSON.stringify({...local,base_prompt:approved,custom_instructions:"PRODUCTION STYLE MARKER: brief natural feedback.",store_transcripts:false,
+      voice:"Puck",temperature:1.7})}));
+    const bind=vi.fn(()=>({first})),prepare=vi.fn(()=>({bind}));
+    Object.assign(env,{PBX_CASCADE_PILOT:"1",TEST_TEACHER_CHANNEL_ID:"pilot-channel",PBX_PILOT_CAPTURE:"0",LESSON_COACH_MODE:"off",ADMIN_DB:{prepare}});
+    const mix={model:"google/gemini-3.1-flash-lite",voice:"chirp-mix-orus",speech:"google" as const,googleKey:"mock",sonioxKey:"mock",openrouterKey:"mock",inworldKey:"",speed:1};
+    vi.spyOn(CascadeLive.prototype,"connect").mockResolvedValue();
+    vi.spyOn(CascadeLive.prototype,"startGreeting").mockImplementation(()=>{});
+    const tutor=new TutorSession({send:vi.fn(),close:vi.fn()} as unknown as WebSocket,env,settings(env),"owner",null,undefined,mix) as any;
+    for(const task of ["pbxToAi","aiToOutput","pacedOutput","watchdog"])vi.spyOn(tutor,task).mockResolvedValue(undefined);
+    await tutor.run(JSON.stringify({type:"start",format:"pcm16;rate=8000;ch=1",token:"pilot-channel",callId:"pilot-parity",caller:"0500000001"}),"isaac-basic",false);
+    expect(tutor.artifact.system_instruction).toContain(approved);
+    expect(tutor.artifact.system_instruction).toContain("PRODUCTION STYLE MARKER");
+    expect(tutor.artifact.system_instruction).not.toContain("eighth-grade");
+    expect(tutor.cascadeConfig).toMatchObject(mix);
+    expect(tutor.controls.store_transcripts).toBe(true);
+    expect(prepare).toHaveBeenCalledExactlyOnceWith("SELECT settings_json FROM tutor_profile_settings WHERE profile_id = ?");
+    expect(bind).toHaveBeenCalledExactlyOnceWith("isaac-basic");
+    const snapshot=db.sql.prepare("SELECT system_instruction FROM prompt_snapshots WHERE call_id='pilot-parity'").get();
+    expect(snapshot?.system_instruction).toContain(approved);
+    expect(db.sql.prepare("SELECT details_json FROM latency_events WHERE call_id='pilot-parity' AND event_name='pilot_teacher_prompt_source'").get()).toMatchObject({details_json:'{"source":"production_profile"}'});
+  });
   it.each(["direct", "legacy", "shared", "test", "web"] as const)("enforces phone activation for the %s stream", async (stream) => {
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
     env.TEST_TEACHER_CHANNEL_ID = "test-teacher-channel";

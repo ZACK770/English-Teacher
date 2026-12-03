@@ -669,6 +669,9 @@ describe("isolated Technoline cascade", () => {
       const prompt=requests.find(r=>r.url.includes("openrouter"))?.body.messages[0].content;
       expect(prompt).toContain("MIXED CHIRP PRONUNCIATION");
       expect(prompt).toContain("Do not guess a Hebrew transliteration");
+      expect(prompt).toContain("Only if the learner explicitly asks for pronunciation rendered in Hebrew");
+      expect(prompt).toContain("niqqud-marked approximation");
+      expect(prompt).toContain("omit it for sounds with no close Hebrew equivalent");
       expect(prompt).toContain("a legitimate standalone target word is still allowed");
       expect(requests.filter(r=>r.url.includes("texttospeech.googleapis.com")&&r.body.voice.languageCode==="en-US").map(r=>r.body.input.text)).toEqual(["for her, her."]);
     }finally{engine.close();}
