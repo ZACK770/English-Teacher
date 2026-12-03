@@ -63,18 +63,22 @@ export function recapEmailMessage(recap:LessonRecap) {
   const wordsHeading="המילים מהשיחה שלך";
   const emptyWords="הפעם לא נשמרו מילים לחזרה.";
   const prepSource=recap.prep as typeof recap.prep & {theme_he?:string;exercise_he?:string};
-  const isPlanned=String(prepSource.kind)==="planned"&&prep.length>0;
+  const isPlanned=String(prepSource.kind)==="planned"&&!!(prep.length||prepSource.theme_he||prepSource.exercise_he);
+  const hasPrep=prep.length>0||isPlanned;
   const prepHeading=isPlanned?"התוכנית לאימון הבא":"לקראת האימון הבא";
   const prepLabel=isPlanned?"מילות האימון המתוכנן:":recap.prep.kind==="review_fallback"?"כדאי לחזור על:":"מילים שכדאי להכיר:";
   const theme=isPlanned&&prepSource.theme_he?"נושא האימון: "+prepSource.theme_he:"";
   const plannedExercise=isPlanned&&prepSource.exercise_he?"תרגול קצר לפני האימון: "+prepSource.exercise_he:"";
   const planNote=isPlanned?"זהו התכנון שנשמר לאימון הבא; הוא עשוי להשתנות לפי בקשתך והתקדמותך.":"";
   const prepHint="נסו לומר את המילה באנגלית, ואז בדקו את התשובה.";
+  const noTargetWords="טרם נקבעו מילות יעד בתכנון הזה.";
+  const genericExercise="להכנה קצרה, בחרו חפץ לידכם ותארו אותו באנגלית במשפט אחד.";
   const noPlanExercise="עוד לא נקבע נושא לשיחה הבאה. בחרו חפץ לידכם ותארו אותו באנגלית במשפט אחד.";
   const portalHint="אפשר לראות את הסיכום גם באזור האישי לאחר הזדהות:";
   // Keep the original plain-text copy and all educational evidence labels.
   const lines=[greeting,wordsHeading,...(words.length?words.flatMap(wordLines):[emptyWords]),
-    prepHeading,...(prep.length?[...(theme?[theme]:[]),prepLabel,...prep.flatMap(wordLines),...(plannedExercise?[plannedExercise]:[]),prepHint,...(planNote?[planNote]:[])]:[noPlanExercise]),portalHint,portalUrl];
+    prepHeading,...(hasPrep?[...(theme?[theme]:[]),...(prep.length?[prepLabel,...prep.flatMap(wordLines)]:[noTargetWords]),
+      ...(plannedExercise?[plannedExercise]:[]),...(prep.length?[prepHint]:plannedExercise?[]:[genericExercise]),...(planNote?[planNote]:[])]:[noPlanExercise]),portalHint,portalUrl];
   const html=`<!doctype html>
 <html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(subject)}</title></head>
 <body dir="rtl" bgcolor="${recapBrand.paper}" style="margin:0;padding:0;background-color:${recapBrand.paper};color:${recapBrand.ink};font-family:${font};font-size:16px;line-height:1.6;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
@@ -94,11 +98,11 @@ export function recapEmailMessage(recap:LessonRecap) {
 <tr><td align="right" dir="rtl" style="padding:0 24px 20px;">
   <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="${recapBrand.sage}" style="width:100%;background-color:${recapBrand.sage};border:1px solid ${recapBrand.line};border-radius:14px;"><tr><td align="right" dir="rtl" style="padding:18px 16px;">
   <h2 style="margin:0 0 6px;font-family:${font};font-size:20px;font-weight:800;line-height:1.4;color:${recapBrand.lime};">${escape(prepHeading)}</h2>
-  ${prep.length?`${theme?`<p style="margin:0 0 6px;color:${recapBrand.ink};font-family:${font};font-size:17px;font-weight:700;">${escape(theme)}</p>`:""}
-  <p style="margin:0 0 4px;color:${recapBrand.ink};font-family:${font};font-size:16px;">${escape(prepLabel)}</p>
-  ${sectionRows(prep)}
+  ${hasPrep?`${theme?`<p style="margin:0 0 6px;color:${recapBrand.ink};font-family:${font};font-size:17px;font-weight:700;">${escape(theme)}</p>`:""}
+  ${prep.length?`<p style="margin:0 0 4px;color:${recapBrand.ink};font-family:${font};font-size:16px;">${escape(prepLabel)}</p>
+  ${sectionRows(prep)}`:`<p style="margin:6px 0;color:${recapBrand.quiet};font-family:${font};font-size:15px;">${escape(noTargetWords)}</p>`}
   ${plannedExercise?`<p style="margin:14px 0 0;color:${recapBrand.ink};font-family:${font};font-size:15px;font-weight:700;line-height:1.6;">${escape(plannedExercise)}</p>`:""}
-  <p style="margin:14px 0 0;color:${recapBrand.quiet};font-family:${font};font-size:15px;line-height:1.6;">${escape(prepHint)}</p>
+  ${prep.length?`<p style="margin:14px 0 0;color:${recapBrand.quiet};font-family:${font};font-size:15px;line-height:1.6;">${escape(prepHint)}</p>`:plannedExercise?"":`<p style="margin:14px 0 0;color:${recapBrand.quiet};font-family:${font};font-size:15px;line-height:1.6;">${escape(genericExercise)}</p>`}
   ${planNote?`<p style="margin:8px 0 0;color:${recapBrand.quiet};font-family:${font};font-size:14px;line-height:1.6;">${escape(planNote)}</p>`:""}`:`<p style="margin:6px 0 0;color:${recapBrand.ink};font-family:${font};font-size:16px;line-height:1.6;">${escape(noPlanExercise)}</p>`}
   </td></tr></table>
 </td></tr>

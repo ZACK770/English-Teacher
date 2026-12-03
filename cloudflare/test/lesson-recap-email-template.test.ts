@@ -89,6 +89,16 @@ describe("branded SpeakCall recap email",()=>{
     expect(suggestions.text).not.toContain("התכנון שנשמר");
     expect(suggestions.text).not.toContain("להזמין ארוחת בוקר");
   });
+  it("retains an actual theme-only course plan without inventing words or saying the plan is unknown",()=>{
+    const themeOnly={kind:"planned",theme_he:"שיחה על הבית",items:[],topic:"everyday",level:"beginner"} as unknown as LessonRecap["prep"];
+    const result=recapEmailMessage({...recap,prep:themeOnly});
+    for(const line of ["התוכנית לאימון הבא","נושא האימון: שיחה על הבית","טרם נקבעו מילות יעד בתכנון הזה.","להכנה קצרה, בחרו חפץ לידכם ותארו אותו באנגלית במשפט אחד."]){
+      expect(result.text).toContain(line);expect(visibleText(result.html)).toContain(line);
+    }
+    expect(result.text).not.toContain("עוד לא נקבע נושא");
+    expect(result.text).not.toContain("מילות האימון המתוכנן:");
+    expect(result.text).not.toContain("נסו לומר את המילה באנגלית");
+  });
   it("keeps empty/review-only meaning truthful and escapes dynamic bilingual words and phrases",()=>{
     const empty=recapEmailMessage({...recap,words:[recap.words.at(-1)!],prep:{kind:"none",items:[],topic:null,level:null}});
     expect(empty.text).toContain("הפעם לא נשמרו מילים לחזרה.");
