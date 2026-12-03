@@ -1789,6 +1789,17 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     expect(JSON.stringify(data)).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT/);
     expect((await request(path+"?call_id="+callId,tokenB)).status).toBe(404);
   });
+  it("uses only canonical catalog examples and does not echo arbitrary examples from historical/custom snapshots",async()=>{
+    const base=targets.find(t=>!!t.usage_example)!;
+    const p=plan([{...base,usage_example:"PRIVATE_EXAMPLE_DO_NOT_ECHO"},
+      {id:"material.synthetic.private",text:"red box",meaning_he:"קופסה אדומה",domain:"material:synthetic",level:"custom",usage_example:"PRIVATE_CUSTOM_EXAMPLE"}]);
+    const store=await finish("learner-a","recap-canonical-examples",p,2);
+    await store.exposures("learner-a","recap-canonical-examples",p.vocabulary,base.text+" red box");
+    const recap=(await (await request(path+"?call_id=recap-canonical-examples")).json() as any).recap;
+    expect(recap.words.find((w:any)=>w.id===base.id).usage_en).toBe(base.usage_example);
+    expect(recap.words.find((w:any)=>w.id==="material.synthetic.private").usage_en).toBeUndefined();
+    expect(JSON.stringify(recap)).not.toMatch(/PRIVATE_EXAMPLE|PRIVATE_CUSTOM/);
+  });
   it("does not pad a short/silent lesson with unseen catalog words or treat a literal mention as mastery",async()=>{
     const p=plan(targets.slice(0,1));const callId="recap-short-observed";
     await finish("learner-a",callId,p,1);
