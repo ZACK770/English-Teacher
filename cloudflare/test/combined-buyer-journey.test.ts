@@ -1,0 +1,406 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync, readdirSync } from "node:fs";
+import { URL as FileURL } from "node:url";
+import { BusinessStore } from "../src/business";
+import { type Env, settings } from "../src/env";
+import { handleCallback } from "../src/pbx";
+import { PaymentStore, handleWebhook, SCHOOL_SALES_PACKAGE_IDS } from "../src/payments";
+import { ProgressStore } from "../src/progress";
+import { controlsFromSettings } from "../src/controls";
+
+class SqlD1 {
+  sql = new DatabaseSync(":memory:");
+  constructor() {
+    for (const name of readdirSync(new FileURL("../migrations/", import.meta.url)).filter(n => n.endsWith(".sql")).sort()) {
+      this.sql.exec(readFileSync(new FileURL("../migrations/" + name, import.meta.url), "utf8"));
+    }
+  }
+  prepare(query: string) {
+    let args: any[] = [];
+    const statement = {
+      bind: (...values: any[]) => { args = values; return statement; },
+      first: async () => this.sql.prepare(query).get(...args) ?? null,
+      all: async () => ({ results: this.sql.prepare(query).all(...args), success: true }),
+      syncAll: () => ({ results: this.sql.prepare(query).all(...args), success: true }),
+      run: async () => ({ success: true, meta: { changes: Number(this.sql.prepare(query).run(...args).changes) } }),
+    };
+    return statement;
+  }
+  async batch(statements: any[]) {
+    this.sql.exec("BEGIN");
+    try {
+      const results = [];
+      for (const statement of statements) results.push(statement.syncAll());
+      this.sql.exec("COMMIT");
+      return results;
+    } catch (error) { this.sql.exec("ROLLBACK"); throw error; }
+  }
+}
+
+let db: SqlD1, b: BusinessStore, env: Env, store: PaymentStore;
+let rows: Record<string, any>[], detail: Record<string, any>;
+const ids = [...SCHOOL_SALES_PACKAGE_IDS];
+function provider(category: string, amount = "59") {
+  rows = [{ KevaId: "54321", Groupe: category, Phone: "0500000001", Amount: amount, Currency: "1", Enabled: "1", Success: "1", ErrorText: "", CreationDate: "22/11/2026" }];
+  detail = { KevaId: "54321", KevaGroupe: category, KevaPhone: "0500000001", KevaAmount: amount,
+    KevaCurrency: "1", KevaStatus: "1", KevaFrequency: "1", KevaNextDate: "22/12/2026",
+    HistoryData: [{ ID: "1", Amount: amount, Date: "22/11/2026", TransactionId: "987654" }] };
+}
+async function hook(data: Record<string, unknown>, signed = true) {
+  const raw = JSON.stringify(data), timestamp = String(Math.floor(Date.now() / 1000));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("test-secret"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const hex = [...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(timestamp + "." + raw)))].map(x => x.toString(16).padStart(2, "0")).join("");
+  return handleWebhook(new Request("https://example.test/v1/payments/nedarim/webhook", { method: "POST", body: raw,
+    headers: signed ? { "X-Nedarim-Timestamp": timestamp, "X-Nedarim-Signature": "v1=" + hex } : {} }), env);
+}
+const providerForms = () => vi.mocked(fetch).mock.calls.map(([, init]) => new URLSearchParams(String(init!.body)));
+function immediateProvider(category: string, amount = "59", options: { charge?: unknown; update?: unknown; deletion?: string; network?: string; applyDate?: boolean; onCharge?: () => void; onUpdate?: (form: URLSearchParams) => Promise<void> | void; afterChargeReadFails?: boolean } = {}) {
+  provider(category, amount);
+  rows[0].Success = "0";
+  Object.assign(detail, { CreatedDate: "22/11/2026", KevaSuccess: "0", KevaNextDate: "22/11/2026", HistoryData: [] });
+  let chargeCompleted = false;
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+    const form = new URLSearchParams(String(init.body)), action = form.get("Action");
+    expect(form.get("MosadId")).toBe("7019554");
+    expect(form.get("ApiPassword")).toBe("test-key");
+    if (action === "UpdateKevaNew") {
+      expect(form.get("MosadNumber")).toBe("7019554");
+      await options.onUpdate?.(form);
+      if (options.applyDate ?? (options.update === undefined && options.network !== action)) detail.KevaNextDate = form.get("NextDate");
+      if (form.get("Amount") && options.update === undefined && options.network !== action) detail.KevaAmount = form.get("Amount");
+    }
+    if (chargeCompleted && options.afterChargeReadFails && action === "GetKevaId") throw new Error("Post-charge detail unavailable");
+    if (options.network === action) throw new Error("Provider unavailable");
+    if (action === "GetKevaJson") return Response.json(rows);
+    if (action === "GetKevaId") return Response.json(detail);
+    if (action === "TashlumBodedNew") {
+      chargeCompleted = true;
+      options.onCharge?.();
+      return Response.json(options.charge ?? { Status: "OK", TransactionId: "987654", ID: "987654", Confirmation: "0012345", Amount: amount, Currency: "1", KevaId: "54321" });
+    }
+    if (action === "UpdateKevaNew") return Response.json(options.update ?? { Result: "OK" });
+    if (action === "DeleteKeva") return new Response(options.deletion ?? "OK");
+    throw new Error("Unexpected provider operation");
+  }));
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-22T13:00:00Z"));
+  db = new SqlD1();
+  // Historical baseline for prior payment/entitlement regression cases.
+  db.sql.exec("UPDATE start_intro_policy SET enabled=0; UPDATE plans SET included_minutes=60 WHERE id='school-step'; UPDATE console_records SET body=json_remove(json_set(body,'$.minutes',60,'$.monthly_minutes',60),'$.first_month_price_ils') WHERE kind='packages' AND id='school-step';");
+  env = { DB: db, NEDARIM_PHONE_ENABLED: "true", NEDARIM_PHONE_TERMINAL: "test-terminal", NEDARIM_MOSAD_ID: "7019554",
+    NEDARIM_API_KEY: "test-key", NEDARIM_WEBHOOK_SECRET: "test-secret" } as unknown as Env;
+  b = new BusinessStore(env.DB); store = new PaymentStore(b);
+  await b.save("customers", { name: "לקוח בדיקה", phone: "0500000001" }, "c1");
+  for (const id of ids) await b.save("packages", { ...await b.record("packages", id), phone_enabled: true }, id);
+  rows = []; detail = {};
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+    const form = new URLSearchParams(String(init.body));
+    expect(form.get("MosadId")).toBe("7019554");
+    expect(form.get("ApiPassword")).toBe("test-key");
+    if (form.get("Action") === "GetKevaJson") return Response.json(rows);
+    if (form.get("Action") === "GetKevaId") return Response.json(detail);
+    throw new Error("Unexpected provider operation");
+  }));
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); db.sql.close(); });
+
+
+import { enableStartIntro } from "./start-intro-fixture";
+import { consumeServiceVoiceAdmission } from "../src/service-voice-admission";
+import { parseStartFrame } from "../src/technoline";
+
+function countTable(name: "payment_orders"|"start_intro_quotes"|"subscriptions"|"standing_orders"|"sales_receipts"|"usage_allocations"|"callback_requests") {
+ return Number(db.sql.prepare("SELECT COUNT(*) n FROM "+name).get()?.n);
+}
+function enableNewJourney() {
+  enableStartIntro(db.sql);
+  Object.assign(env,{TLIVR_PROJECT_ENABLED:"true", TLIVR_CALLBACK_SECRET:"cb", TLIVR_SYSTEM_PHONE:"0765673575", TLIVR_PROJECT_PATH:"/", TLIVR_ROUTER_CHANNEL:"router-synthetic",
+    SALES_MENU_MODE:"single",SALES_MENU_AUDIO_URL:"https://example.test/retired-owner-full.wav",SALES_MENU_AUDIO_VERSION:"retired",
+    SALES_SINGLE_AUDIO_URL:"https://example.test/retired-owner-single.wav",SALES_SINGLE_AUDIO_VERSION:"retired",
+    SALES_OFFER_OUTBOUND_MODE:"off",PHONE_PROMOTIONS:"off"});
+}
+function journey(callId="buyer",phone="0500000001") {
+ let chain:Record<string,string>={};
+ let previous:Record<string,any>|undefined;
+ const send=async(route="sales",path="/3",params:Record<string,string>={})=>{
+  const q=new URLSearchParams({key:"cb",PBXnum:"0765673575",PBXextensionPath:path,PBXphone:phone,PBXcallId:callId,...chain,...params});
+  const res=await handleCallback(new Request("https://example.test/v1/technoline/ivr/"+route+"?"+q),env,settings(env),route);
+  for(const name of res.removeParams??[])delete chain[name];
+  previous=res;
+  return res;
+ };
+ const key=async(value:string,route="sales",path="/3")=>{
+   if(!previous?.name)throw Error("No preceding menu to select key "+value);
+   chain[previous.name]=value;
+   // Model Technoline provider dropping a selected value if its own response
+   // also requested clearing that name; observed owner /4 loop.
+   if ((previous.removeParams??[]).includes(previous.name)) delete chain[previous.name];
+   return send(route,path);
+ };
+ return {send,key,reset:()=>{chain={};previous=undefined;},state:()=>({...chain})};
+}
+function audioText(res:Record<string,any>){
+  const maps:Record<string,string>={};
+  for(const file of ["phone-faq-audio-review-20261203.json","phone-menu-audio-review-20261203.json","phone-menu-audio-review-20261203-v2.json"]) {
+    try { const data=JSON.parse(readFileSync(new FileURL("../../docs/"+file,import.meta.url),"utf8"));
+      for(const [slug,r] of Object.entries(data) as [string,any][])if(r?.text&&r?.sha256)maps[(r.file??slug+"-"+r.sha256.slice(0,12)+".wav")]=r.text;
+    } catch {}
+  }
+  return JSON.stringify(res.files??[])+" "+(res.files??[]).map((f:any)=>f.text??maps[String(f.fileLink??"").split("/").at(-1)??""]??"").join(" ");
+}
+function assertNoActions() {
+ expect(countTable("usage_allocations")).toBe(0);
+ expect(countTable("callback_requests")).toBe(0);
+ expect(db.sql.prepare("SELECT COUNT(*) n FROM console_records WHERE kind IN ('sales-followups','service-requests')").get()?.n).toBe(0);
+}
+
+describe("independent combined /3 buyer and service journey", () => {
+  it.each([
+    ["1","school-step",25,180,true,1],
+    ["2","school-pace",119,200,true,1],
+    ["3","school-fluent",199,300,true,1],
+    ["4","school-foundations",690,150,false,6],
+    ["5","school-mastery",1490,150,false,12],
+  ] as const)("selects public digit %s for %s and exposes only an explicitly confirmed exact amount", async (key,packageId,amount,minutes,monthly,maxPayments)=>{
+    enableNewJourney();
+    const j=journey("combined-plan-"+key);
+    const menu=await j.send();
+    expect(menu.type).toBe("simpleMenu");
+    expect(new Set(menu.enabledKeys.split(","))).toEqual(new Set(["0","1","2","3","4","5","6","7"]));
+    expect(audioText(menu)).not.toContain("retired-owner-");
+    expect(countTable("payment_orders")).toBe(0);
+    expect(countTable("start_intro_quotes")).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    const details=await j.key(key);
+    expect(details.type).toBe("simpleMenu");
+    expect(details.enabledKeys.split(",")).toContain("1");
+    expect(audioText(details)).toContain(String(amount));
+    expect(audioText(details)).toContain(String(minutes));
+    expect(audioText(details)).not.toContain("retired-owner-");
+    expect(fetch).not.toHaveBeenCalled();
+    // The preview is not a payment reservation. A fresh affirmative key
+    // creates the exact frozen order, and only then exposes the card module.
+    expect(await store.orderForCall("combined-plan-"+key)).toBeNull();
+    expect(countTable("start_intro_quotes")).toBe(0);
+    expect(countTable("sales_receipts")).toBe(0);
+    const card=await j.key("1");
+    expect(await store.orderForCall("combined-plan-"+key)).toMatchObject({package_id:packageId,amount_agorot:amount*100,state:"issued"});
+    expect(card).toMatchObject({type:"creditCard",sum:amount,sumChangeable:"no",paymentsMode:monthly?"kevaMonthly":"regular",payments:maxPayments});
+    expect(fetch).not.toHaveBeenCalled();
+    // The PBX card UI is not actually invoked. The only provider work below
+    // goes through the fixture mocked fetch or the local signed callback.
+    if(monthly) {
+      immediateProvider(String(card.category),String(amount));
+      await j.send("sales","/3",{isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"});
+      await j.send("sales","/3",{isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"});
+      expect(providerForms().filter(f=>f.get("Action")==="TashlumBodedNew")).toHaveLength(1);
+      expect(providerForms().find(f=>f.get("Action")==="TashlumBodedNew")?.get("Amount")).toBe(String(amount));
+      expect(db.sql.prepare("SELECT monthly_minutes FROM subscriptions").get()).toMatchObject({monthly_minutes:minutes});
+    } else {
+      await hook({MosadNumber:"7019554",Groupe:card.category,Amount:String(amount),Currency:"1",TransactionId:"987654",Confirmation:"approved"});
+      await hook({MosadNumber:"7019554",Groupe:card.category,Amount:String(amount),Currency:"1",TransactionId:"987654",Confirmation:"approved"});
+      expect(fetch).not.toHaveBeenCalled();
+    }
+    expect((await store.orderForCall("combined-plan-"+key))?.state).toBe("paid");
+    expect(countTable("payment_orders")).toBe(1);
+    expect(countTable("sales_receipts")).toBe(1);
+    expect(db.sql.prepare("SELECT amount_ils,minutes FROM sales_receipts").get()).toEqual({amount_ils:amount,minutes});
+    assertNoActions();
+  });
+  it("does not re-charge after the first charge is known but provider readback is unavailable; routes service without a new payment",async()=>{
+    enableNewJourney();
+    Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic-only"});
+    const j=journey("combined-unknown");
+    await j.send();await j.key("1");const card=await j.key("1");
+    expect(card.type).toBe("creditCard");
+    immediateProvider(String(card.category),"25",{afterChargeReadFails:true});
+    const failed=await j.send("sales","/3",{isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"});
+    expect(failed.type).toBe("simpleMenu");
+    await j.send("sales","/3",{isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"});
+    expect(providerForms().filter(f=>f.get("Action")==="TashlumBodedNew")).toHaveLength(1);
+    expect((await store.orderForCall("combined-unknown"))?.state).toBe("awaiting_settlement");
+    expect(countTable("sales_receipts")).toBe(0);
+    const serviceDigit=String(failed.enabledKeys).split(",").includes("4")?"4":"9";
+    const toService=await j.key(serviceDigit);
+    expect(toService).toMatchObject({type:"goTo",goTo:"/4"});
+    j.reset();
+    expect(await j.send("service","/4")).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1,2"});
+    expect(await j.key("1","service","/4")).toMatchObject({type:"record"});
+    j.reset();await j.send("service","/4");
+    expect(await j.key("2","service","/4")).toMatchObject({goTo:"/7"});
+    const admitted=await consumeServiceVoiceAdmission(env,parseStartFrame(JSON.stringify({type:"start",token:"router-synthetic",format:"pcm16;rate=8000;ch=1",callId:"combined-unknown",caller:"0500000001"}),"router-synthetic"));
+    expect(admitted.kind).toBe("accepted");
+    expect(countTable("payment_orders")).toBe(1);expect(countTable("sales_receipts")).toBe(0);
+    expect(providerForms().filter(f=>f.get("Action")==="TashlumBodedNew")).toHaveLength(1);
+    assertNoActions();
+  });
+  it("does not permit an unattached/stale callback to create a purchase or claim a trial quota",async()=>{
+    enableNewJourney();
+    const stale=journey("combined-stale");
+    for(const bogus of ([{isaacPackage:"1"},{isaacSinglePackage:"1"},{isaacPayConfirm:"1"},{isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"}] as Record<string,string>[])){
+      const res=await stale.send("sales","/3",bogus);
+      expect(res.type).not.toBe("creditCard");
+      expect(countTable("payment_orders")).toBe(0);
+    }
+    expect(fetch).not.toHaveBeenCalled();expect(countTable("start_intro_quotes")).toBe(0);assertNoActions();
+  });
+  it("last intro slot is atomically quoted to at most one of two new callers, with explicit 59 quote to the other",async()=>{
+    enableNewJourney();
+    for(let i=0;i<49;i++){
+      const cid="cap-fixture-"+i;await b.save("customers",{name:"Synthetic cap fixture",phone:"050100"+String(i).padStart(4,"0")},cid);
+      db.sql.prepare("INSERT INTO start_intro_quotes(order_id,customer_id,intro,state,created_at) VALUES (?,?,1,'paid','2026-11-22')").run("cap-order-"+i,cid);
+    }
+    await b.save("customers",{name:"Synthetic second buyer",phone:"0500000002"},"c2");
+    const first=journey("cap-first","0500000001"),second=journey("cap-second","0500000002");
+    const [a,bm]=await Promise.all([first.send(),second.send()]);
+    expect(a.type).toBe("simpleMenu");expect(bm.type).toBe("simpleMenu");
+    const previews=await Promise.all([first.key("1"),second.key("1")]);
+    for(const p of previews) expect(audioText(p)).toContain("25");
+    expect(countTable("payment_orders")).toBe(0);
+    const confirmed=await Promise.all([first.key("1"),second.key("1")]);
+    const orders=[await store.orderForCall("cap-first"),await store.orderForCall("cap-second")];
+    expect(orders.map(o=>o?.amount_agorot).sort()).toEqual([2500,5900]);
+    const introIndex=orders.findIndex(o=>o!.amount_agorot===2500),regularIndex=1-introIndex;
+    expect(confirmed[introIndex]).toMatchObject({type:"creditCard",sum:25});
+    const fresh=confirmed[regularIndex], prior=previews[regularIndex], rj=[first,second][regularIndex];
+    expect(fresh.type).toBe("simpleMenu");
+    expect(fresh.name).not.toBe(prior.name);
+    expect(audioText(fresh)).toContain("59");
+    expect((await store.orderForCall(["cap-first","cap-second"][regularIndex]))?.state).toBe("selected");
+    // A duplicate of the 25-shekel confirmation is not agreement to 59.
+    const stale=await rj.send("sales","/3",{[prior.name]:"1"});
+    expect(stale.type).not.toBe("creditCard");
+    expect((await store.orderForCall(["cap-first","cap-second"][regularIndex]))?.state).toBe("selected");
+    // Only the fresh 59-shekel consent is accepted.
+    expect(await rj.key("1")).toMatchObject({type:"creditCard",sum:59});
+    expect(db.sql.prepare("SELECT COUNT(DISTINCT customer_id) n FROM start_intro_quotes WHERE intro=1 AND state IN ('reserved','paid','retained')").get()).toEqual({n:50});
+    expect(fetch).not.toHaveBeenCalled();expect(countTable("sales_receipts")).toBe(0);assertNoActions();
+  });
+});
+
+describe("independent buyer non-payment navigation and stale assets",()=>{
+ it("uses only FAQ/accounting/back when payment integration is unavailable",async()=>{
+   enableNewJourney();env.NEDARIM_PHONE_ENABLED="false";
+   const j=journey("no-provider");
+   const m=await j.send();
+   expect(new Set(m.enabledKeys.split(","))).toEqual(new Set(["0","6","7"]));
+   expect(audioText(m)).not.toContain("retired-owner-");
+   const stale=await j.send("sales","/3",{[m.name]:"1"});
+   expect(stale.type).not.toBe("creditCard");
+   expect(countTable("payment_orders")).toBe(0);expect(fetch).not.toHaveBeenCalled();assertNoActions();
+ });
+ it("keeps accounting/FAQ branch keys scoped and does not write a purchase",async()=>{
+   enableNewJourney();Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
+   const j=journey("acct");await j.send();
+   const account=await j.key("7");expect(account).toMatchObject({name:"isaacBuyerAccounting",enabledKeys:"0,1,2"});
+   expect(await j.key("1")).toMatchObject({goTo:"/4"});
+   j.reset();await j.send(); // accounting may resume after return; use separate call for FAQ
+   const fq=journey("faq-journey");await fq.send();
+   expect(await fq.key("6")).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4"});
+   const info=await fq.key("1");expect(info.name).toBe("isaacBuyerFaqBack");
+   expect(audioText(info)).toContain("59");expect(audioText(info)).toContain("180");
+   expect(await fq.key("0")).toMatchObject({name:"isaacBuyerFaq"});
+   expect(await fq.key("4")).toMatchObject({goTo:"/7"});
+   expect(await consumeServiceVoiceAdmission(env,parseStartFrame(JSON.stringify({type:"start",token:"router-synthetic",format:"pcm16;rate=8000;ch=1",callId:"faq-journey",caller:"0500000001"}),"router-synthetic"))).toMatchObject({kind:"accepted",admission:{source:"sales"}});
+   expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);expect(fetch).not.toHaveBeenCalled();assertNoActions();
+ });
+ it("backs out from the preview without a reservation or provider action",async()=>{
+   enableNewJourney();const j=journey("quote-back");await j.send();const d=await j.key("1");
+   expect(d.type).toBe("simpleMenu");expect(countTable("payment_orders")).toBe(0);
+   expect(await j.key("0")).toMatchObject({name:"isaacBuyerPackage"});
+   expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);expect(fetch).not.toHaveBeenCalled();assertNoActions();
+ });
+});
+
+it("accepts duplicate confirmation callbacks at most once for the chosen quote",async()=>{
+  enableNewJourney();const j=journey("double-yes");await j.send();
+  const preview=await j.key("1");expect(preview.type).toBe("simpleMenu");
+  const consent={ [preview.name]:"1" };
+  const results=await Promise.all([j.send("sales","/3",consent),j.send("sales","/3",consent),j.send("sales","/3",consent)]);
+  expect(results.filter(r=>r.type==="creditCard")).toHaveLength(1);
+  expect(countTable("payment_orders")).toBe(1);expect(countTable("start_intro_quotes")).toBe(1);
+  expect(fetch).not.toHaveBeenCalled();expect(countTable("sales_receipts")).toBe(0);assertNoActions();
+});
+
+describe("independent cross-branch help and audio guards",()=>{
+ it("authentic fault -> central /4 -> record/voice/native voicemail fallback without new orders or reservations",async()=>{
+   enableNewJourney();Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
+   const j=journey("actual-fault");
+   const unavailable=vi.spyOn(BusinessStore.prototype,"setting").mockRejectedValue(new Error("synthetic DB outage"));
+   expect(await j.send()).toMatchObject({type:"goTo",goTo:"/4"});
+   unavailable.mockRestore();j.reset();
+   const m=await j.send("service","/4");
+   expect(m).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1,2"});
+   expect(audioText(m)).toContain("נציג שירות וירטואלי");
+   expect(audioText(m)).not.toContain("service-menu-fc41a5d41d75");
+   expect(await j.key("1","service","/4")).toMatchObject({type:"record"});
+   j.reset();await j.send("service","/4");expect(await j.key("2","service","/4")).toMatchObject({goTo:"/7"});
+   const direct=journey("native-fallback");
+   await b.saveContext("native-fallback",{service_voice_failed:true});
+   expect(await direct.send("service","/4/2")).toMatchObject({goTo:"/4/1"});
+   env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON="";
+   expect(await journey("native-no-provider").send("service","/4/2")).toMatchObject({goTo:"/4/1"});
+   expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("forces current personal/main keys instead of misleading saved or reviewed audio",async()=>{
+   enableNewJourney();
+   await b.putSetting("ivr-copy",{welcome:"ברוכים הבאים לספיקול. לכניסה לשיעור הקישו 1. לאזור האישי הקישו 2.",
+     options:"לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0."});
+   const j=journey("copy-guard");
+   const root=await j.send("main","/");expect(root.enabledKeys).toBe("1,2,3,4");
+   expect(audioText(root)).toContain("להצטרפות ורכישת מנוי הקישו שלוש");
+   expect(audioText(root)).not.toContain("ivr-main-6f54d316005a");
+   const personal=await j.send("options","/2");
+   expect(personal.enabledKeys).toBe("0,1,2,3,4,5");
+   expect(audioText(personal)).toContain("לבחירת רמה ונושא הקישו שתיים");
+   expect(audioText(personal)).toContain("להסרה משיווק הקישו חמש");
+   expect(audioText(personal)).not.toMatch(/ivr-options-f714f5738b45|ivr-options-optout-098d53ab1f30|options_all|הקישו תשע/);
+   expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);assertNoActions();
+ });
+ it("interprets actual provider DTMF clearing sequence for personal learning root, level and topic",async()=>{
+   enableNewJourney();
+   await new ProgressStore(env.DB).createBot({ id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true },controlsFromSettings(false));
+   const j=journey("provider-personal");
+   const personal=await j.send("options","/2");
+   expect(personal.name).toBe("isaacOptions");
+   expect(await j.key("2","options","/2")).toMatchObject({goTo:"/2/2"});
+   j.reset();
+   expect(await j.send("mode","/2/2")).toMatchObject({name:"isaacLearningPref",enabledKeys:"0,1,2,3"});
+   expect(await j.key("1","mode","/2/2")).toMatchObject({name:"isaacLearningLevel",enabledKeys:"0,1,2"});
+   expect(await j.key("2","mode","/2/2")).toMatchObject({name:"isaacLearningPref"});
+   expect(await j.key("2","mode","/2/2")).toMatchObject({name:"isaacLearningTopic"});
+   expect(await j.key("1","mode","/2/2")).toMatchObject({name:"isaacLearningPref"});
+   expect(await j.key("0","mode","/2/2")).toMatchObject({goTo:"/2"});
+   expect((await b.loadContext("preferences:c1")).level).toBe("intermediate");
+   assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("accepts actual provider quota key four and clears the quota field on transition to support",async()=>{
+   enableNewJourney();
+   Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
+   const j=journey("provider-quota");
+   const offer=await j.send("quota","/88");
+   expect(offer).toMatchObject({name:"isaacQuota",enabledKeys:"0,1,4"});
+   expect(offer.removeParams??[]).not.toContain("isaacQuota");
+   const route=await j.key("4","quota","/88");
+   expect(route).toMatchObject({type:"goTo",goTo:"/4"});
+   expect(route.removeParams).toContain("isaacQuota");
+   const service=await j.send("service","/4");
+   expect(service).toMatchObject({name:"isaacServiceMode"});
+   expect(await j.key("1","service","/4")).toMatchObject({type:"record"});
+   assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("denies nonowner private alias before identifying or saving a customer",async()=>{
+   enableNewJourney();
+   const c0=Number(db.sql.prepare("SELECT COUNT(*) n FROM customers").get()?.n);
+   const cc0=Number(db.sql.prepare("SELECT COUNT(*) n FROM call_customers").get()?.n);
+   const j=journey("private-ordinary","0500000007");
+   expect(await j.send("options","/0/1")).toMatchObject({goTo:"/"});
+   expect(Number(db.sql.prepare("SELECT COUNT(*) n FROM customers").get()?.n)).toBe(c0);
+   expect(Number(db.sql.prepare("SELECT COUNT(*) n FROM call_customers").get()?.n)).toBe(cc0);
+   assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+});
