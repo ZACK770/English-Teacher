@@ -39,7 +39,12 @@ export function nativeServiceMessages(value:unknown):{items:NativeMessage[];inva
     if(!obj(x)){invalid++;continue;}
     if(String(x.trash)!=="0"||String(x.disabled)!=="0")continue;
     // Static greeting assets do not have an authentic recorded call ID/duration.
-    if(!obj(x.details)){invalid++;continue;}
+    if(!obj(x.details)){
+      // Exact approved native S5000 prompt is stored in the same folder but
+      // is never a caller voicemail. Unknown non-recording files need review.
+      if(String(x.id)==="1510200"&&x.name==="speakcall-native-voicemail-48762dc3d9df")continue;
+      invalid++;continue;
+    }
     const d=x.details,file=String(x.ivrName??""),callId=String(d.callId??"");
     const duration=Number(d.duration),time=Number(x.time);
     if(String(x.belowExtension)!==FOLDER||!/^\d{1,20}$/.test(String(x.id))||! /^[A-Za-z0-9_.-]{1,100}$/.test(file)||

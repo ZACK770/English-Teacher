@@ -14,6 +14,7 @@ describe("native voicemail read-only reconciliation gate",()=>{
     const {items,invalid}=nativeServiceMessages([message,message,{...message,trash:1},{...message,id:2,belowExtension:10996,ivrName:"foreign"},{...message,id:3,details:null,ivrName:"static-prompt"}]);
     expect(items).toHaveLength(1);expect(items[0]).toMatchObject({file:"sample-recorded-file",callId:"provider-call-1",duration:5});
     expect(invalid).toBe(2);
+    expect(nativeServiceMessages([{...message,id:1510200,name:"speakcall-native-voicemail-48762dc3d9df",details:null}])).toEqual({items:[],invalid:0});
     expect(nativeServiceMessages([{...message,details:{...message.details,duration:"0"}}]).items).toEqual([]);
   });
   it("is default-disabled before reading provider or database",async()=>{
