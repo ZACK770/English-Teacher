@@ -111,6 +111,10 @@ describe("pre-generation hook in the actual CascadeLive engine", () => {
       expect(f.modelRequests).toHaveLength(1);
       expect(repair).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:"מה להזמין לשתייה?"}));
       expect(repair.some(e=>e.type==="tool_call")).toBe(false);
+      f.input("עדיין לא הבנתי");const second=await f.complete();
+      expect(f.modelRequests).toHaveLength(1);
+      expect(second).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:"לשתייה — מים או תה?"}));
+      expect(second.some(e=>e.type==="tool_call")).toBe(false);
       f.input("אפשר לתרגל משהו אחר?");const switched=await f.complete();
       expect(f.modelRequests).toHaveLength(1);
       expect(switched).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:expect.stringContaining("תחנת רכבת")}));

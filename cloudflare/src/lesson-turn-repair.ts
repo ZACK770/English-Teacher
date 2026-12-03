@@ -45,10 +45,10 @@ export function requestedPracticeDirection(text:string):"switch"|"named"|undefin
 /** Only common, unmistakable phone-English questions, not a general translator. */
 function familiarQuestion(tutor:string):"drink"|"eat"|"destination"|"time"|undefined {
   const question=finalQuestion(tutor).toLowerCase().replace(/[“”"'*]/g,"").trim();
-  if (/^what (?:would you like|do you want) to drink$/.test(question)) return "drink";
-  if (/^what (?:would you like|do you want) to eat$/.test(question)) return "eat";
-  if (/^where (?:would you like|do you want) to go$/.test(question)) return "destination";
-  if (/^what time is it$/.test(question)) return "time";
+  if (/^what (?:would you like|do you want) to drink$|^מה להזמין לשתייה$/.test(question)) return "drink";
+  if (/^what (?:would you like|do you want) to eat$|^מה להזמין לאכול$/.test(question)) return "eat";
+  if (/^where (?:would you like|do you want) to go$|^לאן להגיע$/.test(question)) return "destination";
+  if (/^what time is it$|^מה השעה$/.test(question)) return "time";
 }
 export function knownRepairReply(kind:LearnerRepair,repeated:boolean,tutor:string):string|undefined {
   const question=finalQuestion(tutor);

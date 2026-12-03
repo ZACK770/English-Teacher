@@ -22,7 +22,7 @@ describe("short repair, honest success and in-call learning direction",()=>{
     expect(d.directive).toContain("then wait");
     expect(d.directive).toContain("Do not echo");
     expect(d.recovery_reply).toBe("מה להזמין לשתייה?");
-    c.tutorCompleted("איזה משקה תרצה? What would you like to drink?");
+    c.tutorCompleted(d.recovery_reply!); // actually played the first new local gloss
     d=c.observeLearner("עדיין לא הבנתי.");
     expect(d).toMatchObject({outcome:"help",action:"explain",unsuccessful_attempts:0});
     expect(d.directive).toContain("earlier clarification did not land");
