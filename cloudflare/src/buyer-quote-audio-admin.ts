@@ -30,7 +30,7 @@ async function renderVariant(v:Variant,env:Env,s:Settings,ctx?:ExecutionContext)
   const menu=markPublicSalesMenu({type:"simpleMenu",name:"isaacBuyerQuote0000000000000000",enabledKeys:"0,1",files:[{text:v.text}]});
   const r=await withPublicSalesGoogleAudio(menu,env,s,ctx,true);
   const wav=r.files[0]?.fileLink;
-  return {...v,ready:!!wav,...(wav?{wav}:{})};
+  return {...v,ready:!!wav,...(wav?{wav,model:r.files[0].model,voice:r.files[0].voice}:{})};
 }
 
 /** Owner-only catalog prewarming; no caller, arbitrary script, quote reservation,
@@ -49,7 +49,7 @@ export async function buyerQuoteAudioAdmin(request:Request,env:Env,s:Settings,ct
 // There is no public trigger, arbitrary text, callback, charge, or periodic
 // generation on its own. A privileged owner/operations record opts in.
 const QUEUE="buyer-quote-audio-warm-jobs";
-const JOB="current-catalog-v2";
+const JOB="current-catalog-v3";
 export async function processBuyerQuoteAudioWarmQueue(env:Env) {
   const now=Date.now();
   const job=await env.DB.prepare(`UPDATE console_records SET updated_at=datetime('now'),body=json_set(body,
@@ -67,8 +67,12 @@ export async function processBuyerQuoteAudioWarmQueue(env:Env) {
     }else{
       const jobs:Promise<unknown>[]=[];
       const capture={waitUntil:(p:Promise<unknown>)=>jobs.push(p)} as unknown as ExecutionContext;
-      await Promise.all(manifest.variants.map(v=>renderVariant(v,env,settings(env),capture)));
-      await Promise.allSettled(jobs);
+      // At most two expensive Gemini renders at once. Existing four
+      // independently approved clips return immediately and aren't regenerated.
+      for(let i=0;i<manifest.variants.length;i+=2){
+        await Promise.all(manifest.variants.slice(i,i+2).map(v=>renderVariant(v,env,settings(env),capture)));
+        await Promise.allSettled(jobs.splice(0));
+      }
       // Do not record expiring signed capabilities in the D1 operations ledger.
       // Only safe public-content cache IDs and hashes; exact WAV is in its
       // existing narration table and may be read by authorized operations.
@@ -76,7 +80,7 @@ export async function processBuyerQuoteAudioWarmQueue(env:Env) {
         const r=await renderVariant(v,env,settings(env));
         const path=r.wav?new URL(r.wav).pathname.split("/"):null;
         return {id:v.id,...(v.amount!==undefined?{amount:v.amount}:{}),text_sha256:await sha256Hex(v.text),
-          ready:r.ready,...(path?{cache_id:path[4],audio_sha256:path[5]}:{})};
+          ready:r.ready,...(path?{cache_id:path[4],audio_sha256:path[5],model:r.model,voice:r.voice}:{})};
       }));
       const all=assets.every(v=>v.ready);
       state=all?"ready":job.attempts<3?"pending":"failed";

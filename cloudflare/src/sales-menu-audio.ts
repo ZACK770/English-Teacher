@@ -1,3 +1,4 @@
+import { renderBuyerQuoteGemini } from "./ivr-menu-preview";
 import { buyerQuoteSpeech } from "./buyer-quote-speech";
 import { BasicTranslator } from "./basic";
 import { BusinessStore } from "./business";
@@ -28,6 +29,8 @@ export function carryPublicSalesMenu<T extends IVRResponse>(from:IVRResponse,to:
 }
 const version="sales-google-tts-v1";
 const buyerRenditionVersion="sales-google-buyer-spoken-v2";
+const buyerGeminiVersion="sales-google-buyer-gemini-v1";
+const buyerGeminiModel="gemini-3.8-flash-tts";
 const voice="Chirp3-HD-Charon";
 const prefix="sales-google-";
 const maxChars=1800,chunkLimit=450,maxPcmBytes=1_600_000;
@@ -58,12 +61,12 @@ function validWav(bytes:Uint8Array) {
     v.getUint16(22,true)===1&&v.getUint32(24,true)===8000&&v.getUint16(34,true)===16&&
     v.getUint32(40,true)===bytes.length-44&&(bytes.length-44)%2===0&&bytes.subarray(44).some(b=>b!==0);
 }
-async function cacheIdentity(menu:IVRResponse,text:string,spoken=text) {
+async function cacheIdentity(menu:IVRResponse,text:string,spoken=text,gemini=false) {
   // The nonce remains in the IVR callback and its state, never in the
   // narration key. Identical public quote text + keys share one rendition.
   const menuClass=buyerQuoteName.test(menu.name)?"isaacBuyerQuote":menu.name;
   const hash=await sha256Hex(JSON.stringify(menuClass==="isaacBuyerQuote"
-    ?[buyerRenditionVersion,voice,menuClass,menu.enabledKeys,text,spoken]
+    ?(gemini?[buyerGeminiVersion,buyerGeminiModel,"Charon",menuClass,menu.enabledKeys,text,spoken]:[buyerRenditionVersion,voice,menuClass,menu.enabledKeys,text,spoken])
     :[version,voice,menuClass,menu.enabledKeys,text]));
   return {hash,id:prefix+hash};
 }
@@ -73,7 +76,7 @@ async function hmac(secret:string, id:string, audioHash:string, expiry:number) {
   return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 }
 
-async function cacheGoogleSpeech(env:Env,s:Settings, id:string,hash:string,chunks:string[]) {
+async function cacheGoogleSpeech(env:Env,s:Settings, id:string,hash:string,chunks:string[],gemini=false) {
   const store=new BusinessStore(env.DB);
   const existing=await store.getAudio(id);
   if(existing?.text_hash===hash&&validWav(existing.wav))return;
@@ -94,7 +97,7 @@ async function cacheGoogleSpeech(env:Env,s:Settings, id:string,hash:string,chunk
     const frames:Uint8Array[]=[];
     let size=0;
     for(const chunk of chunks){
-      const pcm=await synth.speak(chunk,"he-IL",voice,false);
+      const pcm=gemini?await renderBuyerQuoteGemini(env,s,chunk):await synth.speak(chunk,"he-IL",voice,false);
       if(pcm.length<320||pcm.length%2||!pcm.some(b=>b!==0)||size+pcm.length>maxPcmBytes)throw new Error("Invalid public menu PCM");
       size+=pcm.length;frames.push(pcm);
     }
@@ -118,7 +121,7 @@ async function cacheGoogleSpeech(env:Env,s:Settings, id:string,hash:string,chunk
  * authoritative text and queues a bounded Google render for next use. */
 export async function withPublicSalesGoogleAudio(result:IVRResponse,env:Env,s:Settings,ctx?:ExecutionContext,reviewBuyerQuote=false) {
   const secret=callbackSecret(env);
-  if(env.SALES_GOOGLE_AUDIO_MODE!=="on"||!isPublic(result)||!env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON||!secret||!s.publicBaseUrl||!Array.isArray(result.files))return result;
+  if(env.SALES_GOOGLE_AUDIO_MODE!=="on"||!isPublic(result)||(!env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON&&!buyerQuoteName.test(result.name))||!secret||!s.publicBaseUrl||!Array.isArray(result.files))return result;
   let base:URL;
   try{base=new URL(s.publicBaseUrl);if(base.protocol!=="https:")return result;}catch{return result;}
   const store=new BusinessStore(env.DB);
@@ -130,22 +133,37 @@ export async function withPublicSalesGoogleAudio(result:IVRResponse,env:Env,s:Se
     const chunks=salesAudioChunks(spoken);
     if(!chunks.length)return file;
     try{
-      const {id,hash}=await cacheIdentity(result,text,spoken);
-      const audio=await store.getAudio(id);
-      if(!audio||audio.text_hash!==hash||!validWav(audio.wav)){
-        if(ctx)ctx.waitUntil(cacheGoogleSpeech(env,s,id,hash,chunks).catch(()=>{}));
+      const lookup=async(identity:{id:string;hash:string},gemini:boolean,allowUnapproved=false)=>{
+        const {id,hash}=identity;
+        const audio=await store.getAudio(id);
+        if(!audio||audio.text_hash!==hash||!validWav(audio.wav))return null;
+        const audioHash=await sha256Hex(audio.wav);
+        if(buyer&&!allowUnapproved&&!await env.DB.prepare("SELECT 1 FROM console_records WHERE kind='buyer-quote-audio-verified' AND id=? AND json_extract(body,'$.audio_sha256')=? AND json_extract(body,'$.text_hash')=?")
+          .bind(id,audioHash,hash).first())return null;
+        const expiry=Math.floor(Date.now()/1000)+tokenTtlSeconds;
+        const signature=await hmac(secret,id,audioHash,expiry);
+        const link=base.origin+`/v1/technoline/sales-audio/${id}/${audioHash}/${expiry}/${signature}.wav`;
+        return {fileLink:link,fileName:prefix+hash.slice(0,16)+"-"+audioHash.slice(0,16),
+          ...(reviewBuyerQuote?{model:gemini?buyerGeminiModel:"Google Cloud Chirp3-HD-Charon",voice:gemini?"Charon":"he-IL-Chirp3-HD-Charon"}:{})};
+      };
+      const chirp=await cacheIdentity(result,text,spoken);
+      if(!buyer){
+        const existing=await lookup(chirp,false);
+        if(existing)return existing;
+        if(ctx)ctx.waitUntil(cacheGoogleSpeech(env,s,chirp.id,chirp.hash,chunks).catch(()=>{}));
         return file;
       }
-      const audioHash=await sha256Hex(audio.wav);
-      // Quote amounts must be audibly reviewed, not merely rendered. A
-      // private owner QA preview may read staged bytes; live callers retain
-      // the current authoritative text unless its exact audio SHA was approved.
-      if(buyer&&!reviewBuyerQuote&&!await env.DB.prepare("SELECT 1 FROM console_records WHERE kind='buyer-quote-audio-verified' AND id=? AND json_extract(body,'$.audio_sha256')=? AND json_extract(body,'$.text_hash')=?")
-        .bind(id,audioHash,hash).first())return file;
-      const expiry=Math.floor(Date.now()/1000)+tokenTtlSeconds;
-      const signature=await hmac(secret,id,audioHash,expiry);
-      const link=base.origin+`/v1/technoline/sales-audio/${id}/${audioHash}/${expiry}/${signature}.wav`;
-      return {fileLink:link,fileName:prefix+hash.slice(0,16)+"-"+audioHash.slice(0,16)};
+      const gemini=await cacheIdentity(result,text,spoken,true);
+      // Prefer independently approved Gemini, but keep previously verified
+      // Chirp variants working while only unverified quotes get re-rendered.
+      const approvedGemini=await lookup(gemini,true);
+      if(approvedGemini)return approvedGemini;
+      const approvedChirp=await lookup(chirp,false);
+      if(approvedChirp)return approvedChirp;
+      const stagedGemini=await lookup(gemini,true,true);
+      if(stagedGemini)return reviewBuyerQuote?stagedGemini:file;
+      if(ctx)ctx.waitUntil(cacheGoogleSpeech(env,s,gemini.id,gemini.hash,chunks,true).catch(()=>{}));
+      return file;
     }catch{return file;}
   }));
   return {...result,files};

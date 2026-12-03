@@ -4,7 +4,11 @@ import {readFileSync,readdirSync} from "node:fs";
 import {URL as FileURL} from "node:url";
 import {BasicTranslator} from "../src/basic";
 import {BusinessStore} from "../src/business";
-import {settings,type Env} from "../src/env";
+import {settings,sha256Hex,type Env} from "../src/env";
+import * as preview from "../src/ivr-menu-preview";
+import {wav} from "../src/audio";
+import {buyerQuoteText} from "../src/payments";
+import {PackageSchema} from "../src/business";
 import {markPublicSalesMenu,publicPackageForSalesAudio,salesAudioChunks,withPublicSalesGoogleAudio} from "../src/sales-menu-audio";
 import {enableStartIntro} from "./start-intro-fixture";
 import worker from "../src/index";
@@ -36,6 +40,7 @@ beforeEach(async()=>{
   enableStartIntro(db.sql);
   db.sql.exec("UPDATE start_intro_policy SET enabled=0");
   vi.spyOn(BasicTranslator.prototype,"speak").mockResolvedValue(pcm);
+  vi.spyOn(preview,"renderBuyerQuoteGemini").mockResolvedValue(pcm);
 });
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();db.sql.close();});
 const url=(call:string,params:Record<string,string>={})=>"https://example.test/v1/technoline/ivr/sales?"+new URLSearchParams({
@@ -169,7 +174,7 @@ describe("protected exact Google public sales audio",()=>{
     expect(quote.files[0].text).toContain("25 שקלים");
     expect(googleLink(quote)).toBeUndefined();
     await Promise.all(jobs);
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls[0][0]).toBe(buyerQuoteSpeech(quote.files[0].text));
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls[0][2]).toBe(buyerQuoteSpeech(quote.files[0].text));
     const introReview=(await reviewVariants()).find(v=>v.amount===25)!;
     await approve(introReview,true);
     await callback("buyer-unapproved");
@@ -217,9 +222,9 @@ describe("protected exact Google public sales audio",()=>{
     expect(queued.variants).toHaveLength(7);
     await Promise.all(jobs);
     const ready=await (await admin()).json() as any;
-    expect(ready.variants.every((v:any)=>v.ready)).toBe(true);
+    expect(ready.variants.every((v:any)=>v.ready&&v.model==="gemini-3.8-flash-tts"&&v.voice==="Charon")).toBe(true);
     expect(ready.variants.filter((v:any)=>v.amount!==undefined).map((v:any)=>v.amount)).toEqual([59,25,119,199,690,1490]);
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls).toHaveLength(7);
     await callback("before-review");
     expect(googleLink(await callback("before-review",{isaacBuyerPackage:"4"}))).toBeUndefined();
     for(const v of ready.variants)await approve(v);
@@ -231,7 +236,7 @@ describe("protected exact Google public sales audio",()=>{
     expect(bytes.subarray(44)).toEqual(pcm);
     expect(count("payment_orders")).toBe(0);
     expect(count("start_intro_quotes")).toBe(0);
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls).toHaveLength(7);
     await callback("drift");
     const intro=await callback("drift",{isaacBuyerPackage:"1"});
     expect(googleLink(intro).fileLink).toContain("/sales-audio/");
@@ -248,7 +253,7 @@ describe("protected exact Google public sales audio",()=>{
     expect(assetId(newQuote.files[1].fileLink)).toBe(assetId(ready.variants.find((v:any)=>v.amount===59).wav));
     expect((await callback("drift",{[intro.name]:"1"})).name).toBe(newQuote.name);
     expect(await callback("drift",{[newQuote.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls).toHaveLength(7);
   });
   it("renamed/private catalog package never enters the public quote render cache",async()=>{
     enableStartIntro(db.sql);
@@ -258,7 +263,7 @@ describe("protected exact Google public sales audio",()=>{
     expect(quote.files[0].text).toContain("שם פרטי לא מאושר");
     expect(googleLink(quote)).toBeUndefined();
     await Promise.all(jobs);
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(0);
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls).toHaveLength(0);
     expect(count("payment_orders")).toBe(0);
   });
   it("a changed catalog quote must not reuse the previous price recording",async()=>{
@@ -273,7 +278,7 @@ describe("protected exact Google public sales audio",()=>{
     expect(after.files[0].text).toContain("209 שקלים");
     expect(googleLink(after)).toBeUndefined();
     await Promise.all(jobs);
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls.map(c=>c[0])).toEqual([buyerQuoteSpeech(before.files[0].text),buyerQuoteSpeech(after.files[0].text)]);
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls.map(c=>c[2])).toEqual([buyerQuoteSpeech(before.files[0].text),buyerQuoteSpeech(after.files[0].text)]);
   });
 
   it("explicit private operations queue warms only the currently approved exact manifest",async()=>{
@@ -281,22 +286,22 @@ describe("protected exact Google public sales audio",()=>{
     const manifest=await (await worker.fetch(new Request("https://example.test/v1/admin/buyer-quote-audio",{
       headers:{Authorization:"Bearer synthetic-owner-secret"}
     }),env,ctx)).json() as any;
-    const requested=(hash:string)=>b.save("buyer-quote-audio-warm-jobs",{state:"pending",manifest_sha256:hash,lease_until:0,attempts:0},"current-catalog-v2");
+    const requested=(hash:string)=>b.save("buyer-quote-audio-warm-jobs",{state:"pending",manifest_sha256:hash,lease_until:0,attempts:0},"current-catalog-v3");
     await processBuyerQuoteAudioWarmQueue(env);
-    expect(vi.mocked(BasicTranslator.prototype.speak)).not.toHaveBeenCalled();
+    expect(vi.mocked(preview.renderBuyerQuoteGemini)).not.toHaveBeenCalled();
     await requested("a".repeat(64));
     await processBuyerQuoteAudioWarmQueue(env);
-    expect(await b.record("buyer-quote-audio-warm-jobs","current-catalog-v2")).toMatchObject({state:"failed",failure:"catalog_changed"});
-    expect(vi.mocked(BasicTranslator.prototype.speak)).not.toHaveBeenCalled();
+    expect(await b.record("buyer-quote-audio-warm-jobs","current-catalog-v3")).toMatchObject({state:"failed",failure:"catalog_changed"});
+    expect(vi.mocked(preview.renderBuyerQuoteGemini)).not.toHaveBeenCalled();
     await requested(manifest.manifest_sha256);
     await Promise.all([processBuyerQuoteAudioWarmQueue(env),processBuyerQuoteAudioWarmQueue(env)]);
-    const warmed=await b.record("buyer-quote-audio-warm-jobs","current-catalog-v2");
+    const warmed=await b.record("buyer-quote-audio-warm-jobs","current-catalog-v3");
     if(!warmed)throw new Error("Missing warm queue result");
     expect(warmed).toMatchObject({state:"ready",attempts:1,failure:""});
     expect(warmed.assets).toHaveLength(7);
     expect(warmed.assets.every((v:any)=>v.ready&&/^sales-google-[a-f0-9]{64}$/.test(v.cache_id)&&/^[a-f0-9]{64}$/.test(v.audio_sha256))).toBe(true);
     expect(JSON.stringify(warmed)).not.toContain("/sales-audio/");
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls).toHaveLength(7);
     expect(count("payment_orders")).toBe(0);
     expect(count("start_intro_quotes")).toBe(0);
   });
@@ -309,6 +314,27 @@ describe("protected exact Google public sales audio",()=>{
     expect(buyerQuoteSpeech("12 חודשים, 1490 שקלים, עד 12 תשלומים.")).toBe("שנים עשר חודשים, אלף ארבע מאות ותשעים שקלים, עד שנים עשר תשלומים.");
     expect(buyerQuoteSpeech("59.50 שקלים")).toBeNull();
     expect(buyerQuoteSpeech("10000 שקלים")).toBeNull();
+  });
+
+  it("retains an independently approved prior Chirp quote and only stages the remaining variants",async()=>{
+    enableStartIntro(db.sql);
+    const p=PackageSchema.parse(await b.record("packages","school-fluent")),text=buyerQuoteText(p,p.price_ils);
+    const hash=await sha256Hex(JSON.stringify(["sales-google-buyer-spoken-v2","Chirp3-HD-Charon","isaacBuyerQuote","0,1",text,buyerQuoteSpeech(text)]));
+    const id="sales-google-"+hash,bytes=wav(pcm,8000);
+    await b.saveAudio(id,hash,bytes);
+    await b.save("buyer-quote-audio-verified",{text_hash:hash,audio_sha256:await sha256Hex(bytes)},id);
+    await callback("approved-prior");
+    const quote=await callback("approved-prior",{isaacBuyerPackage:"3"});
+    expect(googleLink(quote).fileLink).toContain(id);
+    expect(vi.mocked(preview.renderBuyerQuoteGemini)).not.toHaveBeenCalled();
+    env.ADMIN_BEARER_SECRET="synthetic-owner-secret";
+    const manifest=await (await worker.fetch(new Request("https://example.test/v1/admin/buyer-quote-audio",{headers:{Authorization:"Bearer synthetic-owner-secret"}}),env,ctx)).json() as any;
+    await b.save("buyer-quote-audio-warm-jobs",{state:"pending",manifest_sha256:manifest.manifest_sha256,lease_until:0,attempts:0},"current-catalog-v3");
+    await processBuyerQuoteAudioWarmQueue(env);
+    const done=await b.record("buyer-quote-audio-warm-jobs","current-catalog-v3");
+    expect(done?.state).toBe("ready");
+    expect(done?.assets.find((v:any)=>v.id==="school-fluent")).toMatchObject({cache_id:id,model:"Google Cloud Chirp3-HD-Charon"});
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls).toHaveLength(6);
   });
 
 });
