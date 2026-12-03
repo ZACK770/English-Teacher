@@ -744,3 +744,24 @@ describe("approved Start cohort",()=>{
     expect(db.sql.prepare("SELECT COUNT(*) n FROM start_intro_quotes WHERE intro=1 AND state IN ('paid','reserved')").get()).toEqual({n:50});
   });
 });
+
+it("quotes the regular Start price on phone and web after all introductory places are taken", async () => {
+  const { enableStartIntro } = await import("./start-intro-fixture");
+  enableStartIntro(db.sql);
+  for (let index = 0; index < 50; index++) {
+    const customerId = "previous-buyer-" + index;
+    await b.save("customers", { name: "Synthetic buyer", phone: "050" + String(1000200 + index) }, customerId);
+    db.sql.prepare("INSERT INTO start_intro_quotes VALUES (?, ?, 1, 'paid', datetime('now'))")
+      .run("taken-" + index, customerId);
+  }
+
+  await b.save("customers", { name: "Synthetic phone learner", phone: "0500000002" }, "cap-phone");
+  const phone = await new PaymentStore(b).create("cap-call", "cap-phone", "school-step", false, env);
+  expect(phone.amount_agorot).toBe(5900);
+
+  const response = await req("/v1/portal/checkout", { package_id: "school-step" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ amount_ils: 59, subscription: { monthly_ils: 59 } });
+  expect(calls.slice(0, 2).map(call => [call.PaymentType, call.Amount])).toEqual([["Ragil", "59"], ["HK", "59"]]);
+  expect(db.sql.prepare("SELECT count(*) AS n FROM start_intro_quotes WHERE intro = 1").get()).toEqual({ n: 50 });
+});
