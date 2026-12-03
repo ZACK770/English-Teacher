@@ -13,7 +13,7 @@ import { isProDomain } from "../../../cloudflare/src/pro-access";
 import "./portal.css";
 import "./landing.css";
 import { FREE_TIER_TEXT, MONTHLY_TERMS, MASTERY_GUARANTEE } from "../../pricing";
-import { type PublicPricingPlan, publicPricingPlans } from "../../planPresentation";
+import { type PublicPricingPlan, hasStartIntro, publicPricingPlans, vatPrice } from "../../planPresentation";
 import { LandingPlanCard } from "./LandingPlanCard";
 
 const faq = [
@@ -69,6 +69,7 @@ export function SpeakoolLanding() {
     return () => { disposed = true; window.removeEventListener("popstate", resume); };
   }, [learn]);
   const tel = "tel:" + PHONE_LINE.replace(/-/g, "");
+  const startPromo = pricing?.find(hasStartIntro);
   const [domain, setDomain] = useState(0);
   const progress = domains[domain];
   useEffect(() => {
@@ -111,6 +112,7 @@ export function SpeakoolLanding() {
         <div className="sk-land-hero-copy">
           <h1 id="landing-heading">פשוט לדבר <span>באנגלית.</span></h1>
           <p className="sk-land-lede">שיעור ראשון בחינם עם מורה AI.<br />בלי כרטיס אשראי.</p>
+          {startPromo && <p><strong>מבצע סטארט: {vatPrice(startPromo.first_month_price_ils!)} לחודש הראשון לזכאים.</strong> {startPromo.minutes} דקות בכל חודש, גם בהמשך ב־{vatPrice(startPromo.price_ils)} לחודש. ל־50 המצטרפים החדשים הראשונים הזכאים, בכפוף לזמינות. <a href="#plans">למחירון ולבדיקת זכאות</a></p>}
           <div className="sk-land-hero-actions"><button ref={heroButton} type="button" className="sk-primary" onClick={e => openEntry("trial", e.currentTarget)}>להתנסות בחינם <ArrowLeft aria-hidden="true" size={19} /></button><a href={tel}>לחייג בעצמי</a></div>
         </div>
         <div className="sk-land-hero-art" aria-hidden="true">

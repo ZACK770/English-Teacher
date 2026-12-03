@@ -9,7 +9,7 @@ import { checkoutPaymentTerms, planMinutesText } from "../../planPresentation";
 type Step = { kind: "charge" | "keva"; id: string };
 type Order = {
   id: string; state: string; package_name: string; minutes: number; validity_days: number; amount_ils: number; installments: number;
-  billing?: string; duration_months?: number;
+  billing?: string; duration_months?: number | null;
   subscription: { id: string; state: string; monthly_ils: number; next_date: string; verify_keva_id?: string } | null; steps: Step[]; iframe_url: string;
 };
 
