@@ -10,7 +10,7 @@ import { buildSystemInstruction, controlsFromSettings } from "../src/controls";
 import { type Env, settings } from "../src/env";
 import { ownedLessonRecap, applyLearnerControls, materialsKind, saveIntake, TeacherSchema, teachersKind } from "../src/learner";
 import { ProgressStore } from "../src/progress";
-import { handleCallback, markQuickIntro, quickOpening, runtimeContext, startSchool } from "../src/pbx";
+import { handleCallback, markQuickIntro, quickOpening, runtimeContext, startSchool, SCHOOL_MODE_NO_COURSE, SCHOOL_MODE_WITH_COURSE, LANGUAGES_WITHOUT_YIDDISH, TRANSLATOR_UNAVAILABLE, DEFAULT_TEACHER_ONLY, EDUCATION_NO_TEACHER } from "../src/pbx";
 import { adCampaignReport, matchesEmailReadBack, recordSalesTool, startAdEntry, wordsEmail } from "../src/ad-entry";
 import { CallSession } from "../src/call";
 import { TutorSession } from "../src/session";
@@ -642,10 +642,110 @@ it("serves root options, mode and bots routes and the quota learning key", async
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&PBXcallStatus=HANGUP")).toEqual({ type: "hangup" });
   expect(await call("options", "/2", "&isaacOptions=1")).toMatchObject({ goTo: "/2/1" });
   expect(await call("options", "/2", "&isaacOptions=2")).toMatchObject({ goTo: "/2/2" });
-  expect(await call("mode", "/2/2")).toMatchObject({ enabledKeys: "0,1,2" });
+  expect(await call("mode", "/2/2")).toMatchObject({ enabledKeys: "0,2", files:[{text:SCHOOL_MODE_NO_COURSE}] });
   expect(await call("mode", "/2/2", "&isaacMode=2")).toMatchObject({ goTo: "/7" });
   expect(await call("bots", "/6")).toMatchObject({ type: "simpleMenu", enabledKeys: "0" });
   expect(await call("bots", "/6", "&isaacBotChoice=0")).toMatchObject({ goTo: "/2" });
+});
+
+describe("truthful education IVR choices and paused Yiddish translator menu",()=>{
+  const pbx=(opts:Partial<Env>={})=>({...env,TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",...opts}) as Env;
+  const call=(e:Env,route:string,path:string,callId:string,extra:Record<string,string>={},phone="0500000001")=>handleCallback(new Request("https://x/v1/technoline/ivr/"+route+"?"+new URLSearchParams({key:"cb",PBXcallId:callId,PBXnum:"0765673575",PBXextensionPath:path,PBXphone:phone,...extra})),e,settings(e),route);
+  it("suppresses impossible course choices and rejects stale key 1 without saving it, then starts real practice on key 2",async()=>{
+    const e=pbx();
+    await b.savePreference("learner-a",{school_mode:"course",mode:"course"});
+    const first=await call(e,"mode","/2/2","mode-unavailable");
+    expect(first).toMatchObject({name:"isaacMode",enabledKeys:"0,2",files:[{text:SCHOOL_MODE_NO_COURSE}]});
+    expect(await call(e,"mode","/2/2","mode-unavailable",{isaacMode:"1"})).toMatchObject(first);
+    expect((await b.loadContext("mode-unavailable")).selected_bot).toBeUndefined();
+    expect((await b.loadContext("preferences:learner-a")).school_mode).toBe("course");
+    expect((await call(e,"school","/1","direct-fallback")).goTo).toBe("/7");
+    expect((await b.loadContext("direct-fallback")).mode).toBe("free");
+    expect((await call(e,"mode","/2/2","mode-unavailable",{isaacMode:"2"})).goTo).toBe("/7");
+    expect(await b.loadContext("preferences:learner-a")).toMatchObject({mode:"free",school_mode:"free"});
+  });
+  it("only offers an active unfinished enrolled course with an available phone teacher, not another learner's course",async()=>{
+    const e=pbx();
+    await b.save("courses",{name:"Synthetic course",active:true,bot_id:"student",lessons:[{title:"Lesson 1"}]},"course-test");
+    await b.save("enrollments",{customer_id:"learner-a",course_id:"course-test",status:"active",lesson_index:0},"enrollment-test");
+    expect(await call(e,"mode","/2/2","has-course")).toMatchObject({enabledKeys:"0,1,2",files:[{text:SCHOOL_MODE_WITH_COURSE}]});
+    expect(await call(e,"mode","/2/2","other-course",{},"0500000002")).toMatchObject({enabledKeys:"0,2"});
+    expect((await call(e,"mode","/2/2","has-course",{isaacMode:"1"})).goTo).toBe("/7");
+    expect(await b.loadContext("has-course")).toMatchObject({mode:"course",selected_bot:"student"});
+    expect(await b.loadContext("preferences:learner-a")).toMatchObject({school_mode:"course",mode:"course"});
+    await b.save("enrollments",{customer_id:"learner-a",course_id:"course-test",status:"completed",lesson_index:0},"enrollment-test");
+    expect(await call(e,"mode","/2/2","completed")).toMatchObject({enabledKeys:"0,2"});
+    expect(await call(e,"mode","/2/2","completed",{isaacMode:"1"})).toMatchObject({enabledKeys:"0,2"});
+  });
+  it.each(["course","free"] as const)("compiles the normal teacher prompt according to the actual selected routing mode: %s",async mode=>{
+    await b.save("courses",{name:"Synthetic course",active:true,bot_id:"student",lessons:[{title:"COURSE_LESSON_MARKER"}]},"course-context");
+    await b.save("enrollments",{customer_id:"learner-a",course_id:"course-context",status:"active",lesson_index:0},"enroll-context");
+    await b.savePreference("learner-a",{mode});
+    const callId="compile-"+mode;
+    await startSchool(b,progress,settings(env),callId,"learner-a");
+    vi.spyOn(GeminiLive.prototype,"connect").mockResolvedValue(undefined);
+    vi.spyOn(GeminiLive.prototype,"startGreeting").mockImplementation(()=>{});
+    vi.spyOn(GeminiLive.prototype,"addContext").mockImplementation(()=>{});
+    vi.spyOn(GeminiLive.prototype,"close").mockImplementation(()=>{});
+    const tutor=new TutorSession({send:vi.fn(),close:vi.fn()} as unknown as WebSocket,env,settings(env),"owner") as any;
+    for(const task of ["pbxToAi","aiToOutput","pacedOutput","watchdog"])vi.spyOn(tutor,task).mockResolvedValue(undefined);
+    await tutor.run(JSON.stringify({type:"start",format:"pcm16;rate=8000;ch=1",token:"test-channel",callId,caller:"0500000001"}),"student",false);
+    const system=tutor.artifact.system_instruction;
+    if(mode==="course") expect(system).toContain("COURSE_LESSON_MARKER"); else expect(system).not.toContain("COURSE_LESSON_MARKER");
+    expect(system).toContain(mode==="course"?"Caller chose a structured lesson":"Routing mode: no assigned course selected");
+  });
+  it("only offers the actual default teacher, filters disabled teachers, and does not offer lesson choices with no available teacher",async()=>{
+    const e=pbx();
+    expect(await call(e,"teachers","/2/1","teacher-default")).toMatchObject({enabledKeys:"1,0",files:[{text:DEFAULT_TEACHER_ONLY}]});
+    expect((await call(e,"teachers","/2/1","teacher-default",{isaacBotChoice:"1"})).goTo).toBe("/7");
+    db.sql.prepare("UPDATE bots SET phone_enabled=0 WHERE role='teacher'").run();
+    expect(await call(e,"teachers","/2/1","teacher-none")).toMatchObject({enabledKeys:"0",files:[{text:EDUCATION_NO_TEACHER}]});
+    expect(await call(e,"mode","/2/2","no-mode")).toMatchObject({enabledKeys:"0",files:[{text:EDUCATION_NO_TEACHER}]});
+    expect(await call(e,"mode","/2/2","no-mode",{isaacMode:"2"})).toMatchObject({enabledKeys:"0"});
+  });
+  it("removes only paused Yiddish selection, disables stale key 3, preserves other languages and returns old menu when resumed",async()=>{
+    const e=pbx({PHONE_YIDDISH_PAUSED:"on"});
+    await b.savePreference("learner-a",{language:"English"});
+    const menu=await call(e,"languages","/2/9","lang-paused");
+    expect(menu).toMatchObject({enabledKeys:"0,1,2,4,5,6,7",files:[{text:LANGUAGES_WITHOUT_YIDDISH}]});
+    const stale=await call(e,"languages","/2/9","lang-paused",{isaacLanguage:"3"});
+    expect(stale).toMatchObject(menu);
+    expect((await b.loadContext("preferences:learner-a")).language).toBe("English");
+    expect((await b.loadContext("lang-paused")).selected_bot).toBeUndefined();
+    expect((await call(e,"languages","/2/9","lang-paused",{isaacLanguage:"4"})).goTo).toBe("/7");
+    expect(await b.loadContext("lang-paused")).toMatchObject({language:"Arabic",translation_yiddish_paused:true});
+    expect((await b.loadContext("preferences:learner-a")).language).toBe("Arabic");
+    const resumed=pbx({PHONE_YIDDISH_PAUSED:"off"});
+    expect((await call(resumed,"languages","/2/9","lang-resumed")).enabledKeys).toBe("0,1,2,3,4,5,6,7");
+    expect((await call(resumed,"languages","/2/9","lang-resumed",{isaacLanguage:"3"})).goTo).toBe("/7");
+    expect(await b.loadContext("lang-resumed")).toMatchObject({language:"Yiddish",translation_yiddish_paused:false});
+  });
+  it("uses automatic Hebrew/English for a cached Yiddish target only while paused, preserves preference, rejects spoken stale selection",async()=>{
+    const e=pbx({PHONE_YIDDISH_PAUSED:"on"});
+    await b.savePreference("learner-a",{language:"Yiddish"});
+    expect((await call(e,"translator","/9","cached-yiddish")).goTo).toBe("/7");
+    expect(await b.loadContext("cached-yiddish")).toMatchObject({language:"",translation_target_was_paused:true});
+    expect((await b.loadContext("preferences:learner-a")).language).toBe("Yiddish");
+    expect(await quickOpening(b,"cached-yiddish")).toContain("תרגום ליידיש אינו זמין כרגע");
+    expect(await runtimeContext(b,"cached-yiddish")).toContain("Yiddish target-language selection is temporarily unavailable");
+    const id="cached-yiddish~synthetic";
+    await b.saveContext(id,{quick_entry:"translation",language:""});
+    const session=new TutorSession({send:vi.fn(),close:vi.fn()} as unknown as WebSocket,e,settings(e),"owner") as any;
+    session.callId=id;session.customerId="learner-a";
+    expect(await session.recordTool({name:"save_translation_language",args:{language:"Yiddish"}})).toBe(false);
+    expect((await b.loadContext("preferences:learner-a")).language).toBe("Yiddish");
+    expect(await session.recordTool({name:"save_translation_language",args:{language:"French"}})).toBe(true);
+    expect((await b.loadContext("preferences:learner-a")).language).toBe("French");
+  });
+  it("does not announce language choices or persist requested language if no phone translator exists",async()=>{
+    const e=pbx({PHONE_YIDDISH_PAUSED:"on"});
+    db.sql.prepare("UPDATE bots SET phone_enabled=0 WHERE role='translator'").run();
+    const first=await call(e,"languages","/2/9","translator-none");
+    expect(first).toMatchObject({name:"isaacLanguage",enabledKeys:"0",files:[{text:TRANSLATOR_UNAVAILABLE}]});
+    expect(await call(e,"languages","/2/9","translator-none",{isaacLanguage:"4"})).toMatchObject(first);
+    expect((await b.loadContext("preferences:learner-a")).language).toBeUndefined();
+    expect(await call(e,"translator","/9","translator-none")).toMatchObject({name:"isaacTranslation",enabledKeys:"0",files:[{text:TRANSLATOR_UNAVAILABLE}]});
+  });
 });
 
 it("restricts Channel 14 live and Patriots archive to Isaac's phone only", async () => {
