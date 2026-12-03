@@ -23,6 +23,13 @@ describe("spoken service policy", () => {
     expect(servicePolicyReply(ask, catalog(180, true), "סטארט")).toMatch(/25 שקלים.*180 דקות/s);
     expect(servicePolicyReply(ask, catalog(60), "סטארט")).not.toMatch(/25 שקלים|180 דקות/);
     expect(servicePolicyReply("כמה דקות לכל שיחה?", catalog(), "סטארט")).toContain("אין לי תקרה מאומתת");
-    expect(servicePolicyReply("כמה דקות נשאר לי?", catalog())).toContain("נתוני המנוי האישי");
+    for (const question of ["כמה דקות נשאר לי?", "כמה דקות נותרו לי?", "כמה דקות נשארו לי במנוי?"]) {
+      expect(servicePolicyReply(question, catalog(180,true), "סטארט")).toContain("נתוני המנוי האישי");
+    }
+    for (const question of ["מה המחיר של המנוי שלי?", "כמה אני אשלם?", "מתי תחייבו אותי?"]) {
+      const reply = servicePolicyReply(question, catalog(180,true), "סטארט");
+      expect(reply).toContain("לאמת את נתוני החשבון");
+      expect(reply).not.toMatch(/25|59|180/);
+    }
   });
 });

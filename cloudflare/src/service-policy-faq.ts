@@ -14,6 +14,12 @@ export function servicePolicyReply(raw: string, faq: SchoolFaq, planName?: strin
   if (!text) return;
   const plan = faq.plans.find(item => item.name === planName);
   const namedStart = /סטארט|סטרט|\bstart\b/.test(text) || planName === "סטארט";
+  // The public catalog cannot answer an individual account question, even
+  // when the caller mentioned a plan earlier in this conversation.
+  const asksBalance = /כמה (?:דקות|זמן) (?:נשאר(?:ו)?|נותר(?:ו)?) לי|(?:מה |כמה )?(?:היתרה שלי|יתרת (?:הדקות|הזמן) שלי)|כמה נשאר לי (?:במנוי|בחבילה)/.test(text);
+  if (asksBalance) return personalBalance;
+  const asksOwnCharge = /כמה (?:אני (?:משלם|משלמת|אשלם)|חייבתם אותי|ירד לי|חויבתי)|(?:מחיר|עלות|דמי מנוי|מתי).{0,35}(?:המנוי שלי|המסלול שלי|החבילה שלי|תחייבו אותי|מחייבים אותי)|מה (?:החיוב|הסכום) שלי/.test(text);
+  if (asksOwnCharge) return "כדי לברר את המחיר או את מועד החיוב במנוי שלכם צריך לאמת את נתוני החשבון ואת ההזמנה.";
   const answers: string[] = [];
   const carry = /נצבר|מצטבר|צבירה|נגרר|מתאפס|איפוס|גלגול|עוברות? (?:איתי |לי )?ל(?:חודש|תקופה)|(?:שנשאר|שנשארו|לא (?:גמרתי|ניצלתי|השתמשתי)|נותרו).{0,45}(?:חודש|תקופה|יתרה)|מה קורה (?:ל|עם )?(?:יתרת|יתרה|דקות שנשארו)|roll.?over|carry over/.test(text);
   const frequency = /כמה (?:שיחות|פעמים|אימונים|שיעורים)|(?:הגבלה|מגבלה|מוגבל).{0,20}(?:מספר|כמות) (?:השיחות|האימונים)|(?:לחייג|להתקשר|להתאמן|לתרגל) (?:שוב ושוב|כמה (?:שארצה|שאני רוצה)|יותר מפעם|פעמיים)|(?:שתי|שלוש) שיחות ביום/.test(text);
@@ -29,7 +35,6 @@ export function servicePolicyReply(raw: string, faq: SchoolFaq, planName?: strin
   }
   if (callLimit && namedStart) answers.push("אין לי תקרה מאומתת לאורך שיחה בודדת בסטארט.");
   if (carry) answers.push(readiness.cycleExpiry ? monthlyReset : "לגבי העברת דקות לתקופה הבאה, צריך לבדוק את תוקף הדקות שנרשמו למנוי שלכם.");
-  if (/כמה (?:דקות|זמן) (?:נשאר|נותר) לי|מה היתרה שלי/.test(text)) answers.push(personalBalance);
   if (!answers.length) return;
   if (/מחיר|כמה עולה|כמה זה עולה|כמה אשלם/.test(text) && plan) {
     const price = schoolFaqReply("כמה עולה מנוי " + plan.name, faq);
