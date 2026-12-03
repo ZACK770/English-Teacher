@@ -2150,6 +2150,65 @@ describe("real learner portal", () => {
     }
   });
 
+  it("keeps /7 untouched by default, shadow and public traffic, and gates owner/QA /777 by one-use context",async()=>{
+    Object.assign(env,{TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",
+      TLIVR_ROUTER_CHANNEL:"regular-router",QA_PHONE_TRIAL_CALLER:"0500000001",TLIVR_ROUTER_CANARY_CHANNEL:"canary-router"});
+    const callback=(route:string,path:string,id:string,phone="0500000001",choice:Record<string,string>={})=>handleCallback(new Request("https://x/v1/technoline/ivr/"+route+"?"+new URLSearchParams({
+      key:"cb",PBXcallId:id,PBXnum:"0765673575",PBXextensionPath:path,PBXphone:phone,...choice})),env,settings(env),route);
+    const stream=async(id:string,token:string,caller="0500000001")=>{
+      const send=vi.fn(),tutor=new TutorSession({send,close:vi.fn()} as unknown as WebSocket,env,settings(env),"owner");
+      await tutor.run(JSON.stringify({type:"start",format:"pcm16;rate=8000;ch=1",token,callId:id,caller}),null,true);
+      return send;
+    };
+    const reserve=vi.spyOn(BusinessStore.prototype,"reserveCall").mockResolvedValue({mode:"blocked",seconds:0});
+    expect(await callback("school","/1","off")).toMatchObject({goTo:"/7"});
+    expect((await b.loadContext("off")).stream_canary_admission).toBeUndefined();
+    await stream("off","canary-router");expect(reserve).not.toHaveBeenCalled();
+    await stream("off","regular-router");expect(reserve).toHaveBeenCalledOnce();reserve.mockClear();
+    env.TLIVR_STREAM_777_CANARY="shadow";
+    expect(await callback("school","/1","shadow")).toMatchObject({goTo:"/7"});
+    expect((await b.loadContext("shadow")).stream_canary_admission.mode).toBe("shadow");
+    await stream("shadow","regular-router");expect(reserve).toHaveBeenCalledOnce();reserve.mockClear();
+    // Shadow deliberately does not require a marker on existing format /7.
+    await stream("shadow-no-marker","regular-router");expect(reserve).toHaveBeenCalledOnce();reserve.mockClear();
+    env.TLIVR_STREAM_777_CANARY="on";
+    await stream("shadow","canary-router");expect(reserve).not.toHaveBeenCalled();
+    expect(await callback("school","/1","public","0500000002")).toMatchObject({goTo:"/7"});
+    expect((await b.loadContext("public")).stream_canary_admission).toBeUndefined();
+    await stream("public","regular-router","0500000002");expect(reserve).toHaveBeenCalledOnce();reserve.mockClear();
+    expect(await callback("school","/1","canary")).toMatchObject({goTo:"/777"});
+    expect((await b.loadContext("canary")).stream_canary_admission.mode).toBe("on");
+    await stream("canary","canary-router","0500000002");expect(reserve).not.toHaveBeenCalled();
+    await stream("canary","canary-router","+972500000001");expect(reserve).toHaveBeenCalledOnce();
+    expect(reserve.mock.lastCall?.[5]).toBe(true); // existing QA entitlement is still evaluated
+    expect((await b.loadContext("canary")).stream_canary_admission).toBeNull();
+    reserve.mockClear();await stream("canary","canary-router");expect(reserve).not.toHaveBeenCalled();
+    await stream("direct-777","canary-router");expect(reserve).not.toHaveBeenCalled();
+    const direct=await callback("school","/777","direct-callback");
+    expect(direct.type).toBe("hangup"); // a direct callback cannot mint a canary admission
+    expect((await b.loadContext("direct-callback")).stream_canary_admission).toBeUndefined();
+    env.TLIVR_ROUTER_CANARY_CHANNEL="regular-router";
+    expect(await callback("school","/1","same-channel")).toMatchObject({goTo:"/7"});
+    delete env.TLIVR_ROUTER_CANARY_CHANNEL;
+    expect(await callback("school","/1","missing-channel")).toMatchObject({goTo:"/7"});
+  });
+  it("canaries only the final authorized stream transition, preserving Pirsumfon and translator/teacher menu context",async()=>{
+    Object.assign(env,{TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",
+      TLIVR_ROUTER_CHANNEL:"regular-router",QA_PHONE_TRIAL_CALLER:"0500000001",TLIVR_ROUTER_CANARY_CHANNEL:"canary-router",TLIVR_STREAM_777_CANARY:"on"});
+    const call=(route:string,path:string,id:string,choice:Record<string,string>={})=>handleCallback(new Request("https://x/v1/technoline/ivr/"+route+"?"+new URLSearchParams({
+      key:"cb",PBXcallId:id,PBXnum:"0765673575",PBXextensionPath:path,PBXphone:"0500000001",...choice})),env,settings(env),route);
+    expect(Array.isArray(await call("ad","/50","ad-777"))).toBe(true);
+    expect((await b.loadContext("ad-777")).stream_canary_admission).toBeUndefined();
+    expect(await call("main","/","ad-777",{isaacMain:"1"})).toMatchObject({goTo:"/777"});
+    expect(await b.loadContext("ad-777")).toMatchObject({primary_teacher_entry:true,stream_canary_admission:{profile:"student"}});
+    expect(await call("translator","/9","translate-777")).toMatchObject({goTo:"/777"});
+    expect(await b.loadContext("translate-777")).toMatchObject({quick_entry:"translation",stream_canary_admission:{profile:"translator"}});
+    expect(await call("main","/","teacher-777",{isaacMain:"2"})).toMatchObject({goTo:"/2"});
+    expect(await call("options","/2","teacher-777",{isaacOptions:"1"})).toMatchObject({goTo:"/2/1"});
+    expect(await call("teachers","/2/1","teacher-777")).toMatchObject({type:"simpleMenu"});
+    expect(await call("teachers","/2/1","teacher-777",{isaacBotChoice:"1"})).toMatchObject({goTo:"/777"});
+    expect(await b.loadContext("teacher-777")).toMatchObject({primary_teacher_entry:true,stream_canary_admission:{profile:"student"}});
+  });
   it("opens the lesson and translator without dictating a menu phrase", async () => {
     await b.saveContext("quick-school", { quick_entry: "school" });
     await b.saveContext("quick-translation", { quick_entry: "translation" });

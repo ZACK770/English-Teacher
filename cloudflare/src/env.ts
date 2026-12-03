@@ -99,6 +99,9 @@ export interface Env {
   TLIVR_ADVANCED_CHANNEL?: string;
   TLIVR_TRANSLATOR_CHANNEL?: string;
   TLIVR_ROUTER_CHANNEL?: string;
+  TLIVR_STREAM_777_CANARY?: "off"|"shadow"|"on";
+  /** Dedicated, distinct provider channel token for owner-only /777 canary. */
+  TLIVR_ROUTER_CANARY_CHANNEL?: string;
   NEDARIM_MOSAD_ID?: string;
   NEDARIM_API_KEY?: string;
   NEDARIM_WEBHOOK_SECRET?: string;
