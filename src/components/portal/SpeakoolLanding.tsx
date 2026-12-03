@@ -45,16 +45,6 @@ export function SpeakoolLanding() {
   const heroButton = useRef<HTMLButtonElement>(null);
   const entryOpener = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    const controller = new AbortController();
-    void fetch(base + "/v1/public/packages", {cache:"no-store", signal:controller.signal}).then(async response => {
-      if (!response.ok) throw new Error("Pricing unavailable");
-      const plans = publicPricingPlans((await response.json()).items);
-      if (!plans.length) throw new Error("Pricing unavailable");
-      if (!controller.signal.aborted) { setPricing(plans); setPricingError(false); }
-    }).catch(() => { if (!controller.signal.aborted) { setPricing(null); setPricingError(true); } });
-    return () => controller.abort();
-  }, [base]);
-  useEffect(() => {
     let disposed = false;
     const resume = () => {
       if (location.pathname === learn) return;
@@ -68,6 +58,16 @@ export function SpeakoolLanding() {
     window.addEventListener("popstate", resume);
     return () => { disposed = true; window.removeEventListener("popstate", resume); };
   }, [learn]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(base + "/v1/public/packages", {cache:"no-store", signal:controller.signal}).then(async response => {
+      if (!response.ok) throw new Error("Pricing unavailable");
+      const plans = publicPricingPlans((await response.json()).items);
+      if (!plans.length) throw new Error("Pricing unavailable");
+      if (!controller.signal.aborted) { setPricing(plans); setPricingError(false); }
+    }).catch(() => { if (!controller.signal.aborted) { setPricing(null); setPricingError(true); } });
+    return () => controller.abort();
+  }, [base]);
   const tel = "tel:" + PHONE_LINE.replace(/-/g, "");
   const startPromo = pricing?.find(hasStartIntro);
   const [domain, setDomain] = useState(0);
