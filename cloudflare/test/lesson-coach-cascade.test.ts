@@ -99,6 +99,24 @@ describe("pre-generation hook in the actual CascadeLive engine", () => {
       expect(events.some(e=>e.type==="tool_call")).toBe(false);
     } finally { f.engine.close(); }
   });
+  it("plays short phone repair and requested practice changes through the existing TTS with no model round-trip or score",async()=>{
+    const phone:LessonPlan={...plan,phone_curriculum:true,topic:"everyday",vocabulary:[
+      {id:"everyday.water",text:"water",meaning_he:"מים",domain:"everyday",level:"beginner"},
+    ]};
+    const f=fixture("active",undefined,phone,"What would you like to drink?",true,true);
+    await f.engine.connect();
+    try {
+      f.engine.startGreeting("Start now"); await f.complete();
+      f.input("לא הבנתי"); const repair=await f.complete();
+      expect(f.modelRequests).toHaveLength(1);
+      expect(repair).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:"מה להזמין לשתייה?"}));
+      expect(repair.some(e=>e.type==="tool_call")).toBe(false);
+      f.input("אפשר לתרגל משהו אחר?");const switched=await f.complete();
+      expect(f.modelRequests).toHaveLength(1);
+      expect(switched).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:expect.stringContaining("תחנת רכבת")}));
+      expect(switched.some(e=>e.type==="tool_call")).toBe(false);
+    }finally{f.engine.close();}
+  });
   it("redirects explicit restricted learner topics before model generation and does not retain the rejected wording in model history",async()=>{
     const f=fixture("active",undefined,plan,"What do you like to eat?",true,true);
     await f.engine.connect();

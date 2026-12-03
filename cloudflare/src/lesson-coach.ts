@@ -3,6 +3,7 @@ import { trialConversation } from "./trial-lesson";
 import type { LessonPlan, LearningTarget } from "./learning";
 import type { SemanticInput } from "./lesson-semantic-observer";
 import { restrictedSchoolTopic } from "./school-scope";
+import { completedOrderGuidance, completedOrderReply, conciseUncertainReply, knownDirectionReply, knownRepairReply, learnerRepair, provisionalGoalReply, repairGuidance, requestedPracticeDirection, uncertainAnswerGuidance, uncertainOpenAnswer } from "./lesson-turn-repair";
 
 /**
  * Independent, local transcript monitor. Deliberately abstains on semantic ambiguity:
@@ -150,6 +151,7 @@ export class TranscriptCoach {
   private unsuccessful = 0;
   private priorUncompletedPhrase?: string;
   private learnerThread = false;
+  private consecutiveRepairs = 0;
   private readonly uncertainOccurrences = new Set<string>();
   private readonly heardTargets = new Set<string>();
   private observedEndpoints = 0;
@@ -190,6 +192,7 @@ export class TranscriptCoach {
     this.unsuccessful = 0;
     this.priorUncompletedPhrase = undefined;
     this.learnerThread = false;
+    this.consecutiveRepairs = 0;
     this.tutor = "";
   }
 
@@ -198,6 +201,13 @@ export class TranscriptCoach {
     const text = normalize(utterance.slice(0, 2000));
     if (text) { this.observedEndpoints++; for (const word of this.plan.vocabulary) if (contains(text,word.text)) this.heardTargets.add(word.id); }
     const previousTutor = this.tutor;
+    const suppliedTarget = [...previousTutor.matchAll(/["“״]([^"”״\n]{1,150})["”״]/g)]
+      .some(m=>normalize(m[1])===text) && this.plan.vocabulary.some(word=>normalize(word.text)===text);
+    const repair = suppliedTarget ? undefined : learnerRepair(utterance);
+    this.consecutiveRepairs = repair ? this.consecutiveRepairs + 1 : 0;
+    const requestedDirection = previousTutor && !contains(normalize(previousTutor),text) ? requestedPracticeDirection(utterance) : undefined;
+    const uncertain = suppliedTarget ? undefined : uncertainOpenAnswer(utterance,previousTutor);
+    const orderSuccess = completedOrderGuidance(utterance,previousTutor);
     const exercise = identifyExercise(previousTutor, this.plan.vocabulary);
     const hasTutor = !!previousTutor;
     if (this.plan.phone_curriculum && this.mode === "active") this.englishDelivery.observe(previousTutor, utterance);
@@ -235,9 +245,10 @@ export class TranscriptCoach {
             (outcome === "pace_request" ? " Speak more slowly." : outcome === "too_easy" ? " Increase the complexity of the exchange." : "");
       }
       if (this.plan.phone_curriculum && outcome === "help") {
-        instruction = this.englishDelivery.fluent
-          ? "NEXT SPOKEN TURN: briefly rephrase only the exact last misunderstood question in English, or give a short Hebrew gloss if requested. Wait; no second question, praise, agenda or new exercise."
-          : "NEXT SPOKEN TURN: give only a short Hebrew gloss or clarification of the exact last misunderstood word or question. Then pause and let the learner answer. Do not start a new exercise, supply an unrelated word, or repeat the scene.";
+        instruction = repairGuidance(repair??"meaning",this.englishDelivery.fluent,this.consecutiveRepairs>1);
+      }
+      if (this.plan.phone_curriculum && outcome === "unknown" && action === "explain" && uncertain) {
+        instruction = uncertainAnswerGuidance(uncertain,this.englishDelivery.fluent||this.advancedTrial);
       }
       const followMeaning = this.plan.phone_curriculum && outcome === "unknown" && action === "none" && hasTutor && /[a-z]/i.test(utterance) && !restrictedSchoolTopic(utterance);
       if (followMeaning) {
@@ -245,7 +256,9 @@ export class TranscriptCoach {
         // lexical matching or steer back into a word drill. The tutor still interprets it.
         instruction = "NEXT SPOKEN TURN ONLY: the exchange is already under way. Follow the learner's actual topic for this turn, even if different from a listed word. Ask one short relevant follow-up about what they said, or respond in character to a real request. If unclear, clarify once. Do not steer back to a planned scene now, even as a second unrelated question or after briefly answering. No greeting, introduction, vocabulary demand, translation quiz or recap. Aim under 15 words." + ((this.advancedTrial || this.englishDelivery.fluent) ? " English only, unless clarification in Hebrew was requested." : "");
       }
-      if (action === "follow_topic") instruction = LEARNER_THREAD_GUIDANCE;
+      if (this.plan.phone_curriculum && orderSuccess && outcome==="unknown" && action==="none") instruction=orderSuccess;
+      if (action === "follow_topic") instruction = LEARNER_THREAD_GUIDANCE +
+        (requestedDirection === "switch" ? " The learner wants a different topic but did not name one. Offer one fresh, permitted practical topic or ask one short preference question; do not resume the old one." : requestedDirection === "named" ? " Start the named permitted English-learning activity at the learner's demonstrated level; no old-scene question." : "");
       if (action === "return_topic") instruction = "The learner explicitly asked to return to the earlier practical exercise. Accept briefly and resume that scene with ONE naturally useful English question. No greeting, restart, review lecture or demand for a particular word.";
       // A target in an unclassified learner turn may be valid independent speech.
       // Never let a conservative observer's abstention disqualify it.
@@ -280,7 +293,24 @@ export class TranscriptCoach {
       };
     };
     const reset = () => { this.lastTarget = undefined; this.unsuccessful = 0; };
-    const explicit = requestPatterns.find(([, pattern]) => pattern.test(text))?.[0];
+    const explicit = requestPatterns.find(([, pattern]) => pattern.test(text))?.[0] ?? (repair ? "help" : undefined);
+    // An explicit request for a different English-learning activity is a live
+    // direction, not a grade, permanent topic change, or permission for off-scope chat.
+    if (this.plan.phone_curriculum && (this.plan.language??"en")==="en" && this.mode==="active" &&
+        requestedDirection && !restrictedSchoolTopic(utterance) && !returnToScene.test(text) &&
+        (!explicit || (explicit==="service_request" && requestedDirection==="switch"))) {
+      this.learnerThread=true; reset(); this.priorUncompletedPhrase=undefined;
+      const decision=finish("unknown","follow_topic");
+      const local=!this.englishDelivery.fluent&&!this.advancedTrial ? knownDirectionReply(requestedDirection,utterance,previousTutor):undefined;
+      return local?{...decision,recovery_reply:local}:decision;
+    }
+    if (this.plan.phone_curriculum && this.mode==="active" && uncertain && !explicit &&
+        !restrictedSchoolTopic(utterance)) {
+      reset(); this.priorUncompletedPhrase=undefined;
+      const decision=finish("unknown","explain");
+      const local=conciseUncertainReply(uncertain,this.advancedTrial||this.englishDelivery.fluent,previousTutor,utterance);
+      return this.englishDelivery.fluent?decision:{...decision,recovery_reply:local};
+    }
     if (this.plan.phone_curriculum && (this.plan.language ?? "en") === "en" && this.mode === "active") {
       const restricted = restrictedSchoolTopic(utterance);
       const returning = returnToScene.test(text);
@@ -319,12 +349,24 @@ export class TranscriptCoach {
             // the missing context, instead of letting a model restart the lesson.
             const choice = previousTutor.match(/(?:^|[.!?\n])\s*(pizza or soup|water or tea|tea or coffee|coffee or water|cake or bread)\s*\?\s*$/i)?.[1]?.toLowerCase();
             const translations: Record<string,string> = {"pizza or soup":"פיצה או מרק?","water or tea":"מים או תה?","tea or coffee":"תה או קפה?","coffee or water":"קפה או מים?","cake or bread":"עוגה או לחם?"};
-            if (choice && translations[choice]) return {...finish("help","explain","Clarify only the last short choice and wait."), recovery_reply:translations[choice]};
+            if (choice && translations[choice] && repair!=="hearing" && this.consecutiveRepairs===1) return {...finish("help","explain","Clarify only the last short choice and wait."), recovery_reply:translations[choice]};
+          }
+          if (this.plan.phone_curriculum && this.mode==="active") {
+            reset();
+            const decision=finish("help","explain");
+            const local=!this.englishDelivery.fluent&&!this.advancedTrial&&!restrictedSchoolTopic(previousTutor)
+              ?knownRepairReply(repair??"meaning",this.consecutiveRepairs>1,previousTutor):undefined;
+            return local?{...decision,recovery_reply:local}:decision;
           }
           if (this.advancedTrial || this.englishDelivery.fluent) return finish("help", "explain", "Clarify the sentence.");
           break;
         }
       }
+    }
+    if (this.plan.phone_curriculum && this.mode==="active" && !this.englishDelivery.fluent &&
+        !explicit && this.englishDelivery.hasProvisionalEvidence && !restrictedSchoolTopic(utterance)) {
+      const local=provisionalGoalReply(utterance);
+      if(local){reset();return {...finish("unknown"),recovery_reply:local};}
     }
     // Two consecutive demands for the same full phrase, even when the phrase is
     // not an assigned vocabulary target, should not trap the learner in a quiz.
@@ -377,6 +419,11 @@ export class TranscriptCoach {
         this.semanticCandidate = { tutor: previousTutor, learner: utterance, mode: this.plan.conversation_mode, correction: this.plan.correction_policy };
       }
       reset();
+      if (this.plan.phone_curriculum && this.mode==="active" && !this.englishDelivery.fluent && !explicit &&
+          !restrictedSchoolTopic(utterance) && orderSuccess) {
+        const local=completedOrderReply(utterance,previousTutor);
+        if (local) return {...finish("unknown"),recovery_reply:local};
+      }
       return explicit === "help"
         ? finish("help", "explain", "Briefly explain the actual question in Hebrew if known, then give a reachable English practice prompt.")
         : finish("unknown");
