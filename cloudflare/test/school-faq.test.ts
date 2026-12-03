@@ -54,8 +54,8 @@ describe("verified school service FAQ", () => {
     expect(promo).toContain("25 שקלים");
     expect(promo).toContain("59 שקלים");
     expect(promo).toContain("180 דקות");
-    expect(promo).toContain("50 מצטרפים");
-    expect(promo).toContain("נבדקים בעת ההצטרפות");
+    expect(promo).toContain("50 המקומות");
+    expect(promo).toContain("יימסר לפני אישור התשלום");
     for (const text of ["כמה דקות מקבלים?", "מה מקבלים במנוי?", "כמה זמן אני מקבל בחודש?"]) {
       const answer=schoolFaqReply(text,faq);
       expect(answer,text).toContain("180 דקות"); expect(answer,text).toContain("200 דקות"); expect(answer,text).toContain("300 דקות");
@@ -73,4 +73,16 @@ describe("verified school service FAQ", () => {
     expect(offline).toContain("אין צורך למסור פרטי אשראי");
     expect(schoolFaqReply("איך מבטלים מנוי?",catalog)).toContain("בכל עת");
   });
+});
+
+it("describes a first redemption of this cohort without falsely excluding historic learners", async()=>{
+  const {verifiedStartIntro,schoolFaqCatalog}=await import("../src/school-faq");
+  const {PRICING_PACKAGES}=await import("../../src/pricing");
+  const faq=schoolFaqCatalog(PRICING_PACKAGES.map(p=>p.id==="school-step"?{...p,minutes:180,monthly_minutes:180}:p),true,true);
+  const text=verifiedStartIntro(faq);
+  expect(text).toContain("במימוש ראשון של המבצע");
+  expect(text).toContain("50 המקומות");
+  expect(text).not.toContain("למצטרפים לראשונה");
+  expect(text).not.toContain("זכאות אישית");
+  expect(verifiedStartIntro({...faq,startIntroAvailable:false})).toBeUndefined();
 });
