@@ -368,7 +368,9 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
     const { customer } = await suppressVerifiedCaller(env, p.PBXphone);
     const result = contactOptOutConfirmation();
-    if (optionsOptOut && !(await b.loadContext(callId)).offer_call) withRecordedAudio(result[0], s.publicBaseUrl, true);
+    if (optionsOptOut && await b.loadContext(callId).then(context => !context.offer_call).catch(() => false)) {
+      withRecordedAudio(result[0], s.publicBaseUrl, true);
+    }
     await b.save("ivr-events", { call_id: callId, customer_id: customer, route, extension: path,
       input: optionsOptOut ? { isaacOptions: "9" } : legacyOfferOptOut ? { isaacOffer: "9" } : {}, action: "contact-opt-out", output: result, finished: false, latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
       .catch(() => console.warn("Technoline IVR opt-out event could not be saved"));
@@ -491,7 +493,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   }
   const inboundServiceAudio = !offerContext.offer_call && (
     route === "service" || route === "sales" && path === extensionPath(s.projectPath, "/3") ||
-    ["main", "options", "quota", "teachers", "mode", "languages", "translator", "start-translation"].includes(route)
+    ["main", "options", "quota", "teachers", "mode", "basic", "advanced", "languages", "translator", "start-translation"].includes(route)
   );
   const fixedOptions = "לבחירת מורה הקישו אחת. לבחירת סוג השיעור הקישו שתיים. לחבילות ותשלום הקישו שלוש. לשירות הלקוחות הקישו ארבע. לחזרה הקישו אפס.";
   const fixedThanks = "ההודעה נשמרה, תודה. לחזרה הקישו אפס. לסיום הקישו אחת.";
