@@ -465,8 +465,8 @@ export class CallSession {
       // Resolve a server-issued service admission before constructing a tutor.
       // Buffer subsequent frames behind this short routing promise so no
       // audio or close event is raced into the wrong persona/session.
-      const ready = (async () => {
-        if (shared && !isPilot) {
+      const newTutor = () => new TutorSession(server, callEnv, s, this.ctx.id.toString(), request.headers.get("Authorization"), undefined, cascade);
+      const ready = shared && !isPilot ? (async () => {
           const start = parseStartFrame(raw, s.routerChannels);
           const choice = await consumeServiceVoiceAdmission(callEnv,start);
           if (choice.kind !== "none") {
@@ -480,9 +480,8 @@ export class CallSession {
             }
             return new ServiceVoiceSession(server,callEnv,s,this.ctx.id.toString(),start,choice.admission);
           }
-        }
-        return expired ? null : new TutorSession(server, callEnv, s, this.ctx.id.toString(), request.headers.get("Authorization"), undefined, cascade);
-      })().then(session=>{this.session=session;return session;});
+        return expired ? null : newTutor();
+      })().then(session => { this.session = session; return session; }) : Promise.resolve(this.session = newTutor());
       incoming = ready.then(()=>{});
       this.ctx.waitUntil(ready.then(session=>session?.run(raw,profile,shared)).catch(()=>{
         try { server.close(1011,"Call failed"); } catch { /* peer closed */ }
