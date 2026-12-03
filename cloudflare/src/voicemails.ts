@@ -174,8 +174,9 @@ export async function dispatchVoicemails(env: Env) {
 export async function listVoicemails(env: Env, before: string | null, customerId: string | null = null) {
   if (before && !/^[a-f0-9]{64}$/.test(before)) throw new HttpError(400, "בקשה לא תקינה");
   const { results } = await env.DB.prepare(`SELECT v.id,c.id AS customer_id,v.created_at,v.duration_seconds,v.audio_ready,v.status,v.transcript,
-    c.name AS customer_name,c.primary_phone AS phone
+    c.name AS customer_name,c.primary_phone AS phone,json_extract(care.body,'$.closed') AS care_closed_at
     FROM ivr_voicemails v LEFT JOIN customers c ON c.id=v.customer_id
+    LEFT JOIN console_records care ON care.kind='crm-care' AND care.id='voicemail:'||v.id
     WHERE (? IS NULL OR v.customer_id=?) AND (? IS NULL OR (v.created_at,v.id) < (SELECT created_at,id FROM ivr_voicemails WHERE id=?))
     ORDER BY v.created_at DESC,v.id DESC LIMIT 51`).bind(customerId, customerId, before, before).all<{ id: string }>();
   const items = results.slice(0, 50);

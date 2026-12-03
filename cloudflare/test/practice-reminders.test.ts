@@ -221,6 +221,14 @@ describe("scheduled practice pings", () => {
     expect(events()).toEqual([{ day: "2026-06-14", status: "skipped_practiced", sent_at: null }]);
     expect(fetch).not.toHaveBeenCalled();
   });
+  it("does not send a previously opted-in reminder after a contact suppression", async () => {
+    env.REMINDERS_MODE = "live";
+    sql.prepare("INSERT INTO contact_suppressions(kind,subject,requested_at,actor) VALUES ('customer','learner',?,'staff')").run(now.toISOString());
+    await dispatchPracticeReminders(env, now);
+    expect(events()).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await savePracticeReminder(db,"learner","7",now)).toBe(false);
+  });
   it("sends a ring-only campaign below threshold, once despite concurrent cron runs", async () => {
     env.REMINDERS_MODE = "live";
     await recordPractice(db, "learner", 119, now);

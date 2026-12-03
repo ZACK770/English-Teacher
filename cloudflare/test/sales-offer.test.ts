@@ -658,6 +658,12 @@ describe("sales offers", () => {
     await selectSalesOffers(env);
     expect(sql.prepare("SELECT * FROM callback_requests").all()).toHaveLength(0);
   });
+  it("does not queue or dispatch an offer after a recorded contact suppression", async () => {
+    sql.prepare("INSERT INTO contact_suppressions(kind,subject,requested_at,actor) VALUES ('customer','learner',?,'staff')").run(now.toISOString());
+    await selectSalesOffers(env);
+    expect(sql.prepare("SELECT * FROM callback_requests").all()).toHaveLength(0);
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
   it("binds an answered offer to its call, with a single accounted gift", async () => {
     await answered();
     expect(await b.loadContext("call")).toMatchObject({ offer_call: offerId });
@@ -701,11 +707,11 @@ describe("sales offers", () => {
     expect(sql.prepare("SELECT state,json_extract(snapshot,'$.test_payment') AS test FROM payment_orders").get())
       .toEqual({ state: "selected", test: null });
   });
-  it.each([30, 45, 119])("attributes provider retries answered %s minutes after campaign submission", async minutes => {
+  it.each([30, 45, 119])("attributes voluntary return calls %s minutes after single-attempt campaign submission", async minutes => {
     await selectSalesOffers(env);
     await dispatchCallbacks(env);
     const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]!.body));
-    expect(body).toMatchObject({ dialRetries: 2, betweenRetries: 15 });
+    expect(body).toMatchObject({ dialRetries: 0, betweenRetries: 15 });
     vi.setSystemTime(new Date(+now + minutes * 60000));
     await enterSalesOffer(b, env, "retry-call", "learner");
     expect(await b.loadContext("retry-call")).toMatchObject({ offer_call: offerId });

@@ -27,6 +27,7 @@ interface Voicemail {
   status: string;
   audio_ready: number;
   transcript: string | null;
+  care_closed_at?: string | null;
 }
 
 export function VoicemailInbox({ customerId }: { customerId?: string }) {
@@ -63,6 +64,9 @@ export function VoicemailInbox({ customerId }: { customerId?: string }) {
   }, [customerId]);
 
   useEffect(() => { void load(); return () => listRequest.current?.abort(); }, [load]);
+  useEffect(() => {
+    if (location.hash.startsWith("#voicemail-") && !busy) document.getElementById(location.hash.slice(1))?.scrollIntoView({block:"start"});
+  }, [items, busy]);
 
   return <section className="crm-notes crm-voicemails" id={customerId ? 'customer-messages' : undefined}>
     <div className="crm-between">
@@ -76,13 +80,14 @@ export function VoicemailInbox({ customerId }: { customerId?: string }) {
       const name = item.customer_name || item.phone || 'מתקשר ללא זיהוי';
       const customerPath = item.customer_id ? apiPrefix + '/dashboard/crm/' + encodeURIComponent(item.customer_id) : '';
       const audioPath = `${endpoint}/${item.id}/audio`;
-      return <article className="crm-call" key={item.id}>
+      return <article className="crm-call" key={item.id} id={"voicemail-"+item.id}>
         <div className="crm-between">
           <div><strong>{!customerId && customerPath ? <a className="crm-customer-link" href={customerPath + '#customer-messages'}>{name}</a> : name}</strong>
             {item.customer_name && item.phone && <> · <bdi>{item.phone}</bdi></>}</div>
           <time className="crm-muted" dateTime={item.created_at}>{date.format(new Date(item.created_at))}{item.duration_seconds ? ` · ${item.duration_seconds} שניות` : ''}</time>
         </div>
-        <span className="crm-chip">{statusLabels[item.status] || 'מצב לא ידוע'}</span>
+        <div className="crm-actions"><span className="crm-chip">{statusLabels[item.status] || 'מצב לא ידוע'}</span>
+          {item.customer_id && item.status !== 'no_speech' && <span className="crm-chip">{item.care_closed_at ? 'הטיפול הושלם' : 'ממתינה לטיפול'}</span>}</div>
         {item.transcript && <p className="crm-message-text" dir="auto">{item.transcript}</p>}
         {item.audio_ready === 1 && (playing === item.id
           ? <div className="crm-actions"><audio controls autoPlay src={audioPath} aria-label="הודעה קולית" onError={() => setError('ההקלטה אינה זמינה כרגע.')} /><a className="crm-button" href={audioPath} download>הורדת הקלטה</a></div>

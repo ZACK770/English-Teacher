@@ -4,6 +4,7 @@ import { type Env, HttpError, extensionPath, nowIso } from "./env";
 import { ExistingMonthlyEnrollmentError, monthlyEnrollmentMessage, PaymentStore, paymentResponse } from "./payments";
 import { SCHOOL_FREE_POLICY } from "../../src/pricing";
 import { isQaCustomer, qaCustomerSql } from "./qa-customers";
+import { CONTACT_SUPPRESSED, isContactSuppressed, suppressedContactSql } from "./contact-suppression";
 import { offerMenu, recordedOfferMenu, SALES_OFFER_CAP_SQL, SALES_OFFER_PACKAGE } from "./sales-offer-product";
 import { withFailureRecording } from "./phone-audio";
 import { HANUKKAH_AD, HANUKKAH_PACKAGE, MONTH_AD } from "./phone-promotion-copy";
@@ -95,6 +96,7 @@ export const ROLLING_SALES_OFFER_CANDIDATES_SQL = `WITH
     AND h.last_call<=julianday(?1)-1
     AND length(ph.phone) BETWEEN 8 AND 15 AND ph.phone NOT GLOB '*[^0-9]*' AND ph.phone GLOB '*[1-9]*'
     AND NOT ${qaCustomerSql("h.customer_id")}
+    AND NOT ${suppressedContactSql("ph.phone","h.customer_id")}
     AND NOT ${rollingBuyerSql("h.customer_id")}
     AND ph.phone NOT IN (SELECT value FROM json_each(?2))
     AND NOT EXISTS(SELECT 1 FROM console_records o
@@ -145,7 +147,7 @@ function scheduleAt(at: Date) {
 
 async function queueOffer(b: BusinessStore, env: Env, customerId: string, phone: string, droppedAt: string, schedule: { at: string; expires: string }, now: Date, rolling = false) {
   if (!await b.db.prepare(`SELECT 1 WHERE ${SALES_OFFER_CAP_SQL}`).first()) return null;
-  if (await isQaCustomer(b.db, customerId)) return null;
+  if (await isQaCustomer(b.db, customerId) || await isContactSuppressed(b.db, phone, customerId)) return null;
   const test = salesOfferTestPhone(env, phone);
   if (!salesOfferAllowed(env, phone) || !test && await customerBought(b, customerId, now.toISOString())) return null;
   const id = test ? `sales-offer:test:${customerId}:${schedule.at}` : "sales-offer:" + customerId;
@@ -239,6 +241,7 @@ export async function selectSalesOffers(env: Env, now = new Date()) {
     SELECT t.customer_id,t.dropped_at,ph.phone FROM candidates t JOIN customer_phones ph ON ph.customer_id=t.customer_id
     WHERE length(ph.phone) BETWEEN 8 AND 15 AND ph.phone NOT GLOB '*[^0-9]*' AND ph.phone GLOB '*[1-9]*'
     AND NOT ${qaCustomerSql("t.customer_id")}
+    AND NOT ${suppressedContactSql("ph.phone","t.customer_id")}
     AND (?6='on' OR ph.phone IN (SELECT value FROM json_each(?5)))
     AND (ph.phone IN (SELECT value FROM json_each(?4)) OR (
       NOT ${buyerSql("t.customer_id", "?1")} AND NOT EXISTS(
@@ -256,6 +259,7 @@ export async function salesOfferDialError(env: Env, id: string, phone: string, n
   const b = new BusinessStore(env.DB);
   const offer = await b.record("sales-offers", id);
   if (offer && await isQaCustomer(b.db, offer.customer_id)) return "QA test customer excluded";
+  if (await isContactSuppressed(b.db, phone, offer?.customer_id)) return CONTACT_SUPPRESSED;
   if (!salesOfferAllowed(env, phone)) return "Sales offer gate disabled for phone";
   const statuses = returning ? ["queued", "dialed", "answered", "offered", "accepted", "declined"] : ["queued", "dialed"];
   if (!offer || offer.phone !== normalizePhone(phone) || !statuses.includes(offer.status) || offer.expires_at <= now.toISOString()) return "Sales offer unavailable or expired";
@@ -301,7 +305,7 @@ export async function enterSalesOffer(b: BusinessStore, env: Env, callId: string
 export async function offerGift(b: BusinessStore, env: Env, offerId: string, customerId: string, callId: string) {
   const offer = await b.record("sales-offers", offerId);
   if (!offer || offer.customer_id !== customerId || offer.status !== "answered" || offer.expires_at <= nowIso() ||
-    !salesOfferAllowed(env, offer.phone) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId)) return 0;
+    !salesOfferAllowed(env, offer.phone) || await isContactSuppressed(b.db, offer.phone, customerId) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId)) return 0;
   const minutes = Number(env.SALES_OFFER_PRACTICE_MINUTES ?? 4);
   const seconds = (Number.isFinite(minutes) && minutes > 0 ? minutes : 4) * 60;
   const result = await b.db.prepare(`INSERT OR IGNORE INTO usage_allocations(call_id,customer_id,product,receipt_id,reserved_seconds,billed_seconds,created_at)
@@ -317,7 +321,7 @@ export async function salesOfferResponse(b: BusinessStore, env: Env, base: strin
   const pay = () => paymentResponse(new PaymentStore(b), env, base, p, customerId, [SALES_OFFER_PACKAGE]);
   const offer = await b.record("sales-offers", context.offer_call);
   if (!offer || offer.customer_id !== customerId || offer.call_id !== p.PBXcallId || offer.expires_at <= nowIso() ||
-    !salesOfferAllowed(env, offer.phone) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId)) return null;
+    !salesOfferAllowed(env, offer.phone) || await isContactSuppressed(b.db, offer.phone, customerId) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId)) return null;
   if (p.PBXcallStatus === "HANGUP") {
     await new PaymentStore(b).recordPhoneHangup(p.PBXcallId, customerId);
     return { type: "hangup" };

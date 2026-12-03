@@ -14,6 +14,7 @@ import { cleanupRecordings } from "../src/recordings";
 import { isQaCustomer, isQaPhone, qaCustomerIds } from "../src/qa-customers";
 import { pingPirsumfonCaller } from "../src/pirsumfon";
 import { callWithLessonSummary, dispatchCallbacks } from "../src/callbacks";
+import { CONTACT_SUPPRESSED, isContactSuppressed } from "../src/contact-suppression";
 import { adCampaignReport } from "../src/ad-entry";
 import { syncCrm } from "../src/crm";
 import { SubscriptionStore } from "../src/subscriptions";
@@ -1164,6 +1165,89 @@ describe("CRM customer editing", () => {
     expect(await (await update({ preferred_bot: "" })).json()).toMatchObject({ preferred_bot: "" });
   });
 });
+describe("customer requests to stop automated calls", () => {
+  const path = "people/person1/contact-suppression";
+  const write = (body: object, auth = true) => worker.fetch(new Request("https://speakcall.app/v1/admin/crm/" + path, {
+    method: "POST", headers: { ...(auth ? { Authorization: "Bearer crm-test-secret" } : {}), "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }), env);
+  const queued = (id: string, phone: string, state = "queued") => insert("callback_requests", {
+    id, phone, name: "Caller", for_whom: "self", goal: "test", timing: "scheduled", source: "landing", consent_at: now, status: state,
+    attempts: 0, created_at: now, updated_at: now, next_attempt_at: "2026-06-15T09:00:00Z",
+  });
+  it("requires authenticated explicit confirmation, records a durable idempotent block and cancels queued jobs only", async () => {
+    customer();
+    const b = new BusinessStore(env.DB);
+    await b.save("learner-phone-links", { customer_id: "person1", phone: "0507654321" }, "alias");
+    customer("other","0501111111");
+    insert("customer_phones", {phone:"0501111111",customer_id:"other"});
+    await b.save("learner-phone-links", {customer_id:"person1",phone:"0501111111"}, "stale-other-alias");
+    queued("old", "0501234567");
+    queued("alias", "0507654321");
+    queued("other", "0501111111");
+    queued("history", "0501234567", "dialed");
+    await b.save("sales-offers", {customer_id:"person1",phone:"0501234567",status:"queued"},"offer");
+    await b.save("sales-offers", {customer_id:"other",phone:"0501111111",status:"queued"},"other-offer");
+    insert("practice_reminders", { customer_id: "person1", time_local: "12:00", active: 1, source: "lesson", created_at: now, updated_at: now });
+    expect((await write({confirm:true},false)).status).toBe(401);
+    expect((await write({confirm:false})).status).toBe(400);
+    expect(await (await request(path)).json()).toEqual({suppressed:false});
+    expect((await write({confirm:true})).status).toBe(200);
+    expect(await (await request(path)).json()).toEqual({suppressed:true});
+    expect(await isContactSuppressed(env.DB, "+972501234567")).toBe(true);
+    expect(await isContactSuppressed(env.DB, "0507654321")).toBe(true);
+    expect(await isContactSuppressed(env.DB, "0501111111")).toBe(false);
+    expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:3});
+    expect(sql.prepare("SELECT id,status,last_error FROM callback_requests ORDER BY id").all()).toEqual([
+      {id:"alias",status:"failed",last_error:CONTACT_SUPPRESSED}, {id:"history",status:"dialed",last_error:null},
+      {id:"old",status:"failed",last_error:CONTACT_SUPPRESSED}, {id:"other",status:"queued",last_error:null},
+    ]);
+    expect(sql.prepare("SELECT active FROM practice_reminders").get()).toEqual({active:0});
+    expect((await b.record("sales-offers","offer"))?.status).toBe("suppressed");
+    expect((await b.record("sales-offers","other-offer"))?.status).toBe("queued");
+    expect((await write({confirm:true})).status).toBe(200);
+    expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:3});
+    await b.save("learner-phone-links", { customer_id: "person1", phone: "0509999999" }, "future-alias");
+    expect(await isContactSuppressed(env.DB, "0509999999")).toBe(true);
+  });
+  it("never calls a suppressed number, including future queued jobs and Pirsumfon/summary", async () => {
+    customer();
+    expect((await write({confirm:true})).status).toBe(200);
+    Object.assign(env, { TLIVR_SYSTEM_API_KEY:"test", TLIVR_CALLBACK_EXTENSION_ID:"123", TLIVR_SYSTEM_PHONE:"0765673575", GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"{}" });
+    const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
+    const audio = vi.fn().mockResolvedValue(new Uint8Array(100000));
+    vi.useFakeTimers({toFake:["Date"]}).setSystemTime(new Date("2026-06-15T10:00:00Z"));
+    try {
+      queued("future", "0501234567");
+      expect(await dispatchCallbacks(env)).toMatchObject({sent:0});
+      expect(sql.prepare("SELECT status,last_error FROM callback_requests WHERE id='future'").get()).toEqual({status:"failed",last_error:CONTACT_SUPPRESSED});
+      await pingPirsumfonCaller(env,"never-ping","0501234567");
+      expect(await callWithLessonSummary(env,"0501234567","never-summary",audio,new Date())).toBe(false);
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(audio).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+});
+
+it("surfaces non-silent voicemail as a distinct stable service task and retains explicit completion", async () => {
+  customer();
+  const id = "a".repeat(64);
+  for (const [vm,status] of [[id,"ready"],["b".repeat(64),"no_speech"],["c".repeat(64),"transcription_failed"]]) {
+    insert("ivr_voicemails", { id:vm, system_phone:"system", file_id:vm, customer_id:"person1", caller_key:"hash", created_at:"2025-01-01T10:00:00Z", intake_day:"2025-01-01", status });
+  }
+  const list = await (await request("care")).json() as any[];
+  expect(list.map(item=>item.id).sort()).toEqual(["voicemail:"+id,"voicemail:"+"c".repeat(64)].sort());
+  expect(await (await request("care/person1")).json()).toHaveLength(2);
+  expect(sql.prepare("SELECT COUNT(*) n FROM console_records WHERE kind='crm-care'").get()).toEqual({n:0});
+  const completion = await worker.fetch(new Request("https://speakcall.app/v1/admin/crm/care/person1", {
+    method:"POST",headers:{Authorization:"Bearer crm-test-secret","Content-Type":"application/json"},
+    body:JSON.stringify({action:"close",id:"voicemail:"+id,title:"טופל"})
+  }),env);
+  expect(completion.status).toBe(200);
+  expect(await (await request("care")).json()).toHaveLength(1);
+  expect(await (await request("care/person1")).json()).toEqual(expect.arrayContaining([expect.objectContaining({id:"voicemail:"+id,closed:expect.any(String),outcome:"טופל"})]));
+  expect(await (await request("voicemails?customer_id=person1")).json()).toMatchObject({items:expect.arrayContaining([expect.objectContaining({id,status:"ready",care_closed_at:expect.any(String)})])});
+});
+
 it("keeps internal notes off the queue and records completion without dispatching calls", async () => {
   customer();
   const path = "care/person1";
