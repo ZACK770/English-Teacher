@@ -282,9 +282,11 @@ export class CheckoutStore {
     const now = nowIso();
     const confirmedAt = providerTime(data.TransactionTime);
     const chargedAt = confirmedAt || providerDay(data.TransactionTime) || now;
-    const cancellationObservedAt=confirmedAt || (providerDay(data.TransactionTime)?providerTime(String(data.TransactionTime)+" 23:59:59"):"") || now;
+    const dayOnly=providerDay(data.TransactionTime);
+    const cancellationObservedAt=confirmedAt || (dayOnly?providerTime(String(data.TransactionTime)+" 23:59:59"):"") || now;
+    const cancellationEarliestAt=confirmedAt || (dayOnly?providerTime(String(data.TransactionTime)+" 00:00:00"):"") || null;
     const checkCancellation=()=>cancellationChargeConflict(this.db,{customerId:sub.customer_id,standingId:sub.id,firstOrderId:sub.first_order_id,
-      transactionId,amountAgorot:amount,chargedAt:cancellationObservedAt,confirmedAt,now});
+      transactionId,amountAgorot:amount,chargedAt:cancellationObservedAt,earliestAt:cancellationEarliestAt,confirmedAt,now});
     if (await checkCancellation()) return {review:true};
     if (sub.state === "cancelled") throw new Error("Subscription is not renewable");
     if ((sub.last_refusal_at && (!confirmedAt || confirmedAt <= sub.last_refusal_at)) ||
@@ -313,7 +315,7 @@ export class CheckoutStore {
       : ddmmyyyy(new Date(Date.now()+30*86400_000));
     let renewed:Record<string,any>;
     try { renewed = await subscriptions.recordRenewal(sub.entitlement_id, now, reference, { amountAgorot: amount, vatRate: (await this.business.economics()).vat_rate,
-      policyAt:chargedAt,cancellationObservedAt, keva: { id: sub.id, confirmedAt: confirmedAt || null }, statements: [
+      policyAt:chargedAt,cancellationObservedAt,cancellationEarliestAt, keva: { id: sub.id, confirmedAt: confirmedAt || null }, statements: [
       ...(amount === expected ? [] : [this.db.prepare("INSERT OR IGNORE INTO payment_issues(id,order_id,kind,message,created_at) VALUES (?,?,?,?,?)").bind((await sha256Hex("subscription_amount_difference:" + reference)).slice(0, 32), sub.first_order_id, "subscription_amount_difference", `הפרש גבייה במנוי: נדרש ${expected / 100} ₪, חויב ${amount / 100} ₪, יתרה להסדרה ${(expected - amount) / 100} ₪`, now)]),
       this.db.prepare("UPDATE standing_orders SET state='active',last_charge_at=?,last_refusal_at=NULL,next_date=?,updated_at=? WHERE id=?").bind(chargedAt, nextDate, now, sub.id),
       this.db.prepare("INSERT INTO console_audit(action,entity_id,created_at) VALUES (?,?,?)").bind("payment:keva_charge", sub.id, now),
