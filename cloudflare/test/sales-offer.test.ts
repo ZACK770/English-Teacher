@@ -33,7 +33,7 @@ beforeEach(async () => {
     },
     async batch(statements: any[]) { return Promise.all(statements.map(s => s.all())); },
   } as unknown as D1Database;
-  env = { DB: db, SALES_OFFER_MODE: "on", TLIVR_SYSTEM_API_KEY: "test", TLIVR_CALLBACK_EXTENSION_ID: "123" } as Env;
+  env = { DB: db, SALES_OFFER_MODE: "on", SALES_OFFER_OUTBOUND_MODE: "on", TLIVR_SYSTEM_API_KEY: "test", TLIVR_CALLBACK_EXTENSION_ID: "123" } as Env;
   b = new BusinessStore(db);
   await b.save("customers", { name: "Learner", phone: "0501111111" }, "learner");
   await b.save("ivr-events", { customer_id: "learner", route: "sales" }, "event");
@@ -64,6 +64,74 @@ function freeUsage(product: string, billed: number | null, reserved = billed ?? 
   sql.prepare("INSERT INTO usage_allocations(call_id,customer_id,product,reserved_seconds,billed_seconds,created_at) VALUES (?,'learner',?,?,?,?)")
     .run(id, product, reserved, billed, date);
 }
+
+describe("outbound sales approval gate", () => {
+  it.each([undefined, "off"] as const)("does not enqueue offers with outbound mode %s even if sales mode is on", async mode => {
+    env.SALES_OFFER_OUTBOUND_MODE = mode;
+    env.SALES_OFFER_TEST_PHONES = "0501111111";
+    env.SALES_OFFER_TEST_AT = new Date(+now + 60_000).toISOString();
+    await selectSalesOffers(env);
+    await expect(queueTestSalesOffer(env, "0501111111", new Date(+now + 60_000))).rejects.toMatchObject({ status:403 });
+    expect(sql.prepare("SELECT * FROM callback_requests").all()).toEqual([]);
+    expect(await b.list("sales-offers")).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "off"] as const)("holds queued offers without blocking a consented form callback, mode %s", async mode => {
+    await selectSalesOffers(env);
+    const before = sql.prepare("SELECT * FROM callback_requests WHERE id=?").get(offerId);
+    expect(before).toMatchObject({ source:"sales_offer", status:"queued", attempts:0 });
+    const offerBefore = await b.record("sales-offers", offerId);
+    env.SALES_OFFER_OUTBOUND_MODE = mode;
+    const request = new Request("https://example.test", { method:"POST", body:JSON.stringify({
+      name:"Learner",phone:"0501111111",for_whom:"self",timing:"scheduled",consent:true,source:"landing",
+    }) });
+    const response = await submitCallback(request,env);
+    const {id} = await response.json() as {id:string};
+    expect(response.status).toBe(201);
+    sql.prepare("UPDATE callback_requests SET next_attempt_at=? WHERE id=?").run(now.toISOString(), id);
+    expect(await dispatchCallbacks(env)).toEqual({sent:1,queued:1});
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(sql.prepare("SELECT status,attempts FROM callback_requests WHERE id=?").get(id)).toEqual({status:"dialed",attempts:1});
+    expect(sql.prepare("SELECT * FROM callback_requests WHERE id=?").get(offerId)).toEqual(before);
+    expect(await b.record("sales-offers", offerId)).toEqual(offerBefore);
+    expect(await salesOfferDialError(env,offerId,"0501111111",now)).toBe("Outbound sales offers paused");
+  });
+
+  it("does not rewrite overdue schedules or retry stale marketing claims while paused", async () => {
+    await selectSalesOffers(env);
+    const insert = sql.prepare(`INSERT INTO callback_requests(id,phone,name,for_whom,goal,timing,source,consent_at,status,attempts,created_at,updated_at,next_attempt_at)
+      VALUES ('stale-sales','0501111111','','self','','scheduled','sales_offer',?,'dialing',1,?,?,?)`);
+    insert.run(now.toISOString(), now.toISOString(), new Date(+now - 30*60_000).toISOString(), now.toISOString());
+    const before=sql.prepare("SELECT * FROM callback_requests ORDER BY id").all();
+    const offersBefore=await b.list("sales-offers");
+    env.SALES_OFFER_OUTBOUND_MODE="off";
+    vi.setSystemTime(new Date("2026-06-15T23:00:00Z"));
+    expect(await dispatchCallbacks(env)).toEqual({skipped:"outside calling hours"});
+    vi.setSystemTime(new Date("2026-06-16T05:00:00Z"));
+    await selectSalesOffers(env);
+    expect(await dispatchCallbacks(env)).toEqual({sent:0,queued:0});
+    expect(sql.prepare("SELECT * FROM callback_requests ORDER BY id").all()).toEqual(before);
+    expect(await b.list("sales-offers")).toEqual(offersBefore);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("preserves returning callers and fulfillment of an already dialed offer while the gate is off", async () => {
+    await selectSalesOffers(env);
+    sql.prepare("UPDATE callback_requests SET status='dialed',updated_at=?").run(now.toISOString());
+    env.SALES_OFFER_OUTBOUND_MODE="off";
+    expect(await salesOfferDialError(env,offerId,"0501111111",now,true)).toBeNull();
+    await enterSalesOffer(b,env,"return-call","learner");
+    expect(await b.loadContext("return-call")).toMatchObject({offer_call:offerId});
+    expect(await salesOfferResponse(b,env,"/",{PBXcallId:"return-call"},"learner")).toMatchObject({name:"isaacOffer"});
+    // Only simulation; no provider request or real payment is allowed in this test.
+    const create=vi.spyOn(PaymentStore.prototype,"create").mockRejectedValueOnce(new Error("unavailable"));
+    expect(await salesOfferResponse(b,env,"/",{PBXcallId:"return-call",isaacOffer:"1"},"learner")).toMatchObject({name:"isaacOfferUnavailable"});
+    expect(create).toHaveBeenCalled();
+    expect(await b.record("sales-offers",offerId)).toMatchObject({status:"accepted"});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
 
 describe("rolling sales offers", () => {
   it.each([
