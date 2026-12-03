@@ -1,3 +1,4 @@
+import { buyerQuoteSpeech } from "./buyer-quote-speech";
 import { BasicTranslator } from "./basic";
 import { BusinessStore } from "./business";
 import { concat, wav } from "./audio";
@@ -26,6 +27,7 @@ export function carryPublicSalesMenu<T extends IVRResponse>(from:IVRResponse,to:
   return isPublic(from)?markPublicSalesMenu(to):to;
 }
 const version="sales-google-tts-v1";
+const buyerRenditionVersion="sales-google-buyer-spoken-v2";
 const voice="Chirp3-HD-Charon";
 const prefix="sales-google-";
 const maxChars=1800,chunkLimit=450,maxPcmBytes=1_600_000;
@@ -56,11 +58,13 @@ function validWav(bytes:Uint8Array) {
     v.getUint16(22,true)===1&&v.getUint32(24,true)===8000&&v.getUint16(34,true)===16&&
     v.getUint32(40,true)===bytes.length-44&&(bytes.length-44)%2===0&&bytes.subarray(44).some(b=>b!==0);
 }
-async function cacheIdentity(menu:IVRResponse,text:string) {
+async function cacheIdentity(menu:IVRResponse,text:string,spoken=text) {
   // The nonce remains in the IVR callback and its state, never in the
   // narration key. Identical public quote text + keys share one rendition.
   const menuClass=buyerQuoteName.test(menu.name)?"isaacBuyerQuote":menu.name;
-  const hash=await sha256Hex(JSON.stringify([version,voice,menuClass,menu.enabledKeys,text]));
+  const hash=await sha256Hex(JSON.stringify(menuClass==="isaacBuyerQuote"
+    ?[buyerRenditionVersion,voice,menuClass,menu.enabledKeys,text,spoken]
+    :[version,voice,menuClass,menu.enabledKeys,text]));
   return {hash,id:prefix+hash};
 }
 async function hmac(secret:string, id:string, audioHash:string, expiry:number) {
@@ -112,7 +116,7 @@ async function cacheGoogleSpeech(env:Env,s:Settings, id:string,hash:string,chunk
 /** Only invoked after the authenticated exact inbound /3 callback. No
  * synthesis request blocks the IVR: the first cache miss retains original
  * authoritative text and queues a bounded Google render for next use. */
-export async function withPublicSalesGoogleAudio(result:IVRResponse,env:Env,s:Settings,ctx?:ExecutionContext) {
+export async function withPublicSalesGoogleAudio(result:IVRResponse,env:Env,s:Settings,ctx?:ExecutionContext,reviewBuyerQuote=false) {
   const secret=callbackSecret(env);
   if(env.SALES_GOOGLE_AUDIO_MODE!=="on"||!isPublic(result)||!env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON||!secret||!s.publicBaseUrl||!Array.isArray(result.files))return result;
   let base:URL;
@@ -120,16 +124,24 @@ export async function withPublicSalesGoogleAudio(result:IVRResponse,env:Env,s:Se
   const store=new BusinessStore(env.DB);
   const files=await Promise.all(result.files.map(async(file:Record<string,any>)=>{
     if(typeof file.text!=="string"||file.fileLink||file.fileId)return file;
-    const text=file.text,chunks=salesAudioChunks(text);
+    const text=file.text,buyer=buyerQuoteName.test(result.name);
+    const spoken=buyer?buyerQuoteSpeech(text):text;
+    if(!spoken)return file;
+    const chunks=salesAudioChunks(spoken);
     if(!chunks.length)return file;
     try{
-      const {id,hash}=await cacheIdentity(result,text);
+      const {id,hash}=await cacheIdentity(result,text,spoken);
       const audio=await store.getAudio(id);
       if(!audio||audio.text_hash!==hash||!validWav(audio.wav)){
         if(ctx)ctx.waitUntil(cacheGoogleSpeech(env,s,id,hash,chunks).catch(()=>{}));
         return file;
       }
       const audioHash=await sha256Hex(audio.wav);
+      // Quote amounts must be audibly reviewed, not merely rendered. A
+      // private owner QA preview may read staged bytes; live callers retain
+      // the current authoritative text unless its exact audio SHA was approved.
+      if(buyer&&!reviewBuyerQuote&&!await env.DB.prepare("SELECT 1 FROM console_records WHERE kind='buyer-quote-audio-verified' AND id=? AND json_extract(body,'$.audio_sha256')=? AND json_extract(body,'$.text_hash')=?")
+        .bind(id,audioHash,hash).first())return file;
       const expiry=Math.floor(Date.now()/1000)+tokenTtlSeconds;
       const signature=await hmac(secret,id,audioHash,expiry);
       const link=base.origin+`/v1/technoline/sales-audio/${id}/${audioHash}/${expiry}/${signature}.wav`;

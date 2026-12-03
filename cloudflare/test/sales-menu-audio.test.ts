@@ -9,6 +9,7 @@ import {markPublicSalesMenu,publicPackageForSalesAudio,salesAudioChunks,withPubl
 import {enableStartIntro} from "./start-intro-fixture";
 import worker from "../src/index";
 import {processBuyerQuoteAudioWarmQueue} from "../src/buyer-quote-audio-admin";
+import {buyerQuoteSpeech} from "../src/buyer-quote-speech";
 
 class DB {
   sql=new DatabaseSync(":memory:");
@@ -47,6 +48,17 @@ async function callback(call:string,params:Record<string,string>={}){
 }
 const count=(table:string)=>Number(db.sql.prepare("SELECT COUNT(*) AS n FROM "+table).get()?.n);
 const googleLink=(data:Record<string,any>)=>data.files.find((f:Record<string,any>)=>f.fileLink?.includes("/sales-audio/"));
+async function reviewVariants() {
+  env.ADMIN_BEARER_SECRET="synthetic-owner-secret";
+  const r=await worker.fetch(new Request("https://example.test/v1/admin/buyer-quote-audio",{headers:{Authorization:"Bearer synthetic-owner-secret"}}),env,ctx);
+  return (await r.json() as any).variants as Record<string,any>[];
+}
+async function approve(v:Record<string,any>,wrong=false) {
+  expect(v.ready).toBe(true);
+  const [, , , , id, audioHash]=new URL(v.wav).pathname.split("/");
+  await b.save("buyer-quote-audio-verified",{audio_sha256:wrong?"a".repeat(64):audioHash,text_hash:id.slice("sales-google-".length)},id);
+}
+
 
 describe("protected exact Google public sales audio",()=>{
   it("approved legacy HTTP /3 cold→warm→signed GET and HEAD, actual WAV bytes and unchanged keys",async()=>{
@@ -157,7 +169,14 @@ describe("protected exact Google public sales audio",()=>{
     expect(quote.files[0].text).toContain("25 שקלים");
     expect(googleLink(quote)).toBeUndefined();
     await Promise.all(jobs);
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls[0][0]).toBe(quote.files[0].text);
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls[0][0]).toBe(buyerQuoteSpeech(quote.files[0].text));
+    const introReview=(await reviewVariants()).find(v=>v.amount===25)!;
+    await approve(introReview,true);
+    await callback("buyer-unapproved");
+    const unapproved=await callback("buyer-unapproved",{isaacBuyerPackage:"1"});
+    expect(unapproved.files[0].text).toBe(quote.files[0].text);
+    expect(googleLink(unapproved)).toBeUndefined();
+    await approve(introReview);
     await callback("buyer-two");
     const repeat=await callback("buyer-two",{isaacBuyerPackage:"1"});
     expect(repeat.name).not.toBe(quote.name);
@@ -177,6 +196,7 @@ describe("protected exact Google public sales audio",()=>{
     expect(regular.files[0].text).toContain("59 שקלים");expect(regular.files[0].text).not.toContain("25 שקלים");
     expect(googleLink(regular)).toBeUndefined();
     await Promise.all(jobs);
+    await approve((await reviewVariants()).find(v=>v.amount===59)!);
     await callback("buyer-four");
     const regularWarm=await callback("buyer-four",{isaacBuyerPackage:"1"});
     expect(googleLink(regularWarm)).toBeTruthy();
@@ -200,6 +220,9 @@ describe("protected exact Google public sales audio",()=>{
     expect(ready.variants.every((v:any)=>v.ready)).toBe(true);
     expect(ready.variants.filter((v:any)=>v.amount!==undefined).map((v:any)=>v.amount)).toEqual([59,25,119,199,690,1490]);
     expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
+    await callback("before-review");
+    expect(googleLink(await callback("before-review",{isaacBuyerPackage:"4"}))).toBeUndefined();
+    for(const v of ready.variants)await approve(v);
     await callback("prewarmed");const actual=await callback("prewarmed",{isaacBuyerPackage:"4"});
     expect(googleLink(actual)).toBeTruthy();
     const prewarmed=ready.variants.find((v:any)=>v.id==="school-foundations");
@@ -250,7 +273,7 @@ describe("protected exact Google public sales audio",()=>{
     expect(after.files[0].text).toContain("209 שקלים");
     expect(googleLink(after)).toBeUndefined();
     await Promise.all(jobs);
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls.map(c=>c[0])).toEqual([before.files[0].text,after.files[0].text]);
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls.map(c=>c[0])).toEqual([buyerQuoteSpeech(before.files[0].text),buyerQuoteSpeech(after.files[0].text)]);
   });
 
   it("explicit private operations queue warms only the currently approved exact manifest",async()=>{
@@ -258,16 +281,16 @@ describe("protected exact Google public sales audio",()=>{
     const manifest=await (await worker.fetch(new Request("https://example.test/v1/admin/buyer-quote-audio",{
       headers:{Authorization:"Bearer synthetic-owner-secret"}
     }),env,ctx)).json() as any;
-    const requested=(hash:string)=>b.save("buyer-quote-audio-warm-jobs",{state:"pending",manifest_sha256:hash,lease_until:0,attempts:0},"current-catalog-v1");
+    const requested=(hash:string)=>b.save("buyer-quote-audio-warm-jobs",{state:"pending",manifest_sha256:hash,lease_until:0,attempts:0},"current-catalog-v2");
     await processBuyerQuoteAudioWarmQueue(env);
     expect(vi.mocked(BasicTranslator.prototype.speak)).not.toHaveBeenCalled();
     await requested("a".repeat(64));
     await processBuyerQuoteAudioWarmQueue(env);
-    expect(await b.record("buyer-quote-audio-warm-jobs","current-catalog-v1")).toMatchObject({state:"failed",failure:"catalog_changed"});
+    expect(await b.record("buyer-quote-audio-warm-jobs","current-catalog-v2")).toMatchObject({state:"failed",failure:"catalog_changed"});
     expect(vi.mocked(BasicTranslator.prototype.speak)).not.toHaveBeenCalled();
     await requested(manifest.manifest_sha256);
     await Promise.all([processBuyerQuoteAudioWarmQueue(env),processBuyerQuoteAudioWarmQueue(env)]);
-    const warmed=await b.record("buyer-quote-audio-warm-jobs","current-catalog-v1");
+    const warmed=await b.record("buyer-quote-audio-warm-jobs","current-catalog-v2");
     if(!warmed)throw new Error("Missing warm queue result");
     expect(warmed).toMatchObject({state:"ready",attempts:1,failure:""});
     expect(warmed.assets).toHaveLength(7);
@@ -276,6 +299,16 @@ describe("protected exact Google public sales audio",()=>{
     expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
     expect(count("payment_orders")).toBe(0);
     expect(count("start_intro_quotes")).toBe(0);
+  });
+
+  it("speaks exact approved amounts, durations and minutes as words; unsupported decimals retain authoritative text",()=>{
+    expect(buyerQuoteSpeech("180 דקות. 25 שקלים, 59 שקלים. כולל מע״מ.")).toBe("מאה ושמונים דקות. עשרים וחמישה שקלים, חמישים ותשעה שקלים. כולל מס ערך מוסף.");
+    expect(buyerQuoteSpeech("200 דקות, 119 שקלים.")).toBe("מאתיים דקות, מאה ותשעה עשר שקלים.");
+    expect(buyerQuoteSpeech("300 דקות, 199 שקלים.")).toBe("שלוש מאות דקות, מאה תשעים ותשעה שקלים.");
+    expect(buyerQuoteSpeech("6 חודשים, 150 דקות, 690 שקלים, עד 6 תשלומים.")).toBe("שישה חודשים, מאה וחמישים דקות, שש מאות ותשעים שקלים, עד שישה תשלומים.");
+    expect(buyerQuoteSpeech("12 חודשים, 1490 שקלים, עד 12 תשלומים.")).toBe("שנים עשר חודשים, אלף ארבע מאות ותשעים שקלים, עד שנים עשר תשלומים.");
+    expect(buyerQuoteSpeech("59.50 שקלים")).toBeNull();
+    expect(buyerQuoteSpeech("10000 שקלים")).toBeNull();
   });
 
 });
