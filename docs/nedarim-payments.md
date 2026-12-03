@@ -290,3 +290,30 @@ refusal can resolve the issue when the order reached failed. A delayed PBX-only 
 lock. A delayed PBX-only OK can still cause reconciliation but cannot initiate a
 first charge for the ended call. No automated release of ambiguous
 orders or new card charge is introduced by this change.
+
+### Report-only reconciliation of abandoned monthly enrollments
+
+The owner-only `GET /v1/admin/payments/abandoned-report` returns the latest safe
+report, and `POST` runs it without any billing or release operation (recent
+reports are reused for five minutes). The existing ten-minute scheduler also
+runs it at most daily when issued monthly phone orders older than 15 minutes
+remain unresolved and no current subscription exists.
+
+The report scans only the existing authenticated Manage3 read actions
+`GetHistoryJson`, `GetErrorLogsJson` and `GetKevaJson` from the initial cursor.
+Each source requires monotonic safe numeric IDs, present category fields and
+a short final page; the hard limit is five pages of 2,000 rows. A full final
+page, malformed row, nonadvancing cursor, failed provider call, or order that
+changed while scanning cannot establish absence. Exact `dibura-<order id>`
+category matches are counted, never inferred from names or phones. Each order
+is reported as `found`, `absent-complete`, `ambiguous`, or `error`; source proof
+includes each validated page length and ending cursor. `absent-complete` means
+no exact match in all completely read available reports, not permission to
+release a lock, retry a charge, or assume no later activity.
+
+Only sanitized `payment-abandoned-report` console records and the
+`payment:abandoned_report` audit are persisted. Raw rows, contact information,
+card data and provider credentials are not stored or returned. This report
+does not update financial records or global reconciliation cursors and never
+initiates a provider transaction. The owner must independently review evidence
+and authorize any future financial-state change separately.

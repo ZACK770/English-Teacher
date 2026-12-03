@@ -17,6 +17,7 @@ import { cleanupPortalAuth, phoneAuthStatus, portalAuth } from "./portal-auth";
 import { legalBasePath, legalPageForPath } from "../../src/legalRoutes";
 import { blogHtml, blogRoute, isBlogPath } from "../../src/blog/routes";
 import { geminiBudgetStatus } from "./gemini-budget";
+import { abandonedPaymentReportResponse, maybeRunAbandonedPaymentReport } from "./payment-abandoned-report";
 import { dispatchVoicemails } from "./voicemails";
 import { cleanupRecordings } from "./recordings";
 import { adminAuth, adminIdentity, adminOwners, audit, requireOrigin } from "./admin-auth";
@@ -98,6 +99,10 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
       if (identity.role !== "owner") throw new HttpError(403, "Forbidden");
       const report = path.endsWith("/cost") ? await callCostReport(env, url.searchParams.get("call_id") ?? "") : await callReviewReport(env);
       return Response.json(report, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (path === "/v1/admin/payments/abandoned-report") {
+      if (identity.role !== "owner") throw new HttpError(403, "Forbidden");
+      return abandonedPaymentReportResponse(request, env);
     }
     if (path === "/v1/admin/nedarim/kevas" && request.method === "GET") return listKevas(env);
     if (path === "/v1/admin/nedarim/kevas/sync" && request.method === "POST") return Response.json({ synced: await syncKevas(env, true) });
@@ -233,6 +238,9 @@ export default {
     ctx.waitUntil((async () => {
       await syncKevas(env).catch(error => console.error("Keva sync failed", error));
       if (env.NEDARIM_API_KEY) await new PaymentStore(new BusinessStore(env.DB)).reconcile(env);
+      // Do the bounded audit after ordinary reconciliation, avoiding an
+      // overlapping scheduled report scan and a stale candidate snapshot.
+      await maybeRunAbandonedPaymentReport(env).catch(() => console.warn("Abandoned payment report failed"));
     })().catch(() => console.error("Nedarim reconciliation failed")));
     ctx.waitUntil(withRuntimeSettings(env).then(async effective => {
       await selectSalesOffers(effective);
