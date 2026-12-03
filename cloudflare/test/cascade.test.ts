@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { b64encode, wav } from "../src/audio";
-import { CascadeLive } from "../src/cascade";
+import { CascadeLive, type CascadeConfig } from "../src/cascade";
 import { workersAiReply } from "../src/cascade-fallback";
 import { type Env, type Settings } from "../src/env";
 import { SessionMeter } from "../src/meter";
@@ -13,7 +13,7 @@ function sse(...chunks: object[]) {
   return new Response(chunks.map((chunk) => "data: " + JSON.stringify(chunk)).join("\n") + "\ndata: [DONE]\n");
 }
 
-function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response, ai?: Ai) {
+function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response, ai?: Ai, override?: Partial<CascadeConfig>) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = {
     accept: vi.fn(), send: vi.fn(), close: vi.fn(),
@@ -44,12 +44,13 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
         { usage: { cost: 0.00004, prompt_tokens: 100, completion_tokens: 7 } },
       );
     }
+    if(url.startsWith("https://tts-rt.soniox.com/"))return new Response(Uint8Array.of(1,0,2,0));
     if (url.startsWith("https://texttospeech.googleapis.com/")) {
       return Response.json({ audioContent: b64encode(wav(Uint8Array.of(1, 0, 2, 0), 24000)) });
     }
     return new Response(JSON.stringify({ result: { audioContent: "AQACAA==" } }) + "\n");
   }) as typeof fetch;
-  const engine = new CascadeLive({ ...config, ...(google ? { googleKey: "mock-google", voice: "he-IL-Standard-B" } : {}), interruption: adaptive ? "adaptive" : undefined, tuning }, { setup: {
+  const engine = new CascadeLive({ ...config, ...(google ? { googleKey: "mock-google", voice: "he-IL-Standard-B" } : {}), interruption: adaptive ? "adaptive" : undefined, tuning,...override }, { setup: {
     systemInstruction: { parts: [{ text: "Original teacher instructions" }] },
     tools: [{ functionDeclarations: [{ name: "record_lesson_summary", parameters: { type: "object" } }] }],
   } }, request, undefined, undefined, undefined, ai && {
@@ -557,6 +558,25 @@ describe("isolated Technoline cascade", () => {
     engine.close();
   });
 
+  it("uses Soniox TTS as the actual primary in the live cascade",async()=>{
+    const {engine,requests}=fixture(false,false,undefined,0,undefined,sse({choices:[{delta:{content:"שלום Hello!"}}]}),undefined,{speech:"soniox",voice:"Adrian",inworldKey:""});
+    await engine.connect();
+    try{
+      engine.startGreeting("שלום Hello!");
+      for(let i=0;i<12;i++){const event=await engine.next();if(event.type==="turn_complete")break;}
+      expect(requests.filter(r=>r.url.includes("tts-rt.soniox.com")).map(r=>r.body.language)).toEqual(["he","en"]);
+      expect(requests.some(r=>r.url.includes("api.inworld.ai"))).toBe(false);
+    }finally{engine.close();}
+  });
+  it("selects the full Inworld model and language tags in the live cascade",async()=>{
+    const {engine,requests}=fixture(false,false,undefined,0,undefined,sse({choices:[{delta:{content:"שלום Hello!"}}]}),undefined,{speech:"inworld",voice:"Amos",inworldModel:"inworld-tts-2",speechLanguage:"mixed"});
+    await engine.connect();
+    try{
+      engine.startGreeting("שלום Hello!");
+      for(let i=0;i<12;i++){const event=await engine.next();if(event.type==="turn_complete")break;}
+      expect(requests.find(r=>r.url.includes("api.inworld.ai"))?.body).toMatchObject({modelId:"inworld-tts-2",text:'<lang lang="he-IL">שלום </lang><lang lang="en-US">Hello!</lang>'});
+    }finally{engine.close();}
+  });
   it("sends Google Standard audio through the telephone cascade when selected", async () => {
     const { engine, requests, result } = fixture(true);
     await engine.connect();

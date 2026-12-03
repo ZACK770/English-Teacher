@@ -2,12 +2,14 @@ import { z } from "zod";
 import type { Env } from "./env";
 import { googleStandardVoices } from "./pbx-pilot-google";
 import { resolveTurnTuning, TurnTuningSchema } from "./turn-tuning";
-import { fallbackVoicesInput } from "./tts-fallback";
+import { fallbackVoicesInput, sonioxVoices } from "./tts-fallback";
 
 export const voiceMixInput = z.object({
   model: z.string().max(150).regex(/^[\w.-]+\/[\w.:-]+$/),
   voice: z.string().trim().min(1).max(100),
-  speech: z.enum(["inworld", "google"]).optional(),
+  speech: z.enum(["inworld", "google", "soniox"]).optional(),
+  inworldModel:z.enum(["inworld-tts-2-flash","inworld-tts-2"]).optional(),
+  speechLanguage:z.enum(["auto","he","en","mixed"]).optional(),
   fallbackVoices: fallbackVoicesInput.nullable().optional(),
   interruption: z.enum(["legacy", "observe", "adaptive", "adaptive_clear"]).optional(),
   endpointMs: z.preprocess(value => typeof value === "string" ? Number(value) : value,
@@ -45,6 +47,8 @@ export function resolveVoiceMix(mix: VoiceMix) {
     model: mix.model,
     voice: mix.voice,
     speech: mix.speech ?? "inworld",
+    ...(mix.inworldModel?{inworldModel:mix.inworldModel}:{}),
+    ...(mix.speechLanguage?{speechLanguage:mix.speechLanguage}:{}),
     fallbackVoices: mix.fallbackVoices ?? undefined,
     interruption: mix.interruption ?? "adaptive",
     endpointMs: mix.endpointMs ?? undefined,
@@ -56,8 +60,12 @@ export function resolveVoiceMix(mix: VoiceMix) {
 }
 
 export function voiceMixProblem(mix: VoiceMix, inworldKey?: string, googleKey?: string) {
-  if (mix.speech !== "google") return inworldKey ? null : "חסר חיבור Inworld.";
-  if (!googleStandardVoices.some(voice => voice.id === mix.voice)) return "בחר קול Google Standard מהרשימה.";
+  if (mix.speech==="soniox")return sonioxVoices.some(v=>v===mix.voice)?null:"בחר קול Soniox מהרשימה.";
+  if (mix.speech !== "google") {
+    if(mix.speechLanguage==="mixed"&&mix.inworldModel!=="inworld-tts-2")return "הקראה דו־לשונית מפורשת מחייבת Inworld TTS-2 מלא.";
+    return inworldKey ? null : "חסר חיבור Inworld.";
+  }
+  if (!googleStandardVoices.some(voice => voice.id === mix.voice)) return "בחר קול Google מהרשימה.";
   if (!googleKey) return "חסר חיבור Google Cloud Text-to-Speech.";
   return null;
 }

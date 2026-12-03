@@ -156,7 +156,7 @@ type ChannelCall={startedAt:string;speech?:SpeechMode;livePhase?:LivePhase;phase
 type Config={voice:string;compareStt?:boolean;diagnosticAudio?:boolean;speech?:SpeechMode;fallbackVoices?:FallbackVoice[];inworldKey?:string;googleKey?:string;speechLanguage?:string;inworldModel?:string;stt?:SttMode;capture?:boolean;tuning?:TurnTuning;endpointMs?:number;interruption?:PilotInterruption; token?:string; speechKey?:string; modelKey?:string; model?:string; prompt?:string; greeting?:string};
 const teacherConfig=(c:Config)=>({voice:c.voice,speech:c.speech||'yiddish',fallbackVoices:c.fallbackVoices,speechLanguage:c.speechLanguage||'auto',inworldModel:c.inworldModel||'inworld-tts-2-flash',stt:c.stt||'yiddish-tools',model:c.model||YIDDISH_MODEL,prompt:c.prompt||DEFAULT_CHANNEL_PROMPT,greeting:c.greeting||DEFAULT_GREETING,capture:c.capture!==false,compareStt:c.compareStt===true,diagnosticAudio:c.diagnosticAudio===true,tuning:resolveTurnTuning(c.tuning),endpointMs:c.endpointMs??700,interruption:c.interruption||'adaptive'});
 const DEFAULT_GREETING='שלום עליכם! איך בין דיין ייִדיש לערער. ווי גייט עס דיר היינט?';
-export const CHANNEL_MODELS=[YIDDISH_MODEL,'openai/gpt-4.1-mini','qwen/qwen3-235b-a22b-2507','openai/gpt-4.1','anthropic/claude-sonnet-4.6'];
+export const CHANNEL_MODELS=[YIDDISH_MODEL,'google/gemini-3-flash-preview','google/gemini-3.1-flash-lite','google/gemini-2.5-flash-lite','openai/gpt-4.1-mini','qwen/qwen3-235b-a22b-2507','openai/gpt-4.1','anthropic/claude-sonnet-4.6'];
 export const channelId=(value:unknown):value is string=>typeof value==='string'&&/^[a-z][a-z0-9-]{1,39}$/.test(value)&&!['pilot','router','registry'].includes(value);
 
 export class YiddishChannel {
