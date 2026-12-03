@@ -35,14 +35,14 @@ describe("daily practice", () => {
     await b.save("customers", { name: "Learner", phone: "0501111111" }, "learner");
     await new SubscriptionStore(db).create("learner", "school-step", "2026-06-01T00:00:00Z");
     sql.prepare("INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at) VALUES ('topup','learner','school-topup','school','topup',39,0,60,'2026-07-01','2026-06-14')").run();
-    expect(await b.activeSchoolPackage("learner", now.toISOString())).toMatchObject({ id: "school-step", sessions_per_week: 3, monthly_minutes: 60 });
+    expect(await b.activeSchoolPackage("learner", now.toISOString())).toMatchObject({ id: "school-step", sessions_per_week: 3, monthly_minutes: 180 });
     sql.exec("DELETE FROM sales_receipts WHERE id<>'topup'");
     expect(await b.activeSchoolPackage("learner", now.toISOString())).toMatchObject({ id: "school-step", sessions_per_week: 3 });
     sql.exec("UPDATE subscriptions SET status='expired'");
     expect(await b.activeSchoolPackage("learner", now.toISOString())).toBeNull();
     expect((await practiceSummary(db, "learner", now)).package).toBeNull();
   });
-  it.each([["school-step", 60], ["school-pace", 200], ["school-fluent", 300], ["school-foundations", 150], ["school-mastery", 150]])("grants the catalog quota for new %s purchases", async (id, minutes) => {
+  it.each([["school-step", 180], ["school-pace", 200], ["school-fluent", 300], ["school-foundations", 150], ["school-mastery", 150]])("grants the catalog quota for new %s purchases", async (id, minutes) => {
     const b = new BusinessStore(db);
     await b.save("customers", { name: "Learner", phone: "0501111111" }, "learner");
     await new SubscriptionStore(db).create("learner", String(id), "2026-06-01T00:00:00Z", id === "school-mastery" ? [{ domain: "everyday" }, { domain: "career" }] : undefined);
@@ -87,7 +87,7 @@ describe("daily practice", () => {
     const internal = await practiceInternal(db, "learner", now);
     expect(internal.package).toEqual({ id: "school-step", name: "סטארט", sessions_per_week: 3 });
     expect(internal.week).toEqual({ start: "2026-06-14", done: 1, target: 3 });
-    expect(internal.month).toEqual({ start: "2026-06-01", minutes_used: 2, minutes_quota: 60 });
+    expect(internal.month).toEqual({ start: "2026-06-01", minutes_used: 2, minutes_quota: 180 });
     expect(await practiceSummary(db, "learner", now)).not.toHaveProperty("month");
   });
   it("skips anonymous customers and rejects invalid input without writing rows", async () => {

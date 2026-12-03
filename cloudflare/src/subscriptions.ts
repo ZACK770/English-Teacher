@@ -1,3 +1,4 @@
+import { START_PACKAGE, START_MINUTES, startIntroEnabled } from "./start-intro";
 import { z } from "zod";
 import { BusinessStore, normalizedPhone } from "./business";
 import { type Env, HttpError, randomHex, sha256Hex } from "./env";
@@ -103,6 +104,7 @@ export class SubscriptionStore {
     const pausedMs = Date.parse(start) - Date.parse(addMonths(sub.started_at, sub.period_number));
     const end = shift(addMonths(sub.started_at, sub.period_number + 1), pausedMs);
     if (sub.term_months && sub.period_number >= sub.term_months + sub.extension_months) throw new Error("Term has ended");
+    const renewalMinutes = sub.plan_id === START_PACKAGE && !sub.term_months && await startIntroEnabled(this.db) ? Math.max(sub.monthly_minutes,START_MINUTES) : sub.monthly_minutes;
     try {
       const changes = await this.db.batch([
         this.db.prepare(`INSERT INTO subscription_renewals(reference,subscription_id,period_start,created_at)
@@ -110,8 +112,8 @@ export class SubscriptionStore {
           AND (?5 IS NULL OR EXISTS (SELECT 1 FROM standing_orders WHERE id=?5 AND state IN ('active','past_due')
             AND (last_refusal_at IS NULL OR last_refusal_at<?6) AND (?6 IS NULL OR last_charge_at IS NULL OR last_charge_at<?6)))),?7,?8)`)
           .bind(reference, id, sub.status, sub.current_period_end, charge?.keva?.id ?? null, charge?.keva?.confirmedAt ?? null, start, iso(at)),
-        this.db.prepare("UPDATE subscriptions SET current_period_start=?,current_period_end=?,period_number=period_number+1,status=CASE WHEN status='past_due' THEN 'active' ELSE status END,resume_status='active',updated_at=? WHERE id=? AND status=? AND current_period_end=? RETURNING id").bind(start, end, iso(at), id, sub.status, sub.current_period_end),
-        this.grantStatement({ ...sub, current_period_start: start, current_period_end: end, charge_agorot: charge?.amountAgorot, vat_rate: charge?.vatRate }, iso(at)),
+        this.db.prepare("UPDATE subscriptions SET current_period_start=?,current_period_end=?,monthly_minutes=?,period_number=period_number+1,status=CASE WHEN status='past_due' THEN 'active' ELSE status END,resume_status='active',updated_at=? WHERE id=? AND status=? AND current_period_end=? RETURNING id").bind(start, end, renewalMinutes, iso(at), id, sub.status, sub.current_period_end),
+        this.grantStatement({ ...sub, monthly_minutes:renewalMinutes, current_period_start: start, current_period_end: end, charge_agorot: charge?.amountAgorot, vat_rate: charge?.vatRate }, iso(at)),
         ...(charge?.statements ?? []),
       ]);
       if (!changes[1].results.length) throw new Error("Subscription status changed");

@@ -96,6 +96,14 @@ export async function releaseAbandonedPaymentOrders(env: Env, input: unknown) {
       env.DB.prepare(`INSERT OR IGNORE INTO console_records(kind,id,body,created_at,updated_at)
         SELECT ?,id,?,?,? FROM payment_orders WHERE id=? AND state=? AND updated_at=?`)
         .bind(RELEASE_KIND, releaseEvidence, now, now, id, RELEASED_STATE, now),
+      // The verified release permits a new attempt. Retain the same customer's
+      // intro seat because late provider evidence remains possible; do not
+      // advertise that seat to someone else. Regular claims need no seat.
+      env.DB.prepare(`UPDATE start_intro_quotes SET state=CASE intro WHEN 1 THEN 'retained' ELSE 'released' END
+        WHERE order_id=? AND state='reserved' AND EXISTS (SELECT 1 FROM payment_orders p JOIN console_records r
+          ON r.kind=? AND r.id=p.id AND json_extract(r.body,'$.report_run_id')=?
+          WHERE p.id=start_intro_quotes.order_id AND p.state=? AND p.updated_at=?)`)
+        .bind(id,RELEASE_KIND,report.run_id,RELEASED_STATE,now),
       env.DB.prepare(`INSERT INTO console_audit(action,entity_id,created_at) SELECT 'payment:abandoned_released',p.id,? FROM payment_orders p
         JOIN console_records r ON r.kind=? AND r.id=p.id AND json_extract(r.body,'$.report_run_id')=?
         WHERE p.id=? AND p.state=? AND p.updated_at=? AND NOT EXISTS(SELECT 1 FROM console_audit a WHERE a.entity_id=p.id AND a.action='payment:abandoned_released')`)

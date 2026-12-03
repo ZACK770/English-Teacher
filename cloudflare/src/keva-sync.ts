@@ -1,3 +1,4 @@
+import { isStartIntroOrder, startIntroEffectiveAt, START_PACKAGE } from "./start-intro";
 import { BusinessStore, PackageSchema } from "./business";
 import { type Env, nowIso, paymentsConfigured, sha256Hex } from "./env";
 import { manageKeva, providerDay, providerTime } from "./nedarim";
@@ -15,8 +16,9 @@ export async function verifyKevaForActivation(env: Env, row: Record<string, unkn
   const saved = enrollment ? PackageSchema.safeParse(JSON.parse(enrollment.snapshot)) : null;
   if (saved && !saved.success) return;
   const offer = !!enrollment && isSalesOfferPackage(enrollment.package_id);
-  const monthlyAgorot = offer && saved?.success ? agorot(saved.data.price_ils) : enrollment?.amount_agorot ?? agorot(row.Amount);
-  const providerAgorot = offer && initialOffer ? enrollment!.amount_agorot : monthlyAgorot;
+  const discounted = offer || isStartIntroOrder(enrollment);
+  const monthlyAgorot = discounted && saved?.success ? agorot(saved.data.price_ils) : enrollment?.amount_agorot ?? agorot(row.Amount);
+  const providerAgorot = discounted && initialOffer ? enrollment!.amount_agorot : monthlyAgorot;
   const group = enrollment ? "dibura-" + enrollment.id : LEGACY_GROUP;
   if (!/^\d{1,20}$/.test(kevaId) || str(row.Groupe) !== group || str(row.Enabled) !== "1" ||
     str(row.Currency) !== "1" || str(row.ErrorText)) return;
@@ -120,7 +122,7 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
     start = latestDay;
     const charge = latest[0].event;
     transactionId = str(charge.TransactionId);
-    if (agorot(str(charge.Amount).replace(/\s*₪$/, "")) !== (enrollment && isSalesOfferPackage(enrollment.package_id) ? enrollment.amount_agorot : monthlyAgorot)) return;
+    if (agorot(str(charge.Amount).replace(/\s*₪$/, "")) !== (enrollment && (isSalesOfferPackage(enrollment.package_id) || isStartIntroOrder(enrollment)) ? enrollment.amount_agorot : monthlyAgorot)) return;
     const nextDate = providerDay(detail.KevaNextDate);
     if (!nextDate || (enrollment && nextDate < providerDay(phoneRenewalSchedule(start, promotionMonth).nextDate))) {
       await renewalIssue();
@@ -146,14 +148,18 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
   if (await db.prepare("SELECT 1 FROM sales_receipts WHERE reference=?").bind(reference).first()) return;
   const vat = enrollment?.vat_rate ?? (await business.economics()).vat_rate;
   const offer = !!enrollment && isSalesOfferPackage(enrollment.package_id);
+  const cutover = !enrollment && plan.id===START_PACKAGE ? await startIntroEffectiveAt(db) : null;
+  // An inherited provider charge predating the cutover retains the grant it
+  // actually purchased; its next renewal upgrades it like any other Start sub.
+  const initialMinutes=cutover && Date.parse(start)<Date.parse(cutover) ? Math.min(60,plan.included_minutes) : plan.included_minutes;
   const renewalPackage = offer ? await business.record("packages", "school-step") : pkg;
   const snapshot = JSON.stringify({ ...renewalPackage, price_ils: monthlyAgorot / 100 });
   await new SubscriptionStore(db).create(customerId, plan.id, start, enrollment ? [] : undefined, {
-    id, priceAgorot: monthlyAgorot, monthlyMinutes: plan.included_minutes, termMonths: null, grantFirstPeriod: false,
+    id, priceAgorot: monthlyAgorot, monthlyMinutes: initialMinutes, termMonths: null, grantFirstPeriod: false,
     period: { number: 1, start, end },
     statements: [
       db.prepare(`INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at,subscription_id,valid_from)
-        VALUES (?,?,?,'school',?,?,?,?,?,?,?,?)`).bind(receiptId, customerId, offer ? enrollment!.package_id : plan.id, reference, (offer ? enrollment!.amount_agorot : monthlyAgorot) / 100, vat, offer ? 30 : plan.included_minutes, offer ? end : addMonths(end, 1), start, id, start),
+        VALUES (?,?,?,'school',?,?,?,?,?,?,?,?)`).bind(receiptId, customerId, offer ? enrollment!.package_id : plan.id, reference, (offer || isStartIntroOrder(enrollment) ? enrollment!.amount_agorot : monthlyAgorot) / 100, vat, offer ? 30 : initialMinutes, offer ? end : addMonths(end, 1), start, id, start),
       ...(enrollment ? [
         db.prepare(`UPDATE payment_orders SET state='paid',transaction_id=?,receipt_id=?,subscription_id=?,entitlement_id=?,updated_at=?,confirmation=COALESCE(?,confirmation)
           WHERE id=? AND state IN ('issued','awaiting_settlement')`).bind(transactionId, receiptId, id, id, now, immediate?.confirmation || null, enrollment.id),
