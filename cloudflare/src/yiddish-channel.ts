@@ -1,7 +1,7 @@
 import { b64decode, b64encode, concat, FRAME_BYTES, meanSquare, upsample8kTo16k, wav } from './audio';
 import { normalizedYiddishWav, pcm24kTelephoneFrames, yiddishPcm } from './yiddish-wav';
 import { googleStandardVoices, synthesizeGoogleStandard } from './pbx-pilot-google';
-import { parseStartFrame } from './technoline';
+import { parseStartFrame, transferCommand } from './technoline';
 import { startYiddishLesson, type YiddishLesson } from './yiddish-lesson';
 import type { Env, PilotInterruption } from './env';
 import { resolveTurnTuning, TurnTuningSchema, type TurnTuning } from './turn-tuning';
@@ -242,8 +242,12 @@ export class YiddishChannel {
 
     }
     if(!path.startsWith('/v1/technoline/')||!channelId(id))return new Response('Not found',{status:404});
+    const paused = id === "yiddish" && this.env.PHONE_YIDDISH_PAUSED === "on";
+    if (paused && request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("Phone channel paused", { status: 410, headers: { "Cache-Control": "no-store" } });
+    }
     const callEnv=effective(config);
-    if(!token||!ready(config))return new Response('Not configured',{status:503});
+    if(!token||(!paused&&!ready(config)))return new Response('Not configured',{status:503});
     if(request.headers.get('Upgrade')?.toLowerCase()!=='websocket')return new Response('Expected WebSocket',{status:426});
     const pair=new WebSocketPair();const socket=pair[1];socket.accept();socket.binaryType='arraybuffer';
     const settings=teacherConfig(config);const sttMode=settings.stt;const timings:TurnTiming[]=[],events:ChannelEvent[]=[],transcript:ChannelTranscript[]=[],diagnostics:TurnDiagnostic[]=[];const metrics:ChannelMetrics={inputTokens:0,outputTokens:0,modelUsd:null,estimatedSpeechUsd:0,estimatedSttUsd:0};
@@ -317,7 +321,12 @@ export class YiddishChannel {
     socket.addEventListener('close',finish);socket.addEventListener('error',finish);
     socket.addEventListener('message',eventMessage=>{
       if(closed)return;
-      if(!started){if(typeof eventMessage.data!=='string'){finish();return;}let start:ReturnType<typeof parseStartFrame>;try{start=parseStartFrame(eventMessage.data,token);}catch{finish();return;}if(this.active){finish();return;}this.active=true;this.diagnosticAudio.clear();ownsCall=true;started=true;startedAt=Date.now();clearTimeout(startTimer);busy=true;phase('greeting');event('call_started',settings.voice+' / '+settings.model);
+      if(!started){if(typeof eventMessage.data!=='string'){finish();return;}let start:ReturnType<typeof parseStartFrame>;try{start=parseStartFrame(eventMessage.data,token);}catch{finish();return;}
+        if (paused) {
+          try { socket.send(transferCommand("/")); } finally { finish(); }
+          return;
+        }
+        if(this.active){finish();return;}this.active=true;this.diagnosticAudio.clear();ownsCall=true;started=true;startedAt=Date.now();clearTimeout(startTimer);busy=true;phase('greeting');event('call_started',settings.voice+' / '+settings.model);
         if(id==='yiddish'&&this.env.ADMIN_DB)lessonPending=startYiddishLesson(this.env.ADMIN_DB,start.caller,callId).catch(()=>{event('learning_unavailable');return undefined;});
         this.state.waitUntil(speak(settings.greeting).then(()=>this.state.storage.delete('last_error')).catch(error=>fail(error)).finally(()=>{busy=false;if(!closed)phase('listening');}));return;}
       if(typeof eventMessage.data==='string'){try{if(['stop','hangup','end'].includes(JSON.parse(eventMessage.data).type))finish();}catch{}return;}

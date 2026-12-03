@@ -31,13 +31,14 @@ Start access. A verified non-six charge gets an open payment issue and no
 automatic grant or second charge. If confirmation arrives after the IVR
 stops waiting, settlement still opens access asynchronously.
 
-For SpeakCall's native root menu, snapshot Technoline `folderSettings` first.
-Keep key 5 routed to the existing Yiddish extension, and append the approved
-`public/brand/phone/call-yiddish-notice-6a8a06dc1eae.wav` as a root greeting
-segment without replacing other prompts or routes. `PHONE_YIDDISH_NOTICE=on`
-adds the same announcement only if the root uses the SpeakCall Worker main
-callback; it does not update the native PBX menu. Use only one announcement
-source.
+The telephone Yiddish channel is temporarily paused with `PHONE_YIDDISH_PAUSED=on`
+in both the main and pilot configurations. The Worker root omits key 5 and its
+announcement. A valid call reaching the Yiddish stream returns to the root
+before opening a lesson. Channel settings and previous lessons are preserved.
+The native Technoline root has its own recording and key map. Snapshot and read
+back its `folderSettings` before changing them. Remove the Yiddish segment and
+its shortcut on the provider if present. Restoring the channel requires checking
+the actual provider route before advertising it again.
 
 ## Existing SpeakCall standing orders (Cloudflare)
 
