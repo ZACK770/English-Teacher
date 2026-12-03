@@ -3413,3 +3413,15 @@ it("uses a persisted voice plan in a normal web text turn and its next text plan
   expect(nextVoice.lesson?.vocabulary.map(t=>t.id)).toEqual(stored.next_preparation.target_ids);
   expect(nextVoice.opening_message).toContain("property");
 });
+
+it("denies an authenticated non-owner callback inside the staged private native subtree before linking an account",async()=>{
+  const {SPEAKCALL_PHONE}=await import("../src/callbacks");
+  const privateEnv={...env,TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:SPEAKCALL_PHONE,TLIVR_PROJECT_PATH:"/"} as Env;
+  for(const path of ["/0","/0/1","/0/2","/0/3"]){
+    const id="private-denied-"+path.replaceAll("/","-");
+    const query=new URLSearchParams({key:"cb",PBXcallId:id,PBXnum:SPEAKCALL_PHONE,PBXextensionPath:path,PBXphone:"0500000001"});
+    const reply=await handleCallback(new Request("https://x/v1/technoline/ivr/options?"+query),privateEnv,settings(privateEnv),"options");
+    expect(reply).toMatchObject({type:"goTo",goTo:"/"});
+    expect(db.sql.prepare("SELECT 1 FROM call_customers WHERE call_id=?").get(id)).toBeUndefined();
+  }
+});
