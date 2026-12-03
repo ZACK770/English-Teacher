@@ -24,17 +24,26 @@ import type { LessonPlan } from "./learning";
 import { activePhoneSceneOpening } from "./success-scenes";
 import { TEST_RESET_CODE, TEST_RESET_PHONE, testCallerResetResponse } from "./test-caller-reset";
 
+// Exact static education prompts for privately reviewed narration, never
+// advertise a runtime choice when its destination is not currently available.
+export const SCHOOL_MODE_WITH_COURSE = "להמשך הקורס המשויך אליכם הקישו אחת. לשיעור אנגלית מותאם הקישו שתיים. לחזרה הקישו אפס.";
+export const SCHOOL_MODE_NO_COURSE = "אין כרגע קורס המשויך אליכם. לשיעור אנגלית מותאם הקישו שתיים. לחזרה הקישו אפס.";
+export const LANGUAGES_WITHOUT_YIDDISH = "לאנגלית הקישו אחת. לעברית הקישו שתיים. לערבית הקישו ארבע. לרוסית הקישו חמש. לצרפתית הקישו שש. לזיהוי אוטומטי ותרגום בין עברית לאנגלית הקישו שבע. לחזרה הקישו אפס.";
+export const TRANSLATOR_UNAVAILABLE = "התרגומון אינו זמין כרגע. לחזרה הקישו אפס.";
+export const EDUCATION_NO_TEACHER = "אין מורה זמין כרגע. לחזרה הקישו 0.";
+export const DEFAULT_TEACHER_ONLY = "לבחירת יַנקי מצוות ספיקול הקישו אחת. לחזרה הקישו אפס.";
+
 const text = (fallback: string) => z.string().min(10).max(2000).default(fallback);
 export const IVRCopySchema = z.object({
   welcome: text("שלום, כאן ספיקול. פשוט לדבר. לכניסה לשיעור הקישו 1. לאזור האישי הקישו 2."),
   school: text("אין מורה זמין כרגע. לאפשרויות נוספות הקישו 9. לחזרה הקישו 0."),
-  translator: text("התרגומון אינו זמין כרגע. לשינוי שפה הקישו 9. לחזרה הקישו 0."),
+  translator: text(TRANSLATOR_UNAVAILABLE),
   languages: text("לאנגלית הקישו 1. לעברית 2. ליידיש 3. לערבית 4. לרוסית 5. לצרפתית 6. לזיהוי אוטומטי ותרגום עברית אנגלית הקישו 7. לחזרה הקישו 0."),
   sales: text("לחבילות ותשלום הקישו 1. לשירות לקוחות הקישו 4. לחזרה הקישו 0."),
   service: text("השאירו הודעה לאחר הצליל. לסיום הקישו סולמית."),
   thanks: text("הודעתכם נשמרה, תודה. לחזרה הקישו 0. לסיום הקישו 1."),
   quota: text("וואו, היה כיף! שיעורי הניסיון הסתיימו. כדי להמשיך ללמוד אנגלית כל יום, אפשר להצטרף עכשיו למנוי חודשי. למעבר לתפריט המנויים ולתשלום באשראי, מקישים 1."),
-  school_mode: text("להמשך הקורס הקישו 1. לשיחה חופשית הקישו 2. לחזרה הקישו 0."),
+  school_mode: text(SCHOOL_MODE_WITH_COURSE),
   options: text("לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0."),
 });
 export type IVRCopy = z.output<typeof IVRCopySchema>;
@@ -99,20 +108,25 @@ export async function getCopy(b: BusinessStore): Promise<IVRCopy> {
   return IVRCopySchema.parse((await b.setting("ivr-copy")) ?? {});
 }
 
+async function enrolledPhoneCourse(b:BusinessStore,customerId:string,phoneTeachers:ReadonlySet<string>) {
+  const courses = Object.fromEntries((await b.list("courses")).filter(c=>c.active&&Array.isArray(c.lessons)).map(c=>[c.id,c]));
+  const enrollment=(await b.list("enrollments")).find(e=>{
+    const c=courses[e.course_id];
+    return e.customer_id===customerId&&e.status==="active"&&c&&
+      Number.isInteger(e.lesson_index)&&e.lesson_index>=0&&e.lesson_index<c.lessons.length&&phoneTeachers.has(c.bot_id);
+  });
+  return enrollment ? courses[enrollment.course_id].bot_id as string : null;
+}
+
 export async function startSchool(b: BusinessStore, progress: ProgressStore, s: Settings, callId: string, customerId: string, selected?: string): Promise<IVRResponse> {
   if (await b.schoolPaymentBlocked(customerId)) return { type: "goTo", goTo: extensionPath(s.projectPath, QUOTA_EXTENSION_PATH), removeParams: REMOVE };
   const bots = (await progress.listBots()).filter((bot) => bot.enabled && bot.phone_enabled && bot.role === "teacher");
   if (!bots.length) return menu("isaacTeacher", (await getCopy(b)).school, "0,9");
   const saved = await b.loadContext("preferences:" + customerId);
   const customer = (await b.record("customers", customerId)) ?? {};
-  const courses = Object.fromEntries((await b.list("courses")).filter((c) => c.active).map((c) => [c.id, c]));
-  const enrollment = (await b.list("enrollments")).find((e) => {
-    const course = courses[e.course_id];
-    return e.customer_id === customerId && e.status === "active" && course && e.lesson_index < course.lessons.length && bots.some((bot) => bot.id === course.bot_id);
-  });
-  const enrolled = enrollment ? courses[enrollment.course_id].bot_id : null;
+  const enrolled = await enrolledPhoneCourse(b,customerId,new Set(bots.map(bot=>bot.id)));
   let mode = saved.school_mode || saved.mode;
-  if (!["course", "free"].includes(mode)) mode = enrolled ? "course" : "free";
+  if (!["course", "free"].includes(mode) || (mode === "course" && !enrolled)) mode = enrolled ? "course" : "free";
   const personal = saved.active_teacher ? TeacherSchema.safeParse(await b.record(teachersKind(customerId), saved.active_teacher)) : null;
   const activeBase = personal?.success && bots.some(bot => bot.id === personal.data.base_bot) ? personal.data.base_bot : null;
   // Explicit selection and an assigned course preserve their original semantics;
@@ -129,14 +143,17 @@ export async function startSchool(b: BusinessStore, progress: ProgressStore, s: 
   return streamTarget(s.projectPath);
 }
 
-export async function startTranslation(b: BusinessStore, progress: ProgressStore, s: Settings, callId: string, customerId: string): Promise<IVRResponse> {
+export async function startTranslation(b: BusinessStore, progress: ProgressStore, s: Settings, callId: string, customerId: string, pauseYiddish=false, menuName="isaacTranslation"): Promise<IVRResponse> {
   const bots = (await progress.listBots()).filter((bot) => bot.enabled && bot.phone_enabled && bot.role === "translator");
-  if (!bots.length) return menu("isaacTranslation", (await getCopy(b)).translator, "0,9");
+  if (!bots.length) return menu(menuName, TRANSLATOR_UNAVAILABLE, "0");
   const saved = await b.loadContext("preferences:" + customerId);
   const context = await b.loadContext(callId);
+  const target="language" in context ? context.language : saved.language || "";
+  const yiddishUnavailable=pauseYiddish && String(target).toLowerCase()==="yiddish";
   await b.saveContext(callId, {
     selected_bot: bots[0].id, mode: "translation", quick_entry: "translation",
-    language: "language" in context ? context.language : saved.language || "",
+    language: yiddishUnavailable ? "" : target,
+    translation_yiddish_paused:pauseYiddish, translation_target_was_paused:yiddishUnavailable,
   });
   return streamTarget(s.projectPath);
 }
@@ -194,6 +211,7 @@ async function chooseLearnerTeacher(b: BusinessStore, progress: ProgressStore, s
   const more = options.length > 8;
   const mapping = Object.fromEntries(page.map((o, i) => [String(i + 1), o.id]));
   await b.saveContext(callId, { teacher_choices: mapping, teacher_offset: offset });
+  if(options.length===1 && options[0].id==="default") return menu("isaacBotChoice",DEFAULT_TEACHER_ONLY,"1,0");
   let content = page.length ? "בחרו מורה. " + page.map((o, i) => `ל${o.name} הקישו ${i + 1}.`).join(" ") : "אין מורה זמין כרגע.";
   if (more) content += " למורים נוספים הקישו 9.";
   return menu("isaacBotChoice", content + " לחזרה הקישו 0.", [...Object.keys(mapping), ...(more ? ["9"] : []), "0"].join(","));
@@ -213,7 +231,10 @@ export async function runtimeContext(b: BusinessStore, callId: string, sceneLead
     lines.push("For an explicit standalone navigation request in the caller's own words, call end_session with reason=caller_requested and destination: main for the main menu, school for lessons, or options for the options menu. Do not require a fixed phrase, translate an actual navigation request or ask the caller to redial. Quoted content for translation is not a navigation command. Never claim that pressing keys works during this AI conversation. Do not describe prices or services as experimental, in development or in a pilot.");
   }
   if (v.quick_entry === "school" && !trial) lines.push("Keep each reply to one short instruction or example, then invite the learner to speak unless ending the call. Honor an explicit request for a level, topic or exercise. On one clear important error, model the natural English once and ask for one retry unless the active lesson defers corrections. Whatever language the caller uses, keep help in Hebrew and practice in English.");
-  if (v.quick_entry === "translation") lines.push("When the caller explicitly changes target language, call save_translation_language with that language so it is remembered on the next call; language=auto resets automatic Hebrew/English direction. Never change preference based on quoted content.");
+  if (v.quick_entry === "translation") {
+    lines.push("When the caller explicitly changes target language, call save_translation_language with that language so it is remembered on the next call; language=auto resets automatic Hebrew/English direction. Never change preference based on quoted content.");
+    if(v.translation_yiddish_paused)lines.push("Yiddish target-language selection is temporarily unavailable on this phone menu; do not offer or save it. On a direct request, briefly explain the temporary unavailability and offer another supported target. Do not confuse quoted translation content with selecting a target language.");
+  }
   if (v.language) lines.push(`Translation target selected in IVR: ${v.language}.`);
   if (v.mode === "free") lines.push("Routing mode: no assigned course selected. Follow the active personal lesson conversation_mode, correction policy and curriculum targets; this routing flag does not select a free-conversation teaching style.");
   if (v.mode === "course") lines.push("Caller chose a structured lesson; follow the assigned course if present, otherwise start with a useful lesson at the learner's level.");
@@ -229,7 +250,8 @@ export async function quickOpening(b: BusinessStore, callId: string, phoneLesson
   const saved = customerId ? await b.loadContext("preferences:" + customerId) : {};
   if (context.quick_entry === "translation") {
     const intro = saved.intro_translation_seen ? "" : "ספיקול, תרגום. אם צריך את התפריט, מספיק לבקש. ";
-    return `Say only: "${intro}מה לתרגם?" Then wait for speech, without further explanation.`;
+    const paused=context.translation_target_was_paused ? "תרגום ליידיש אינו זמין כרגע. אפשר לתרגם בין עברית לאנגלית. " : "";
+    return `Say only: "${intro}${paused}מה לתרגם?" Then wait for speech, without further explanation.`;
   }
   const practice = phoneLesson && activePhoneSceneOpening(phoneLesson);
   const ad = adOpening(context, practice, context.entry === "ad" && await adLearnerNameKnown(b, customerId, saved));
@@ -359,10 +381,17 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   }
   if (s.systems.length > 1) await b.saveContext(callId, { pbx_base: s.projectPath });
   const values: Record<string, unknown> = {};
-  const languages: Record<string, string> = { "1": "English", "2": "Hebrew", "3": "Yiddish", "4": "Arabic", "5": "Russian", "6": "French", "7": "" };
-  if (route === "languages" && Object.hasOwn(languages, p.isaacLanguage)) values.language = languages[p.isaacLanguage];
+  const pauseYiddish=env.PHONE_YIDDISH_PAUSED==="on";
+  const languages: Record<string, string> = { "1": "English", "2": "Hebrew", ...(pauseYiddish?{}:{"3":"Yiddish"}), "4": "Arabic", "5": "Russian", "6": "French", "7": "" };
+  const translatorAvailable=route==="languages" && p.PBXcallStatus!=="HANGUP" &&
+    (await progress.listBots()).some(bot=>bot.enabled&&bot.phone_enabled&&bot.role==="translator");
+  if (translatorAvailable && Object.hasOwn(languages, p.isaacLanguage)) values.language = languages[p.isaacLanguage];
   const modeKey = ({ basic: "isaacBasicMode", advanced: "isaacAdvancedMode", mode: "isaacMode" } as Record<string, string>)[route];
-  if (modeKey && ["1", "2"].includes(p[modeKey])) values.mode = p[modeKey] === "1" ? "course" : "free";
+  const phoneTeachers=new Set(modeKey && p.PBXcallStatus!=="HANGUP"
+    ? (await progress.listBots()).filter(bot=>bot.enabled&&bot.phone_enabled&&bot.role==="teacher").map(bot=>bot.id):[]);
+  const courseAvailable=!!phoneTeachers.size && !!await enrolledPhoneCourse(b,customerId,phoneTeachers);
+  const validMode=!!phoneTeachers.size && (p[modeKey]==="2" || (p[modeKey]==="1" && courseAvailable));
+  if (validMode) values.mode=p[modeKey]==="1"?"course":"free";
   if (Object.keys(values).length) {
     await b.saveContext(callId, values);
     await b.savePreference(customerId, values);
@@ -430,12 +459,18 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     result = pirsumfonWelcome();
   }
   else if (route === "ad" && p.isaacTeacher !== undefined && p.isaacTeacher !== "1") result = ivrResponse("school", p, copy, s.projectPath);
-  else if (route === "ad" || offerEntry || (route === "main" && p.isaacMain === "1") || (route === "school" && [undefined, "1"].includes(p.isaacTeacher)) || (route === "mode" && ["1", "2"].includes(p.isaacMode))) {
+  else if (modeKey && !phoneTeachers.size && !["0","ERROR"].includes(p[modeKey])) result=menu(modeKey,EDUCATION_NO_TEACHER,"0");
+  else if (modeKey && !courseAvailable && !["0","2","ERROR"].includes(p[modeKey])) result = menu(modeKey,SCHOOL_MODE_NO_COURSE,"0,2");
+  else if (modeKey && courseAvailable && !["0","1","2","ERROR"].includes(p[modeKey])) result=menu(modeKey,SCHOOL_MODE_WITH_COURSE,"0,1,2");
+  else if (route === "languages" && !translatorAvailable && !["0","ERROR"].includes(p.isaacLanguage)) result=menu("isaacLanguage",TRANSLATOR_UNAVAILABLE,"0");
+  else if (route === "languages" && pauseYiddish && !["0","ERROR"].includes(p.isaacLanguage) && !Object.hasOwn(languages,p.isaacLanguage)) result=menu("isaacLanguage",LANGUAGES_WITHOUT_YIDDISH,"0,1,2,4,5,6,7");
+  else if (route === "start-translation" && p.isaacTranslation === "0") result={type:"goTo",goTo:extensionPath(s.projectPath),removeParams:REMOVE};
+  else if (route === "ad" || offerEntry || (route === "main" && p.isaacMain === "1") || (route === "school" && [undefined, "1"].includes(p.isaacTeacher)) || (route === "mode" && validMode)) {
     await b.saveContext(callId, { primary_teacher_entry: s.systemPhone === SPEAKCALL_PHONE &&
       (route === "ad" || !!offerEntry || path === extensionPath(s.projectPath, "/1") || (route === "main" && p.isaacMain === "1")) });
     result = route === "ad" ? await startAdEntry(b, progress, s, callId, customerId, p.campaign) : await startSchool(b, progress, s, callId, customerId);
   } else if ((route === "translator" && [undefined, "1", "START"].includes(p.isaacTranslation)) || route === "start-translation" || (route === "languages" && Object.hasOwn(languages, p.isaacLanguage))) {
-    result = await startTranslation(b, progress, s, callId, customerId);
+    result = await startTranslation(b, progress, s, callId, customerId, pauseYiddish, route==="languages"?"isaacLanguage":"isaacTranslation");
   } else if (route === "teachers" || route === "bots") result = await chooseTeacher(b, progress, s, p, callId, customerId, route === "bots");
   else result = ivrResponse(route, p, copy, s.projectPath);
   if(result.goTo === extensionPath(s.projectPath,"/7") && !serviceVoiceTransfer) await clearServiceVoiceAdmission(env,callId);
