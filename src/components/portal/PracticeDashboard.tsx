@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, MessageCircle, Phone, RefreshCw, Sparkles } from "lucide-react";
 import { Account, portalRequest } from "./portalApi";
+import { LessonRecapPanel } from "./LessonRecapPanel";
 import { dayKey, type PracticeReport, type PracticeSession } from "./practiceStats";
 import { PracticeCalendar, PracticeJourney } from "./PracticeJourney";
 import { practiceDateLabel, shiftDay } from "./practiceCalendar";
@@ -39,6 +40,7 @@ function Journey({ account, onStart }: { account: Account; onStart?: () => void 
 }
 
 function SessionDetails({ session, token }: { session: PracticeSession; token: string }) {
+  const [opened, setOpened] = useState(false);
   const [transcript, setTranscript] = useState<{ role: string; text: string }[] | null | undefined>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -47,8 +49,9 @@ function SessionDetails({ session, token }: { session: PracticeSession; token: s
     try { const result = await portalRequest<{ transcript: { role: string; text: string }[] | null }>("/v1/portal/sessions/" + encodeURIComponent(session.call_id) + "/transcript", token); setTranscript(result.transcript); }
     catch { setError(true); } finally { setBusy(false); }
   };
-  return <details className="pd-session"><summary><span className="pd-session-icon"><MessageCircle size={20} aria-hidden="true" /></span><span><strong>{session.summary_he || "עוד צעד באנגלית שלך"}</strong><small>{new Date(session.started_at).toLocaleTimeString("he-IL", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit" })}</small></span><ChevronDown size={19} aria-hidden="true" /></summary>
-    <div className="pd-session-body"><div className="pd-session-notes"><div><span>מה הצליח בשיחה</span><p>{session.success_he || "כל שיחה באנגלית היא צעד בדרך."}</p></div><div><span>לשיחה הבאה</span><p>{session.next_step_he || "עוד שיחה קצרה, בקצב שלך."}</p></div></div>
+  return <details className="pd-session" onToggle={event => setOpened(event.currentTarget.open)}><summary><span className="pd-session-icon"><MessageCircle size={20} aria-hidden="true" /></span><span><strong>{session.summary_he || "עוד צעד באנגלית שלך"}</strong><small>{new Date(session.started_at).toLocaleTimeString("he-IL", { timeZone: "Asia/Jerusalem", hour: "2-digit", minute: "2-digit" })}</small></span><ChevronDown size={19} aria-hidden="true" /></summary>
+    <div className="pd-session-body">{opened && <LessonRecapPanel token={token} callId={session.call_id} />}
+      <div className="pd-session-notes"><div><span>הערת המורה</span><p>{session.success_he || "לא נשמרה הערה לשיחה הזאת."}</p></div><div><span>כיוון שהמורה הציע בסיום</span><p>{session.next_step_he || "לא נשמר כיוון נוסף."}</p></div></div>
       {transcript === undefined ? <button className="sk-secondary" disabled={busy} onClick={() => void load()}>{busy ? "טוענים את התמלול…" : error ? "לנסות שוב לטעון תמלול" : "לפתוח את תמלול השיחה"}<ArrowLeft size={16} /></button> : transcript?.length ? <div className="sk-transcript">{transcript.map((line, i) => <p key={i}><strong>{line.role === "learner" ? "אני" : "המורה"}</strong><span dir="auto">{line.text}</span></p>)}</div> : <p className="pd-muted">לא נשמר תמלול לשיחה הזאת. לשמירת השיחות הבאות אפשר להפעיל שמירת שיחות בהעדפות.</p>}
       {error && <p role="alert">התמלול לא נטען כרגע. אפשר לנסות שוב.</p>}
     </div>
@@ -76,13 +79,17 @@ export function PracticeDashboard({ account, token, onGoal, onStart, onRefresh }
   </section>;
 }
 
-export function HomeDashboard({ account, children, onProgress, onGoal }: { account: Account; token: string; teacherName: string; children: React.ReactNode; onProgress: () => void; onGoal: () => void }) {
+export function HomeDashboard({ account, token, children, onProgress, onGoal }: { account: Account; token: string; teacherName: string; children: React.ReactNode; onProgress: () => void; onGoal: () => void }) {
   const lastLesson = account.progress.sessions[0];
+  const activeTeacher = account.teachers.find(t => t.id === account.preferences.active_teacher);
+  const recapRefreshKey = JSON.stringify([lastLesson?.call_id, account.preferences.level, account.preferences.plan?.level,
+    account.preferences.topic, account.preferences.plan?.topic, account.preferences.plan?.goal, account.preferences.track,
+    account.preferences.material_id, activeTeacher?.id, activeTeacher?.level, activeTeacher?.topic, activeTeacher?.material_id, account.access?.paid]);
   return <div className="pd-home">
     <section className="pd-home-welcome"><span className="pd-kicker"><span className="sk-status-dot" />המקום שלך לדבר אנגלית</span><h2>משיחה לשיחה, <em>הביטחון גדל.</em></h2><p>כל תרגול מצטבר. מכאן ממשיכים, בקצב שלך.</p>{children}</section>
     <Journey account={account} />
     <div className="pd-home-bottom"><section className="pd-card pd-next"><span className="pd-kicker">הדרך שכבר עשית</span><h2>{account.progress.session_count.toLocaleString("he-IL")} שיחות באנגלית</h2><p>הרצף, ימי התרגול והיעד השבועי — הכול במקום אחד, גם אחרי שיחה בטלפון.</p><button className="sk-link" onClick={onProgress}>לכל ההתקדמות שלי<ArrowLeft size={16} /></button></section>
-      <section className="pd-card pd-next"><span className="pd-kicker">לוקחים איתנו הלאה</span><span className="pd-next-symbol"><Sparkles size={30} aria-hidden="true" /></span><h2>{lastLesson ? "כבר יש על מה לבנות." : "ההתחלה שלך כאן."}</h2><p>{lastLesson?.success_he || "לא צריך אנגלית מושלמת כדי להתחיל. רק משפט אחד, ושיחה בגובה העיניים."}</p>{lastLesson?.next_step_he && <div className="pd-next-step"><span>הצעד הבא שלך</span><p>{lastLesson.next_step_he}</p></div>}<button className="sk-link" onClick={onGoal}>לכיוון הלמידה שלי<ArrowLeft size={16} /></button></section>
+      <section className="pd-card pd-next"><LessonRecapPanel token={token} refreshKey={recapRefreshKey} /><button className="sk-link" onClick={onGoal}>לכיוון הלמידה שלי<ArrowLeft size={16} /></button></section>
     </div>
   </div>;
 }
