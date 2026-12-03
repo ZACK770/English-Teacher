@@ -1,9 +1,9 @@
+import { completedOrderGuidance, completedOrderReply, conciseUncertainReply, knownDirectionReply, knownRepairReply, learnerRepair, provisionalGoalReply, repairGuidance, requestedPracticeDirection, uncertainAnswerGuidance, uncertainOpenAnswer } from "./lesson-turn-repair";
 import { EnglishDelivery } from "./english-delivery";
 import { trialConversation } from "./trial-lesson";
 import type { LessonPlan, LearningTarget } from "./learning";
 import type { SemanticInput } from "./lesson-semantic-observer";
 import { restrictedSchoolTopic } from "./school-scope";
-import { completedOrderGuidance, completedOrderReply, conciseUncertainReply, knownDirectionReply, knownRepairReply, learnerRepair, provisionalGoalReply, repairGuidance, requestedPracticeDirection, uncertainAnswerGuidance, uncertainOpenAnswer } from "./lesson-turn-repair";
 
 /**
  * Independent, local transcript monitor. Deliberately abstains on semantic ambiguity:
