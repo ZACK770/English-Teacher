@@ -5,7 +5,7 @@ import {schoolFaqReply,schoolFaqMonthlyDetails, type SchoolFaq} from "./school-f
 type Kind="complaint"|"service"|"cancel_request";
 export type ServiceIntake = (input:{kind:Kind;details?:string;callback?:boolean;callbackPhone?:string})=>Promise<{id:string;state:"open"|"closed";callbackQueued:boolean}>;
 export type ServiceTurn = {text:string;returnTo?:"sales"|"service"};
-export const SERVICE_VOICE_GREETING="שלום, כאן נציג המידע הממוחשב של ספיקול. אפשר לשאול שאלה או להשאיר בקשת שירות, תלונה או בקשת ביטול. בקשה שנקלטה תועבר לטיפול; היא לא אישור לביטול. לחזרה לתפריט, אמרו חזרה לתפריט.";
+export const SERVICE_VOICE_GREETING="שלום, אני נציג השירות הווירטואלי של ספיקול. איך אפשר לעזור?";
 export const SALES_VOICE_GREETING="שלום, כאן נציג המידע של ספיקול. אפשר לשאול אותי בקול על המנויים, המחיר, דקות השיחה והתשלום. אם רוצים לחזור לתפריט החבילות, פשוט אומרים חזרה לתפריט.";
 const norm=(s:string)=>s.normalize("NFKC").replace(/[\u0591-\u05c7]/g,"").replace(/[^\p{L}\p{N}\s]/gu," ").replace(/\s+/g," ").trim().toLowerCase();
 const PLAN_NAMES=[[/סטארט|סטרט|\bstart\b/,"סטארט"],[/סמול טוק|סמולטוק|\bsmall talk\b/,"סמול טוק"],[/\bpro\b|(?:^| )פרו(?: |$)/,"פרו"],[/מאסטר|מסטר|\bmaster\b/,"מאסטר"],[/(?:^| )מקס(?: |$)|\bmax\b/,"מקס"]] as const;

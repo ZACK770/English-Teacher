@@ -293,7 +293,7 @@ it.each([true, false])("plays the generic failure before bot selection only on a
   expect(speak).not.toHaveBeenCalled();
   if (authenticated) expect(pbx.send).toHaveBeenNthCalledWith(1, noticePcm("fault").slice(0, FRAME_BYTES));
   else expect(pbx.send).toHaveBeenCalledOnce();
-  expect(pbx.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "hangup" }));
+  expect(pbx.send).toHaveBeenLastCalledWith(JSON.stringify(authenticated ? { type:"transfer_extension", target:tutor.extension("/4") } : { type:"hangup" }));
 });
 
 it("reconnects with the same setup and resumption handle and excludes the gap", async () => {

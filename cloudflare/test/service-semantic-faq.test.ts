@@ -15,6 +15,13 @@ describe("bounded semantic routing for unknown service questions", () => {
     expect(await reply("ועוד שאלה אפשר?", faq)).toBeUndefined();
     expect(run).toHaveBeenCalledTimes(2);
   });
+  it("asks an original short clarifying question but never requests payment identifiers", async () => {
+    const classification=(question:string)=>({response:JSON.stringify({intent:"clarify",confidence:"high",question})});
+    const run=vi.fn().mockResolvedValueOnce(classification("באיזה שלב הפסיקה השיחה?")).mockResolvedValueOnce(classification("מה מספר כרטיס האשראי?"));
+    const respond=makeServiceSemanticFallback(ai(run),new AbortController().signal);
+    expect(await respond("זה קרה באמצע התרגול",faq)).toBe("באיזה שלב הפסיקה השיחה?");
+    expect(await respond("המערכת קפצה פתאום",faq)).toBeUndefined();
+  });
   it("reads nested completions without accepting arbitrary response objects", async () => {
     const run = vi.fn().mockResolvedValueOnce({response:{choices:[{message:{content:'{"intent":"cancellation_terms","confidence":"high"}'}}]}})
       .mockResolvedValueOnce({response:{intent:"price",confidence:"high"}});

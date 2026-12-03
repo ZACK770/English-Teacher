@@ -50,8 +50,8 @@ describe("dedicated inbound information and service admission",()=>{
   expect(menu.files).toContainEqual(menuRecording("ivr-sales-voice", "https://example.test"));
   expect(await callback("sales","direct",{isaacSinglePackage:"6"})).toMatchObject({type:"goTo",goTo:"/7"});
   expect(await consumeServiceVoiceAdmission(env,callFrame("direct"))).toMatchObject({kind:"accepted",admission:{source:"sales"}});
-  env.NEDARIM_PHONE_ENABLED="false";expect((await callback("sales","offline")).enabledKeys).toBe("0,9,6,7");
-  expect(await callback("sales","offline",{isaacPayExit:"6"})).toMatchObject({goTo:"/7"});
+  env.NEDARIM_PHONE_ENABLED="false";expect(await callback("sales","offline")).toMatchObject({type:"goTo",goTo:"/4"});
+  expect(await callback("sales","offline",{isaacPayExit:"6"})).toMatchObject({goTo:"/4"});
  });
  it("preserves configured welcome, replaces obsolete quota recording and announces safe navigation",async()=>{
   await b.putSetting("ivr-copy",{welcome:"ברוכים הבאים לספיקול. פשוט לדבר. לכניסה לשיעור הקישו 1. לאזור האישי הקישו 2.",options:"לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0.",quota:"יתרת השימוש הסתיימה. לרכישת חבילה הקישו 1. ללמידה הקישו 2. לחזרה הקישו 0."});
@@ -62,13 +62,23 @@ describe("dedicated inbound information and service admission",()=>{
   expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"2"})).toMatchObject({type:"simpleMenu",enabledKeys:"0,1,4",removeParams:["isaacQuota"]});
  });
  it("retains existing voicemail recording at /4 and provides service conversation on key 2",async()=>{
-  expect(await callback("service","vm")).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1,2"});
+  expect(await callback("service","vm")).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1,2",files:[{text:"להשארת הודעה, הקישו 1. לבירורים ולהשארת פנייה באמצעות נציג שירות וירטואלי, הקישו 2. לתפריט הראשי, הקישו 0."}]});
+  await b.saveContext("failed-rep",{service_voice_failed:true});
+  expect(await callback("service","failed-rep")).toMatchObject({type:"record",name:"isaacMessage"});
   expect(await callback("service","vm",{isaacServiceMode:"1"})).toMatchObject({type:"record",name:"isaacMessage"});
   expect(await callback("service","forged",{isaacServiceMode:"2"})).toMatchObject({name:"isaacServiceMode"});
   expect(await consumeServiceVoiceAdmission(env,callFrame("forged"))).toEqual({kind:"none"});
   expect(await callback("service","talk")).toMatchObject({name:"isaacServiceMode"});
   expect(await callback("service","talk",{isaacServiceMode:"2"})).toMatchObject({type:"goTo",goTo:"/7"});
   expect(await consumeServiceVoiceAdmission(env,callFrame("talk"))).toMatchObject({kind:"accepted",admission:{source:"service"}});
+ });
+ it("admits a selection from native /4/2 and sends an unavailable representative to native voicemail",async()=>{
+  const entry={PBXextensionPath:"/4/2"};
+  expect(await callback("service","native-talk",entry)).toMatchObject({type:"goTo",goTo:"/7"});
+  expect(await consumeServiceVoiceAdmission(env,callFrame("native-talk"))).toMatchObject({kind:"accepted",admission:{source:"service"}});
+  await b.saveContext("native-failed",{service_voice_failed:true});
+  expect(await callback("service","native-failed",entry)).toMatchObject({type:"goTo",goTo:"/4/1"});
+  expect(await callback("service","native-ended",{...entry,PBXcallStatus:"HANGUP"})).toMatchObject({type:"hangup"});
  });
  it("retires old /33 and dedicated month advertisements without consuming cap or opening payment",async()=>{
     const {enableStartIntro} = await import("./start-intro-fixture");

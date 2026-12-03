@@ -554,7 +554,10 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
   if (["0", "9", "ERROR"].includes(params.isaacPayExit)) {
     return { type: "goTo", goTo: extensionPath(base, params.isaacPayExit === "9" ? "/4" : ""), removeParams: ["isaacPackage", "isaacPayConfirm", "isaacPayExit", "isaacSales", ...singleParams] };
   }
-  if (!paymentsConfigured(env)) return unavailable("התשלום הטלפוני אינו זמין כרגע.");
+  if (!paymentsConfigured(env)) return {
+    type: "goTo", goTo: extensionPath(base, "/4"),
+    removeParams: ["isaacServiceMode","isaacMessage","FILEID_isaacMessage","isaacThanks","isaacPayExit"],
+  };
   let order = await store.orderForCall(callId);
   if (order && order.customer_id !== customerId) throw new HttpError(403, "Customer mismatch");
   if (order) {
