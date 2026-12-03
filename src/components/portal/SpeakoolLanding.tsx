@@ -5,7 +5,6 @@ import { saveLearnerToken } from "./learnerToken";
 import { resumeLearnerSession } from "./portalApi";
 import { PHONE_LINE } from "./LearnerPortal";
 import { LegalFooter } from "../legal/LegalFooter";
-import { customerPackageName } from "../../paymentCopy";
 import { legalBasePath } from "../../legalRoutes";
 import { LessonCallbackForm } from "./LessonCallbackForm";
 import { SpeakCallLogo } from "../brand/SpeakCallLogo";
@@ -13,7 +12,9 @@ import { ProBadge } from "./ProBadge";
 import { isProDomain } from "../../../cloudflare/src/pro-access";
 import "./portal.css";
 import "./landing.css";
-import { FREE_TIER_TEXT, MONTHLY_TERMS, MASTERY_GUARANTEE, PRICING_PACKAGES } from "../../pricing";
+import { FREE_TIER_TEXT, MONTHLY_TERMS, MASTERY_GUARANTEE } from "../../pricing";
+import { type PublicPricingPlan, publicPricingPlans } from "../../planPresentation";
+import { LandingPlanCard } from "./LandingPlanCard";
 
 const faq = [
   ["מה מקבלים בחינם?", FREE_TIER_TEXT + ". בלי כרטיס אשראי."],
@@ -39,8 +40,20 @@ export function SpeakoolLanding() {
   });
   const [channel, setChannel] = useState<EntryChannel>(() => new URLSearchParams(location.search).get("via") === "email" || location.hash === "#computer-call" ? "email" : "phone");
   const [legacyCallback, setLegacyCallback] = useState(location.hash === "#lesson-phone");
+  const [pricing, setPricing] = useState<PublicPricingPlan[] | null>(null);
+  const [pricingError, setPricingError] = useState(false);
   const heroButton = useRef<HTMLButtonElement>(null);
   const entryOpener = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(base + "/v1/public/packages", {cache:"no-store", signal:controller.signal}).then(async response => {
+      if (!response.ok) throw new Error("Pricing unavailable");
+      const plans = publicPricingPlans((await response.json()).items);
+      if (!plans.length) throw new Error("Pricing unavailable");
+      if (!controller.signal.aborted) { setPricing(plans); setPricingError(false); }
+    }).catch(() => { if (!controller.signal.aborted) { setPricing(null); setPricingError(true); } });
+    return () => controller.abort();
+  }, [base]);
   useEffect(() => {
     let disposed = false;
     const resume = () => {
@@ -158,26 +171,13 @@ export function SpeakoolLanding() {
         <h3>מנויים חודשיים · הוראת קבע</h3>
         <p>בחינם: יומיום ונדל״ן ברמת מתחילים ובינוניים. תחומים נוספים והרמה המתקדמת זמינים במנוי <ProBadge />.</p>
         <p>{MONTHLY_TERMS}</p>
-        <div className="sk-land-grid">{PRICING_PACKAGES.filter(p => p.billing === "monthly").map(p => <article key={p.id} className={p.recommended ? "is-pro" : ""}>
-          {p.recommended && <em>מומלץ</em>}<h3>{p.name}</h3><p className="sk-land-line">{p.id === "school-step" ? "מתחילים לדבר בקצב נוח" : p.tagline}</p>
-          <div className="sk-land-price"><strong>{p.price_ils}</strong><span>₪ לחודש</span></div>
-          <ul><li>שנתי: ₪{p.annual_price_ils} · מחיר של 10 חודשים</li></ul>
-          <a className={p.recommended ? "sk-primary" : "sk-secondary"} href={learn + "?plan=" + p.id}>להצטרפות · ₪{p.price_ils} לחודש</a>
-        </article>)}</div>
+        {pricingError ? <p role="status">לא ניתן לאמת כרגע את המחירון. אפשר לנסות שוב מאוחר יותר או לברר בטלפון לפני תשלום.</p> : !pricing && <p role="status">טוענים את המחירון המעודכן…</p>}
+        <div className="sk-land-grid">{pricing?.filter(p => p.billing === "monthly").map(p => <LandingPlanCard key={p.id} plan={p} learn={learn} tel={tel} />)}</div>
         <h3>מסלול שליטה · מחיר קבוע, אפשרות לתשלומים</h3>
-        <div className="sk-land-grid">{PRICING_PACKAGES.filter(p => p.duration_months).map(p => <article key={p.id} className={p.recommended ? "is-pro" : ""}>
-          {p.recommended && <em>מומלץ</em>}<h3>{p.name}</h3><p>{p.tagline}</p>
-          <div className="sk-land-price"><strong>₪{p.price_ils.toLocaleString("he-IL")}</strong><span>ל־{p.duration_months} חודשים</span></div>
-          <p>במקום ₪{p.anchor_price_ils?.toLocaleString("he-IL")}</p><small>לעומת מנוי שוטף לאותה תקופה</small>
-          <a className={p.recommended ? "sk-primary" : "sk-secondary"} href={learn + "?plan=" + p.id}>להצטרפות · עד {p.duration_months} תשלומים</a>
-        </article>)}</div>
+        <div className="sk-land-grid">{pricing?.filter(p => p.duration_months).map(p => <LandingPlanCard key={p.id} plan={p} learn={learn} tel={tel} />)}</div>
         <p>{MASTERY_GUARANTEE}</p>
         <h3>תוספות ורכישה חד־פעמית</h3>
-        <div className="sk-land-grid">{PRICING_PACKAGES.filter(p => p.product === "school" && p.automated_purchase).map(p => <article key={p.id}>
-          <h3>{customerPackageName(p.name)}</h3><div className="sk-land-price"><strong>₪{p.price_ils}</strong><span>חד־פעמי</span></div>
-          <p>תוקף {p.validity_days} ימים</p><p>{p.tagline}</p>
-          <a className="sk-secondary" href={tel}>לרכישה בטלפון, מקש 3</a>
-        </article>)}</div>
+        <div className="sk-land-grid">{pricing?.filter(p => p.automated_purchase).map(p => <LandingPlanCard key={p.id} plan={p} learn={learn} tel={tel} />)}</div>
         <p>תוספת משפחתית: ₪39 לחודש לכל חשבון משפחתי נוסף · הצטרפות דרך נציג.</p>
         <small>כל המחירים כוללים מע״מ. התשלום בכרטיס אשראי בדף התשלום המאובטח.</small>
       </section>

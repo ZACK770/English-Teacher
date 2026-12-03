@@ -104,7 +104,7 @@ export function buildSystemInstruction(c: TutorControls, history: string): strin
   const controls = [
     "Runtime lesson controls (authoritative):",
     NEUTRAL_HEBREW,
-    c.trial_phone ? "- Never disclose minutes, time limits, or quotas, even if asked." : `- Target lesson duration: ${c.target_lesson_minutes} minutes.`,
+    c.trial_phone ? "- Never disclose remaining trial or lesson minutes, time limits, or quotas; verified public plan allowances may be answered only for explicit real-service pricing questions via the grounded FAQ." : `- Target lesson duration: ${c.target_lesson_minutes} minutes.`,
     ...(c.trial_phone ? ["- Do not initiate a question about scheduling or offer a voice recap during the trial, even if prior notes suggest it.", TRIAL_NO_MODEL_PITCH] : []),
     `- Ending policy: ${POLICY[c.ending_policy]}`,
     "- Session lifecycle (all roles): on a stop/hangup/goodbye request or permitted task completion, briefly say goodbye and call end_session; never leave a finished session running. Generate the FULL summary and goodbye first, not half a sentence; the server plays buffered speech before disconnecting. Await neither playback acknowledgement nor another caller response. Follow the ending policy for task completion; explicit stop requests always permit closure. A single translation does not end a session unless the caller is done.",

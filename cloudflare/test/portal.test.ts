@@ -2181,8 +2181,8 @@ describe("real learner portal", () => {
     expect(await quickOpening(b, "ad-1")).toContain("Do not mention a duration");
     expect(await quickOpening(b, "ad-1")).not.toContain("עשר הדקות");
     const runtime = await runtimeContext(b, "ad-1");
-    expect(runtime).toContain("59 ש\"ח לחודש");
-    expect(runtime).toContain("1,490 ש\"ח");
+    expect(runtime).toContain("No verified public prices available");
+    expect(runtime).not.toContain("59 ש\"ח לחודש");
     expect(runtime).toContain("Never offer a discounted first month");
     expect(runtime).toContain("preserving all digits and leading zeros");
     expect(runtime).toContain("Do not offer to email the lesson summary or collect an email address unprompted.");
@@ -2213,7 +2213,7 @@ describe("real learner portal", () => {
     await b.save("packages", {...PRICING_PACKAGES.find(p=>p.id==="school-pace")!,price_ils:127}, "school-pace");
     await b.save("packages", PRICING_PACKAGES.find(p=>p.id==="school-step")!, "school-step");
     expect(await recordSalesTool(b, customerId, "ad-1", "request_payment_link", { plan_id: "school-pace", channel: "email" }, mail)).toBe(true);
-    expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({text:expect.stringContaining('סמול טוק (127 ש"ח לחודש)')}));
+    expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({text:expect.stringContaining('₪127 כולל מע״מ לחודש. 200 דקות בכל חודש.')}));
 
     expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({ to: "learner001@example42.com", text: expect.stringContaining("https://speakool.net/learn?plan=school-pace&src=ad-radio-news") }));
     expect(await recordSalesTool(b, customerId, "ad-1", "request_payment_link", { plan_id: "school-step", channel: "sms" }, mail)).toBe(true);
@@ -2230,6 +2230,19 @@ describe("real learner portal", () => {
     expect(report.followups).toHaveLength(2);
     expect(report.followups.every((f) => f.phone === "0501112233")).toBe(true);
     expect(report.followups.find((f) => f.type === "payment_link")).toMatchObject({ channel: "sms", link: "https://speakool.net/learn?plan=school-step&src=ad-radio-news", status: "pending" });
+    // Requested payment-link email only; mock mailbox, never send a real message.
+    const {enableStartIntro}=await import("./start-intro-fixture");
+    enableStartIntro(db.sql);
+    expect(await recordSalesTool(b,customerId,"ad-1","request_payment_link",{plan_id:"school-step",channel:"email"},mail)).toBe(true);
+    expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({text:expect.stringContaining("₪25 כולל מע״מ")}));
+    const introText=String((vi.mocked(mail.send).mock.calls.at(-1)![0] as any).text);
+    expect(introText).toContain("₪59 כולל מע״מ לחודש");
+    expect(introText).toContain("180 דקות בכל חודש");
+    expect(introText).toContain("המחיר הסופי יוצג לפני התשלום");
+    expect(introText).not.toContain("נותרו");
+    db.sql.exec("UPDATE start_intro_policy SET enabled=0");
+    expect(await recordSalesTool(b,customerId,"ad-1","request_payment_link",{plan_id:"school-step",channel:"email"},mail)).toBe(true);
+    expect(String((vi.mocked(mail.send).mock.calls.at(-1)![0] as any).text)).not.toContain("₪25");
   });
   it("uses the active teacher's name without inventing a learner name", () => {
     expect(wordsEmail([], "", "יוסף").text[0]).toBe("שלום, זה יוסף מצוות ההוראה של ספיקול.");
