@@ -14,6 +14,7 @@ import { runtimeContext } from "./pbx";
 import { ProgressStore } from "./progress";
 import { compilePrompt } from "./prompt";
 import { LearningStore } from "./learning";
+import { persistNextPreparation } from "./next-lesson-prep";
 import { ContentSafetyError, ContentSafetyStore, ContentTurn, confirmCriticalIncident, contentPolicy, matchedTerms } from "./content-safety";
 
 interface LiveResult { audio: Uint8Array; text: string; meter: SessionMeter; elapsedSeconds: number }
@@ -133,16 +134,21 @@ export async function webTurn(request: Request, env: Env, s: Settings, botId: st
       throw new ContentSafetyError("content_blocked");
     }
   }
-  const controls = await applyLearnerControls(b, customerId, bot, await progress.loadControls(botId, defaults(s, botId)));
+  const baseControls = await progress.loadControls(botId, defaults(s, botId));
+  const preparationEligible=bot.role==="teacher"&&!customerId.startsWith("anonymous-");
   const callId = "web-" + randomHex(12);
   const allowance = await b.reserveCall(customerId, botId, callId, 120, "text");
   if (allowance.mode === "busy") throw new HttpError(409, "כבר יש שיחה פעילה בחשבון. כדי להתחיל חדשה, יש לסיים את השיחה הקיימת.");
   if (allowance.mode === "payment_failed") throw new HttpError(402, PAYMENT_FAILED_MESSAGE);
   if (!allowance.seconds) throw new HttpError(402, "אין יתרת שימוש זמינה. פנה לשירות לרכישת חבילה");
+  let controls: TutorControls = baseControls;
   let startedAt: Date | null = null;
   let result: LiveResult | null = null;
   let limited = false;
   try {
+    // Select only after the existing account reservation is acquired; another
+    // completed transport cannot race a stale plan selection during admission.
+    controls = await applyLearnerControls(b,customerId,bot,baseControls,undefined,"web",false,undefined,preparationEligible?{mode:"consume",course:true}:undefined);
     await b.registerWebCall(callId, customerId, botId);
     const selected = await geminiKeyForCall(env, callId);
     s = { ...s, geminiKey: selected.key };
@@ -174,18 +180,27 @@ export async function webTurn(request: Request, env: Env, s: Settings, botId: st
     await progress.logDiagnostic(botId, callId, "web_turn_failed", { error_type: error instanceof Error ? error.name : "Error", message: (error instanceof Error ? error.message : "").split(s.geminiKey).join("[redacted]").slice(0, 250) });
     throw new HttpError(502, "המורה לא הצליח להשיב כרגע. נסה שוב");
   } finally {
-    await b.settleCall(callId, result?.elapsedSeconds ?? 0);
-    if (startedAt && !limited) {
-      const meter = result?.meter ?? new SessionMeter();
-      meter.learnerTurns = 1;
-      await progress.saveSession({
-        student_id: customerId, call_id: callId, started_at: startedAt, learner_turns: 1, tutor_turns: meter.tutorTurns,
-        observations: meter.observations, transcript: controls.store_transcripts ? [{ role: "learner", text }, { role: "tutor", text: result?.text ?? "" }] : null,
-        summary: meter.summary(), usage: meter.usage(s), model: controls.model,
-      });
-      if(controls.lesson&&result)await saveRecapLexicalEvidence(env.DB,customerId,callId,controls.lesson,
-        [{role:"learner",text},{role:"tutor",text:result.text}]).catch(()=>{});
-    }
+    // Keep the existing reservation until the completed learning snapshot and
+    // its next preparation are saved. The elapsed charged amount is unchanged.
+    try {
+      if (startedAt && !limited) {
+        const meter = result?.meter ?? new SessionMeter();
+        meter.learnerTurns = 1;
+        await progress.saveSession({
+          student_id: customerId, call_id: callId, started_at: startedAt, learner_turns: 1, tutor_turns: meter.tutorTurns,
+          observations: meter.observations, transcript: controls.store_transcripts ? [{ role: "learner", text }, { role: "tutor", text: result?.text ?? "" }] : null,
+          summary: meter.summary(), usage: meter.usage(s), model: controls.model,
+        });
+        if(controls.lesson&&result)await saveRecapLexicalEvidence(env.DB,customerId,callId,controls.lesson,
+          [{role:"learner",text},{role:"tutor",text:result.text}]).catch(()=>{});
+        if(preparationEligible&&controls.lesson&&(controls.lesson.language??"en")==="en"&&result&&meter.tutorTurns>0&&(result.text.trim()||result.audio.byteLength)) {
+          try {
+            const next=await applyLearnerControls(b,customerId,bot,baseControls,undefined,"web",false,undefined,{mode:"plan",course:true});
+            await persistNextPreparation(env.DB,customerId,callId,next.lesson?.next_preparation);
+          } catch { /* report only a suggestion if no reliable durable plan */ }
+        }
+      }
+    } finally { await b.settleCall(callId,result?.elapsedSeconds??0); }
   }
   return Response.json({ call_id: callId, text: result.text, audio_wav_base64: b64encode(wav(result.audio, 24000)) });
 }

@@ -26,6 +26,7 @@ const themes:Record<string,string>={
   "ask about a purchase":"שאלות על קנייה ומחיר",
   "arrange a time to meet":"תיאום פגישה",
   "describe familiar people and home":"תיאור בית ואנשים מוכרים",
+  "ask about a home, rental or property viewing":"בירור על דירה, שכירות ונכס",
   "talk about a work task or job interview":"שיחה על משימה בעבודה",
   "ask for information about a flight":"בקשת מידע על טיסה",
   "describe how someone feels and ask for everyday help":"תיאור הרגשה ובקשת עזרה",
@@ -60,16 +61,20 @@ export function prepareNextLesson(plan:LessonPlan, selector:string, course:{titl
   const goal=unit?.goal??"";
   const unknownScene=goal==="use this assigned expression in one safe, natural everyday exchange";
   const sameScene=unknownScene?opening.slice(0,1):opening.filter(t=>successUnits([t],[],false)[0]?.goal===goal);
-  const politeAction=["order a drink politely","order or describe a meal","ask about a purchase","ask for help at a hotel"].includes(goal);
+  const politeAction=["order a drink politely","order or describe a meal","ask about a purchase","ask for help at a hotel","ask about a home, rental or property viewing"].includes(goal);
   const naturalSupport=politeAction?opening.filter(t=>/^(please|thank you)$/i.test(t.text)&&!sameScene.some(x=>x.id===t.id)):[];
   const everydayFallback=goal==="have a short everyday conversation about people, places or a practical choice";
   const focus=(sameScene.length?[...sameScene,...naturalSupport]:everydayFallback?opening:opening.slice(0,1)).slice(0,3);
   if(!focus.length)focus.push(targets[0]);
   const theme=themes[goal]??"תרגול שימוש בביטוי "+focus[0].text;
   const ordered=[...focus,...opening.filter(t=>!focus.some(x=>x.id===t.id)),...targets.filter(t=>!opening.some(x=>x.id===t.id)&&!focus.some(x=>x.id===t.id))];
+  const isProperty=goal==="ask about a home, rental or property viewing";
+  const has=(term:string)=>focus.some(t=>t.text.toLowerCase()===term);
+  const propertyPractice=isProperty?(has("location")?"דמיינו שאתם מתעניינים בנכס. שאלו באנגלית איפה הוא נמצא.":has("rent")?"דמיינו שאתם מתעניינים בדירה. שאלו באנגלית מה שכר הדירה.":"דמיינו שאתם מתעניינים בנכס. שאלו עליו שאלה שימושית באנגלית.")+" נסו לשלב: "+focus.map(t=>t.text).join(", ")+".":undefined;
+
   return {version:1,selector,topic:plan.topic,level:plan.level,target_ids:ordered.map(t=>t.id),focus_ids:focus.map(t=>t.id),
     review_ids:(plan.review_vocabulary_ids??[]).filter(id=>targets.some(t=>t.id===id)),theme_he:theme,
-    exercise_he:"נסו להשתמש במילים "+focus.map(t=>t.text).join(", ")+" במשפטים קצרים באנגלית המתאימים לנושא. בשיעור נתרגל אותן בשיחה."};
+    exercise_he:propertyPractice??"נסו להשתמש במילים "+focus.map(t=>t.text).join(", ")+" במשפטים קצרים באנגלית המתאימים לנושא. בשיעור נתרגל אותן בשיחה."};
 }
 
 function validPrep(v:unknown):NextLessonPreparation|undefined {

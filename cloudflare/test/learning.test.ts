@@ -824,6 +824,18 @@ describe("durable next actual teacher lesson", () => {
     const legacy={...prep,focus_ids:undefined};
     expect(recapPreparation({...next,next_preparation:legacy})!.items.map(t=>t.id)).toEqual(legacy.target_ids.slice(0,3));
   });
+  it("keeps selected real-estate practice coherent in the actual next phone opening",async()=>{
+    const {prepareNextLesson,recapPreparation}=await import("../src/next-lesson-prep");
+    const {activePhoneSceneOpening}=await import("../src/success-scenes");
+    const all=["property.apartment","property.rent","property.tenant","everyday.goodbye"].map(id=>vocabularyCatalog.find(t=>t.id===id)!);
+    const next={...plan,level:"intermediate" as const,topic:"property",phone_curriculum:true as const,vocabulary:all};
+    const prep=prepareNextLesson(next,"a".repeat(64),null)!;
+    const recap=recapPreparation({...next,next_preparation:prep})!;
+    expect(recap.theme_he).toBe("בירור על דירה, שכירות ונכס");
+    expect(recap.items.map(t=>t.text)).toEqual(["apartment","rent","tenant"]);
+    expect(activePhoneSceneOpening(next)).toContain("ask about a home, rental or property viewing");
+    expect(prep.target_ids).toContain("everyday.goodbye");
+  });
   it("does not promise legacy/no-practice or older stale plans",async()=>{
     const {persistNextPreparation,recapPreparation}=await import("../src/next-lesson-prep");
     await b.savePreference("alice",{topic:"everyday",level:"beginner",trial_setup:"selected"});
