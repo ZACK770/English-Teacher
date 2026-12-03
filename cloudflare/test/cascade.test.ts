@@ -13,7 +13,7 @@ function sse(...chunks: object[]) {
   return new Response(chunks.map((chunk) => "data: " + JSON.stringify(chunk)).join("\n") + "\ndata: [DONE]\n");
 }
 
-function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response, ai?: Ai, override?: Partial<CascadeConfig>) {
+function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response, ai?: Ai, override?: Partial<CascadeConfig>, withEnding = false) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = {
     accept: vi.fn(), send: vi.fn(), close: vi.fn(),
@@ -52,7 +52,7 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
   }) as typeof fetch;
   const engine = new CascadeLive({ ...config, ...(google ? { googleKey: "mock-google", voice: "he-IL-Standard-B" } : {}), interruption: adaptive ? "adaptive" : undefined, tuning,...override }, { setup: {
     systemInstruction: { parts: [{ text: "Original teacher instructions" }] },
-    tools: [{ functionDeclarations: [{ name: "record_lesson_summary", parameters: { type: "object" } }] }],
+    tools: [{ functionDeclarations: [{ name: "record_lesson_summary", parameters: { type: "object" } }, ...(withEnding ? [{name:"end_session",parameters:{type:"object"}}] : [])] }],
   } }, request, undefined, undefined, undefined, ai && {
     reply: (input, signal) => workersAiReply(ai, input, signal), report: vi.fn(),
   });
@@ -102,6 +102,62 @@ describe("isolated Technoline cascade", () => {
     } finally { engine.close(); }
   });
 
+  it("blocks the actual leaked summary fields across SSE splits before WaveNet, but retains raw diagnostic transcript", async () => {
+    const parts=[
+      "אני מבין, בואי נעזוב רגע את השאלות המורכבות ונחזור לדבר פשוט ורגוע.\n\n",
+      "היה לנו כיף היום.",
+      " תרגלנו איך לקבוע פגישה, וגם איך להגיד תודה. למדנו מילים כמו you, appointment, she, ו-it.\n\nהיה תענוג לתרגל איתך, הנה סיכום השיעור שלנו:\n\nsumma",
+      "ry_he: \"בשיעור הזה תרגלנו קביעת",
+      " פגישה ושימוש במילים 'you', 'appointment', 'she' ו-'it'.\"\nsuccess_he: \"הצלחת לקבוע פגישה ולהשתמש בביטויים לשימוש יומיומי.\"\nnext_step_he",
+      ": \"בשיעור הבא נמשיך לתרגל שימוש במילים אלו בתוך משפטים פשוטים.\"\npoints: 85\n\nלהתראות!",
+    ];
+    const primary=sse(...parts.map(content=>({choices:[{delta:{content}}]})));
+    const {engine,requests,result}=fixture(true,false,undefined,0,undefined,primary,undefined,{speech:"google",voice:"wave-mix-B-D"});
+    try{
+      await engine.connect();
+      result({tokens:[{text:"קצת מבלבל אותי הסיפור.",is_final:true},{text:"<end>",is_final:true}]});
+      const raw:string[]=[];
+      for(;;){const e=await engine.next();if(e.type==="transcript"&&e.role==="tutor")raw.push(e.rawText??e.text);if(e.type==="turn_complete")break;}
+      expect(raw.join("")).toContain("summary_he:");
+      const speech=requests.filter(r=>r.url.includes("texttospeech.googleapis.com")).map(r=>r.body.input.text).join(" ");
+      expect(speech).toContain("אני מבין");
+      expect(speech).not.toMatch(/summary_he|success_he|next_step_he|points|85|בשיעור הזה תרגלנו קביעת|הצלחת לקבוע פגישה/i);
+      const system=requests.find(r=>r.url.includes("openrouter"))?.body.messages[0].content;
+      expect(system).toContain("Do not infer a request to end");
+      expect(system).toContain("Never speak numeric lesson points");
+    }finally{engine.close();}
+  });
+  it("does not announce numeric points, but keeps an ordinary number in the teaching sentence",async()=>{
+    const primary=sse({choices:[{delta:{content:"95 נקודות על המאמץ וההתמדה! היו לך שני משפטים. You got 2 apples."}}]});
+    const {engine,requests}=fixture(false,false,undefined,0,undefined,primary);
+    try{
+      await engine.connect();engine.startGreeting("Hello");
+      for(;;){if((await engine.next()).type==="turn_complete")break;}
+      const speech=requests.filter(r=>r.url.includes("inworld.ai")).map(r=>r.body.text).join(" ");
+      expect(speech).not.toContain("95");
+      expect(speech).toContain("You got 2 apples.");
+    }finally{engine.close();}
+  });
+  it("honors the learner's actual 'I said finish' with one short farewell and existing caller-requested end tool, no extra LLM",async()=>{
+    const {engine,requests,result}=fixture(false,false,undefined,0,undefined,undefined,undefined,undefined,true);
+    try{
+      await engine.connect();
+      result({tokens:[{text:"אמרתי לסיים.",is_final:true},{text:"<end>",is_final:true}]});
+      const spoken:string[]=[];
+      for(;;){
+        const event=await engine.next();
+        if(event.type==="transcript"&&event.role==="tutor")spoken.push(event.text);
+        if(event.type==="tool_call"){
+          expect(event.calls[0]).toMatchObject({name:"end_session",args:{reason:"caller_requested"}});
+          engine.submitToolResult(event.calls[0],true);
+        }
+        if(event.type==="turn_complete")break;
+      }
+      expect(spoken.join("")).toBe("בסדר, נסיים כאן. להתראות!");
+      expect(requests.filter(r=>r.url.includes("inworld.ai")).map(r=>r.body.text)).toEqual(["בסדר, נסיים כאן. להתראות!"]);
+      expect(requests.some(r=>r.url.includes("openrouter.ai"))).toBe(false);
+    }finally{engine.close();}
+  });
   it("calls Workers' native fetch with the global receiver", async () => {
     const socket = { accept: vi.fn(), send: vi.fn(), addEventListener: vi.fn(), close: vi.fn() };
     const request = vi.fn(function (this: unknown) {
@@ -553,7 +609,8 @@ describe("isolated Technoline cascade", () => {
       cascade_llm_usd: 0.00004, cascade_input_tokens: 100, cascade_output_tokens: 7,
     } });
     const requestsToModel = requests.filter((entry) => entry.url.startsWith("https://openrouter"));
-    expect(requestsToModel[0].body.messages[0]).toEqual({ role: "system", content: "Original teacher instructions" });
+    expect(requestsToModel[0].body.messages[0]).toEqual({ role: "system", content: expect.stringContaining("Original teacher instructions") });
+    expect(requestsToModel[0].body.messages[0].content).toContain("SPOKEN LESSON OUTPUT");
     expect(requestsToModel[1].body.messages).toContainEqual({ role: "tool", tool_call_id: "t1", content: '{"saved":true}' });
     engine.close();
   });

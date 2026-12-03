@@ -1,4 +1,5 @@
 import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
+import { explicitLearnerStop } from "./lesson-speech-guard";
 import { verifyInferredFluency } from "./english-delivery";
 import { resolveTurnTuning } from "./turn-tuning";
 import { hasEligibleSummaryCallResponse, isEmailConfirmation, matchesEmailReadBack, normalizeSalesEmail, PHONE_NUMBER_GUIDANCE, recordSalesTool, revokesSummaryCall, SALES_TOOL_NAMES, type SalesToolResult, SUMMARY_CALLBACK_GUIDANCE } from "./ad-entry";
@@ -1357,7 +1358,7 @@ export class TutorSession {
     if (this.finalSent) return "quota_closing";
     if (this.meteredAt !== null && this.allowanceMs > 0 && Date.now() - this.meteredAt >= this.allowanceMs) return "quota_exhausted";
     const learner = this.meter.transcript.filter(t => t.role === "learner").at(-1)?.text.trim() ?? "";
-    if (/^(?:תפסיק|תפסיקי|די|רוצה לסיים|אני רוצה לסיים|בוא נסיים|להתראות|stop|stop please|please stop|goodbye|bye|I want to stop|let's stop)[.!?\s]*$/i.test(learner)) return "explicit_stop";
+    if (explicitLearnerStop(learner) || /^(?:תפסיק|תפסיקי|די|רוצה לסיים|אני רוצה לסיים|בוא נסיים|להתראות|stop|stop please|please stop|goodbye|bye|I want to stop|let's stop)[.!?\s]*$/i.test(learner)) return "explicit_stop";
     if (this.endConfirmationAt !== null) {
       const turns = this.meter.transcript.slice(this.endConfirmationAt);
       let answer = turns.length - 1;
