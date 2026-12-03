@@ -1852,4 +1852,36 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     expect(await store.orderForCall("buyer")).toBeNull();
   });
 
+  it("keeps stable package keys when a plan is disabled and routes a stale offered key to service",async()=>{
+    await callback();
+    await b.save("packages",{...await b.record("packages","school-pace"),active:false},"school-pace");
+    expect(await callback({isaacBuyerPackage:"2"})).toMatchObject({type:"goTo",goTo:"/4"});
+    const fresh=await callback();
+    expect(fresh.enabledKeys).toBe("0,1,3,4,5,6,7");
+    expect(await store.orderForCall("buyer")).toBeNull();
+  });
+  it("the FAQ uses the same admitted service voice path and a failed admission leads to /4",async()=>{
+    Object.assign(env,{AI:{},GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
+    await callback();
+    expect(await callback({isaacBuyerPackage:"6"})).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4"});
+    expect(await callback({isaacBuyerFaq:"4"})).toMatchObject({type:"goTo",goTo:"/7"});
+    const admission=await b.record("service-voice-admission","buyer");
+    expect(admission).toMatchObject({source:"sales",state:"pending"});
+    db.sql.prepare("UPDATE console_records SET body=json_set(body,'$.runs',2) WHERE kind='service-voice-admission' AND id='buyer'").run();
+    expect(await callback()).toMatchObject({name:"isaacBuyerPackage"});
+    await callback({isaacBuyerPackage:"6"});
+    expect(await callback({isaacBuyerFaq:"4"})).toMatchObject({type:"goTo",goTo:"/4"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("a second monthly enrollment is still blocked before card despite the new buyer flow",async()=>{
+    await store.create("pending-earlier","c1","school-step",false,env);
+    await callback();
+    const next=await callback({isaacBuyerPackage:"2"});
+    const blocked=await callback({[next.name]:"1"});
+    expect(blocked).toMatchObject({name:"isaacPayExit",files:[{text:expect.stringContaining("אין לשלם שוב לפני אימות")}]});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
 });

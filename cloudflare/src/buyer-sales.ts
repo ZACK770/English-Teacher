@@ -27,7 +27,7 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
   const clear=[...new Set([...CLEAR,...callbackQuoteKeys,...(state?.quote?[state.quote.key]:[])])];
   const save=(stage:State["stage"],keys:string[]=[],canVoice=false,quote?:Quote)=>b.saveContext(key,{buyer_sales:{customer:customerId,stage,keys,voice:canVoice,...(quote?{quote}:{})}});
   const clean=(params:Record<string,string>)=>Object.fromEntries(Object.entries(params).filter(([k])=>!clear.includes(k)));
-  const toService=()=>({type:"goTo",goTo:extensionPath(base,"/4"),removeParams:clear});
+  const toService=async()=>{await b.saveContext(key,{buyer_sales:null});return {type:"goTo",goTo:extensionPath(base,"/4"),removeParams:clear};};
   const pay=(params:Record<string,string>)=>paymentResponse(store,env,base,params,customerId,SCHOOL_SALES_PACKAGE_IDS,undefined,true);
   const order=await store.orderForCall(p.PBXcallId);
   const showQuote=async(packageId:string,text:string,actual=false,changed=false)=>{
@@ -131,7 +131,9 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
     if(["0","ERROR"].includes(key))return state.stage==="faq"?main():faq();
     if(key==="4"&&state.voice&&voice){
       const transfer=await voice().catch(()=>null);
-      return transfer?{...transfer,removeParams:clear}:toService();
+      if(!transfer)return toService();
+      await b.saveContext(key,{buyer_sales:null});
+      return {...transfer,removeParams:clear};
     }
     if(state.stage==="faq"){
       if(key==="1")return info(schoolFaqMonthlyDetails({...await loadFaq(),startIntroAvailable:false}));
