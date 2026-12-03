@@ -1,5 +1,5 @@
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
-import { successfulTrialChoice, type TrialPlanInvite } from "./trial-plan-invite";
+import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
 import { fluentDeliverySystem, repeatedSchoolGreeting } from "./english-delivery";
 import { spokenHebrewText } from "./spoken-hebrew";
 import { explicitLearnerStop, lessonSpeechPrefix, stripSpokenLessonScore, confusedLearner, LESSON_SPOKEN_CONTRACT, CONFUSION_GUIDANCE } from "./lesson-speech-guard";
@@ -178,7 +178,7 @@ export class CascadeLive {
     private readonly tutorPlaybackDrained: () => boolean = () => true,
     private readonly semantic?: { model: string; mode: "shadow" | "active" },
     private readonly fallback?: CascadeFallback,
-    private readonly schoolScope?: { level: LessonPlan["level"]; trialInvite?: TrialPlanInvite },
+    private readonly schoolScope?: { level: LessonPlan["level"]; trialInvite?: TrialPlanInvite; trial?: boolean },
     private readonly schoolFaq?: SchoolFaq,
   ) {
     this.setup = setup.setup ?? {};
@@ -655,6 +655,7 @@ export class CascadeLive {
       let safeHistory = "";
       const queueSpeech = (chunk: string) => {
         if (scopeBlocked || internalSpeechBlocked) return;
+        if (this.schoolScope?.trial && unsolicitedTrialPitch(chunk, text)) return;
         if (lessonSpeech) {
           const guarded = lessonSpeechPrefix(chunk);
           internalSpeechBlocked = guarded.leaked;

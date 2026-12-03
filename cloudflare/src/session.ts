@@ -1055,7 +1055,7 @@ export class TutorSession {
       },
     };
     return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback,
-      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level, trialInvite:this.trialInvite} : undefined, this.schoolFaq);
+      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level, trialInvite:this.trialInvite, trial:this.controls.trial_phone === true} : undefined, this.schoolFaq);
   }
 
   private async reconnectGemini(preservePlayback = false) {

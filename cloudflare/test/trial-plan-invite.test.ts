@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { TrialPlanInvite, claimTrialInvite, priorTrialConversations, successfulTrialChoice } from "../src/trial-plan-invite";
+import { TrialPlanInvite, claimTrialInvite, priorTrialConversations, successfulTrialChoice, unsolicitedTrialPitch } from "../src/trial-plan-invite";
 import { DatabaseSync } from "node:sqlite";
 import { COACH_VERSION, type CoachDecision } from "../src/lesson-coach";
 
@@ -94,4 +94,11 @@ it("counts genuine prior phone conversations, not paid/web/test/empty/offer/dupl
     expect(await claimTrialInvite(db,"current")).toBe(true);
     expect(await claimTrialInvite(db,"current")).toBe(false);
   } finally { sql.close(); }
+});
+
+it("filters spontaneous upselling but not a direct payment answer or shop roleplay price",()=>{
+  expect(unsolicitedTrialPitch("אפשר להצטרף למנוי.", "Pizza, please")).toBe(true);
+  expect(unsolicitedTrialPitch("בתפריט הראשי מקישים שלוש.", "Pizza, please")).toBe(true);
+  expect(unsolicitedTrialPitch("אפשר להצטרף למנוי.", "איך אפשר להצטרף למנוי?")).toBe(false);
+  expect(unsolicitedTrialPitch("The pizza is twenty shekels.", "How much is the pizza?")).toBe(false);
 });

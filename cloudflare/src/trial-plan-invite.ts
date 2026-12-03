@@ -24,6 +24,21 @@ export async function priorTrialConversations(db: D1Database, customerId: string
 
 export const TRIAL_NO_MODEL_PITCH = "FREE TRIAL SALES GUARD: Never initiate a subscription invitation, offer, sales question, or price in generated lesson speech, including the closing. The application alone may insert one short fixed invitation after observed practice. Do not repeat it, ask for a purchase decision, or bring it up again if ignored or declined. If asked a direct school/payment question, answer only that question accurately and return to practice.";
 
+
+// The model does not own unsolicited upselling. Keep the approved fixed
+// application invitation outside this filter. Do not filter ordinary lesson
+// vocabulary ("can I have ...", prices during a shop roleplay), or direct FAQs.
+const normalizePitch = (s: string) => s.normalize("NFKC").replace(/[\u0591-\u05c7]/g,"").trim();
+export function unsolicitedTrialPitch(spoken: string, learner: string) {
+  const text=normalizePitch(spoken);
+  const direct=normalizePitch(learner);
+  if (/(?:מנוי|מנויים|חביל(?:ה|ות)|subscription|membership|(?:ספיקול|speakcall).{0,20}(?:buy|pay|מחיר|עולה|תשלום))/i.test(direct) &&
+      /(?:כמה|מה |איך|איפה|איכן|רוצה|אפשר|how|what|where|want|can i|price|cost)/i.test(direct)) return false;
+  return /(?:מנוי|מנויים|subscription|membership)/i.test(text) &&
+    /(?:להמשיך|להצטרף|לרכוש|להירשם|לקנות|לרצות|(?:רוצה|רוצים|תרצה|תרצי) |אפשר|כדאי|מומלץ|join|subscribe|sign up|continue|buy|purchase)/i.test(text)
+    || /(?:בתפריט הראשי.{0,30}(?:הקיש|מקיש|שלוש|3)|(?:ספיקול|speakool).{0,30}(?:נקודה נט|\.net))/i.test(text);
+}
+
 const PHONE_INVITE = "אפשר להמשיך לתרגל גם במנוי. בתפריט הראשי מקישים שלוש.";
 const WEB_INVITE = "אפשר להמשיך לתרגל גם במנוי, באתר ספיקול נקודה נט.";
 const stopOrDecline = /(?:לא תודה|לא מעוניי?[נן]|לא רוצה|לא עכשיו|אין לי עניין|בלי מנוי|אל תציע|don't want|not interested|no thanks|not now|no subscription)/i;

@@ -34,7 +34,7 @@ function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }
   }) as typeof fetch;
   const engine = new CascadeLive({ sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "mock", voice: "mock" },
     { setup: { systemInstruction: { parts: [{ text: "Original school rules; teach English only." }] } } }, request,
-    mode ? new TranscriptCoach(selected, mode, guard) : undefined, () => true, semantic, undefined, school?{level:selected.level,trialInvite}:undefined,faq);
+    mode ? new TranscriptCoach(selected, mode, guard) : undefined, () => true, semantic, undefined, school?{level:selected.level,trialInvite,trial:!!trialInvite}:undefined,faq);
   const input = (text: string, final = true) => listeners.get("message")!({ data: JSON.stringify({ tokens: [{ text, is_final: final }, ...(final ? [{ text: "<end>", is_final: true }] : [])] }) });
   const complete = async () => {
     const events: GeminiEvent[] = [];
@@ -208,5 +208,20 @@ it("inserts a single exact paid-plan invite only after two genuine successful su
     f.input("I have a reservation"); await f.complete();
     expect(claim).toHaveBeenCalledTimes(1);
     expect(f.spoken.filter(t=>t.includes("בתפריט הראשי")).length).toBe(1);
+  } finally { f.engine.close(); }
+});
+
+it("suppresses a model's unsolicited membership pitch; the learner's conversation proceeds",async()=>{
+  const claim=vi.fn().mockResolvedValue(true);
+  const invite=new TrialPlanInvite(true,claim,()=>true);
+  const f=fixture("active",undefined,plan,["כדאי להצטרף למנוי. ","בתפריט הראשי מקישים שלוש. ",question],true,true,undefined,invite);
+  await f.engine.connect();
+  try {
+    f.engine.startGreeting("Start now"); const turn=await f.complete();
+    expect(f.spoken.join(" ")).not.toContain("מנוי");
+    expect(f.spoken.join(" ")).not.toContain("שלוש");
+    expect(f.spoken.join(" ")).toContain("reservation");
+    expect(turn.map(t=>t.type==="transcript"&&t.role==="tutor"?t.text:"").join(" ")).not.toContain("מנוי");
+    expect(claim).not.toHaveBeenCalled();
   } finally { f.engine.close(); }
 });
