@@ -43,7 +43,7 @@ const behaviorEvents = `WITH
       json_extract(o.touch,'$.utm_source'),0,0
     FROM orders o LEFT JOIN ad_entries a ON a.call_id=o.call_id AND a.customer_id=o.customer_id, bounds
     WHERE o.created_at>=start AND o.created_at<end AND json_extract(o.snapshot,'$.product')='school'
-      AND o.channel IN ('phone','web') AND o.state IN ('issued','awaiting_settlement','paid','failed')
+      AND o.channel IN ('phone','web') AND o.state IN ('issued','awaiting_settlement','paid','failed','released_abandoned')
       AND NOT ${testPaymentOrderSql("o")}
     UNION ALL SELECT v.customer_id,v.created_at,'payment',COALESCE(o.channel,'unknown'),
       COALESCE(a.campaign,json_extract(o.touch,'$.utm_campaign'),json_extract(o.touch,'$.campaign')),

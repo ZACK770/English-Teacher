@@ -31,7 +31,7 @@ type Card = Person & { practice: Practice; calls: Call[]; journey: Step[]; assum
 type SortDirection = 'asc' | 'desc';
 
 const labels: Record<Status, string> = { new: 'חדשים', trial: 'בניסיון', callback_pending: 'מחכים לשיחה חוזרת', offer_no_buy: 'הגיעו להצעה ולא קנו', dropped: 'נפלו בדרך', paying: 'משלמים' };
-const states: Record<string, string> = { none: 'טרם נפתח תשלום', issued: 'טופס אשראי נפתח', awaiting_settlement: 'ממתין לאישור סליקה', paid: 'שולם בכרטיס', failed: 'תשלום נכשל', cancelled: 'בוטל', pending: 'ממתין', queued: 'בתור', scheduled: 'מתוזמן', sent: 'נשלח', active: 'פעיל', completed: 'הושלם', expired: 'פג תוקף', dispatching: 'בביצוע', past_due: 'ממתין לתשלום', trial: 'ניסיון', paused: 'מוקפא' };
+const states: Record<string, string> = { none: 'טרם נפתח תשלום', issued: 'טופס אשראי נפתח', awaiting_settlement: 'ממתין לאישור סליקה', paid: 'שולם בכרטיס', failed: 'תשלום נכשל', released_abandoned: 'שוחררה לרכישה מחדש (ללא תשלום מאומת)', cancelled: 'בוטל', pending: 'ממתין', queued: 'בתור', scheduled: 'מתוזמן', sent: 'נשלח', active: 'פעיל', completed: 'הושלם', expired: 'פג תוקף', dispatching: 'בביצוע', past_due: 'ממתין לתשלום', trial: 'ניסיון', paused: 'מוקפא' };
 const date = (v: string) => v ? new Intl.DateTimeFormat('he-IL', { timeZone: 'Asia/Jerusalem', dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(v)) : 'אין מידע';
 const money = (v: number) => new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS', maximumFractionDigits: 2 }).format(v || 0);
 const num = (v: number) => new Intl.NumberFormat('he-IL', { maximumFractionDigits: 1 }).format(v || 0);

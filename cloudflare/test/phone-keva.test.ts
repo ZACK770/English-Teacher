@@ -17,6 +17,10 @@ import { salesOfferResponse } from "../src/sales-offer";
 import { SALES_OFFER_BUYERS_SQL, SALES_OFFER_PACKAGE, SALES_OFFER_TERMS_TEXT, SALES_OFFER_TEXT } from "../src/sales-offer-product";
 import { CheckoutStore } from "../src/checkout";
 import { HANUKKAH_PACKAGE } from "../src/phone-promotion-copy";
+import { abandonedPaymentReport } from "../src/payment-abandoned-report";
+import { releaseAbandonedPaymentOrders } from "../src/payment-abandoned-release";
+import { RELEASED_STATE, LATE_ISSUE } from "../src/payment-release-evidence";
+import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge } from "../src/phone-keva-charge";
 
 class SqlD1 {
   sql = new DatabaseSync(":memory:");
@@ -828,6 +832,83 @@ describe("phone monthly enrollment", () => {
     expect((await store.orderForCall("phone-hk"))!.state).toBe("paid");
     expect(db.sql.prepare("SELECT status FROM payment_issues WHERE order_id=? AND kind='pbx_abandoned'").get(order.id)?.status).toBe("resolved");
     expect(providerForms().map(form => form.get("Action"))).not.toContain("TashlumBodedNew");
+  });
+
+  async function releaseOld() {
+    const module = await issue();
+    const order = (await store.orderForCall("phone-hk"))!;
+    await respond({ PBXcallStatus: "HANGUP" });
+    db.sql.exec("UPDATE customers SET source='organic' WHERE id='c1'");
+    vi.setSystemTime(new Date("2026-11-24T14:00:00Z"));
+    const realMock = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      const action = new URLSearchParams(String(init.body)).get("Action");
+      return action === "GetHistoryJson" || action === "GetErrorLogsJson" ? Response.json([]) : realMock(url,init);
+    }));
+    const report = (await abandonedPaymentReport(env))!;
+    expect((await releaseAbandonedPaymentOrders(env,{report_run_id:report.run_id,order_ids:[order.id],confirm_release:true})).results)
+      .toEqual([{order_id:order.id,result:"released"}]);
+    vi.stubGlobal("fetch",realMock);
+    return { order, category:String(module.category) };
+  }
+  it.each(["webhook","sync","history"])("settles a verified late %s against the original released order, exactly once",async source => {
+    const {order,category}=await releaseOld();
+    expect((await store.orderForCall("phone-hk"))!.state).toBe(RELEASED_STATE);
+    expect(await respond({isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"})).toMatchObject({name:"isaacPayExit"});
+    expect(counts()).toEqual([0,0,0]);
+    provider(category);
+    if(source==="webhook") {
+      await hook({MosadNumber:"7019554",Groupe:category,KevaId:"54321"});
+      await hook({MosadNumber:"7019554",Groupe:category,KevaId:"54321"});
+    } else if(source==="sync") await syncKevas(env,true);
+    else {
+      const normal=fetch;
+      vi.stubGlobal("fetch",vi.fn(async(url:string,init:RequestInit)=>{
+        const action=new URLSearchParams(String(init.body)).get("Action");
+        if(action==="GetHistoryJson")return Response.json([{Groupe:category,TransactionId:"987654",KevaId:"54321"}]);
+        if(action==="GetErrorLogsJson")return Response.json([]);
+        return normal(url,init);
+      }));
+      await store.reconcile(env);
+    }
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("paid");
+    expect(counts()).toEqual([1,1,1]);
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE order_id=? AND kind=?").get(order.id,LATE_ISSUE)?.status).toBe("resolved");
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM phone_keva_first_charges").get()?.n).toBe(0);
+    expect(providerForms().map(f=>f.get("Action"))).not.toContain("TashlumBodedNew");
+  });
+  it("permits a new attempt after release but holds both old evidence and new checkout upon a late conflict",async()=>{
+    const {order,category}=await releaseOld();
+    expect(await respond({isaacPackage:"1"},"new-call")).toMatchObject({name:"isaacPayConfirm"});
+    const newer=(await store.orderForCall("new-call"))!;
+    provider(category);
+    await hook({MosadNumber:"7019554",Groupe:category,KevaId:"54321"});
+    expect((await store.orderForCall("phone-hk"))!.state).toBe(RELEASED_STATE);
+    const late=db.sql.prepare("SELECT id,status FROM payment_issues WHERE order_id=? AND kind=?").get(order.id,LATE_ISSUE)!;
+    expect(late.status).toBe("open");
+    await expect(store.resolveIssue(String(late.id),"checked")).rejects.toThrow();
+    expect(await respond({isaacPayConfirm:"1"},"new-call")).toMatchObject({name:"isaacPayExit",files:[{text:expect.stringContaining("אין לבצע תשלום נוסף")}]});
+    expect((await store.orderForCall("new-call"))!.state).toBe("selected");
+    // Simulate a previously issued channel racing with the late provider signal.
+    db.sql.prepare("UPDATE payment_orders SET state='issued' WHERE id=?").run(newer.id);
+    expect(await claimPhoneKevaFirstCharge(env,newer.id,"54322")).toBe(false);
+    db.sql.prepare("INSERT INTO phone_keva_first_charges(order_id,keva_id,state,created_at) VALUES (?,'54322','checking',?)").run(newer.id,newer.created_at);
+    db.sql.prepare("UPDATE payment_orders SET state='awaiting_settlement' WHERE id=?").run(newer.id);
+    expect(await completePhoneKevaFirstCharge(env,newer.id)).toBeUndefined();
+    env.NEDARIM_API_VALID="test-valid";
+    await expect(new CheckoutStore(b).start(env,"c1","school-step")).rejects.toThrow("בקשת רכישה קודמת");
+    expect(counts()).toEqual([0,0,0]);
+    expect(providerForms().map(f=>f.get("Action"))).not.toContain("TashlumBodedNew");
+  });
+  it("retains late authenticated refusal for review without automatically redialing or collecting",async()=>{
+    const {order,category}=await releaseOld();
+    const dial=mockRefusalVoice();
+    await hook({MosadNumber:"7019554",Groupe:category,Status:"Error"});
+    expect(dial).not.toHaveBeenCalled();
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE order_id=? AND kind=?").get(order.id,LATE_ISSUE)?.status).toBe("open");
+    expect(await respond({isaacPackage:"1"},"other-call")).toMatchObject({name:"isaacPayExit"});
+    expect(counts()).toEqual([0,0,0]);
   });
 
   it("resolves a monthly hangup issue on an authoritative refusal but never on a PBX-only ERROR", async () => {

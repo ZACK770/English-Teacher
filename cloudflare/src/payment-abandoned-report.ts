@@ -40,7 +40,7 @@ type Report = {
   run_id: string; started_at: string; completed_at: string; cutoff: string;
   candidate_limit: number; candidates_truncated: boolean; page_size: number; max_pages: number;
   source_proof: Record<Source, SourceProof>;
-  orders: Array<{ order_id: string; state_at_start: string; state_unchanged: boolean; result: Outcome; matches: Record<Source, number> }>;
+  orders: Array<{ order_id: string; state_at_start: string; state_updated_at: string; state_unchanged: boolean; result: Outcome; matches: Record<Source, number> }>;
 };
 
 async function sourceScan(env: Env, source: Source, categories: Set<string>): Promise<SourceResult> {
@@ -129,7 +129,7 @@ export async function abandonedPaymentReport(env: Env): Promise<Report | null> {
       else if (proofs.some(proof => proof.state === "error")) result = "error";
       else if (!stateUnchanged || !categories.has(category) || proofs.some(proof => proof.state !== "complete")) result = "ambiguous";
       else result = "absent-complete";
-      return { order_id: candidate.id, state_at_start: candidate.state, state_unchanged: stateUnchanged, result, matches };
+      return { order_id: candidate.id, state_at_start: candidate.state, state_updated_at: candidate.updated_at, state_unchanged: stateUnchanged, result, matches };
     });
     const completed = nowIso();
     const report: Report = {

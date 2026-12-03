@@ -4,6 +4,7 @@ import { CheckoutStore } from "./checkout";
 import { SubscriptionStore } from "./subscriptions";
 import { providerTime } from "./nedarim";
 import { reconcilePhoneKeva } from "./keva-sync";
+import { recordReleasedProviderEvidence, releasedLateHoldSql, RELEASED_STATE, LATE_ISSUE } from "./payment-release-evidence";
 import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge } from "./phone-keva-charge";
 import { visiblePhone } from "./phone";
 import { withFailureRecording } from "./phone-audio";
@@ -135,6 +136,9 @@ export class PaymentStore {
   async resolveIssue(issueId: string, note: string) {
     const clean = safeMessage(note);
     if (!clean) throw new Error("יש לציין מה נעשה לטיפול בבעיה");
+    if (await this.db.prepare("SELECT 1 FROM payment_issues WHERE id=? AND kind=? AND status='open'").bind(issueId, LATE_ISSUE).first()) {
+      throw new Error("נמצאה פעילות סליקה מאוחרת. אי אפשר להסיר את נעילת הבטיחות באמצעות הערת טיפול בלבד; נדרשת התאמה מאומתת מול הסולק.");
+    }
     const result = await this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution=? WHERE id=? AND status='open'").bind(nowIso(), clean, issueId).run();
     if (result.meta.changes) await this.business.audit("payment:issue_resolved", issueId);
     return { resolved: !!result.meta.changes };
@@ -176,7 +180,11 @@ export class PaymentStore {
           if (!row || typeof row !== "object" || !/^\d+$/.test(String(row[idField] ?? ""))) throw new Error("מבנה דוח הספק אינו תקין");
           const event: Record<string, any> = { ...row, MosadNumber: mosad };
           let result: Record<string, unknown>;
-          if (action === "GetErrorLogsJson") {
+          const releasedOrderId = /^dibura-([0-9a-f]{32})$/.exec(String(row.Groupe ?? ""))?.[1];
+          if (releasedOrderId && await recordReleasedProviderEvidence(this.db, releasedOrderId, action === "GetErrorLogsJson" ? "errors" : "history")) {
+            if (action === "GetHistoryJson") await reconcilePhoneKeva(env, releasedOrderId).catch(() => undefined);
+            result = { review: true };
+          } else if (action === "GetErrorLogsJson") {
             event.Status = "Error";
             event.Message = row.Error ?? "החיוב סורב";
             result = await this.refusal(event, mosad, env);
@@ -379,15 +387,17 @@ export class PaymentStore {
       AND (state IN ('selected','issued','awaiting_settlement') OR (state='failed' AND (
         EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')
         OR EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=payment_orders.id AND i.kind='phone_keva_delete_failed' AND i.status='open'))))
+      UNION ALL SELECT 'pending' block FROM payment_orders p WHERE p.customer_id=? AND ${releasedLateHoldSql("p.customer_id")}
       ) ORDER BY CASE block WHEN 'active' THEN 0 WHEN 'existing' THEN 1 ELSE 2 END LIMIT 1`)
-      .bind(customerId, customerId, customerId).first<{ block: MonthlyEnrollmentBlock }>();
+      .bind(customerId, customerId, customerId, customerId).first<{ block: MonthlyEnrollmentBlock }>();
     return row?.block;
   }
 
   async issue(callId: string): Promise<boolean> {
     const cutoff = new Date(Date.now() - PHONE_ORDER_TTL_MS).toISOString().replace("Z", "+00:00");
     const result = await this.db
-      .prepare("UPDATE payment_orders SET state='issued',updated_at=? WHERE call_id=? AND state='selected' AND created_at>?")
+      .prepare(`UPDATE payment_orders AS p SET state='issued',updated_at=? WHERE call_id=? AND state='selected' AND created_at>?
+        AND NOT ${releasedLateHoldSql("p.customer_id")}`)
       .bind(nowIso(), callId, cutoff)
       .run();
     return result.meta.changes === 1;
@@ -531,6 +541,11 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
   if (customerId.startsWith("anonymous-")) return selectionMenu("isaacPayExit", "לרכישת חבילה יש להתקשר ממספר גלוי. לשירות הקישו 9. לחזרה הקישו 0.");
   if (order) {
     const state = order.state;
+    if (state === RELEASED_STATE) {
+      const hold = await env.DB.prepare(`SELECT 1 FROM payment_orders p WHERE p.id=? AND ${releasedLateHoldSql("p.customer_id")}`).bind(order.id).first();
+      return selectionMenu("isaacPayExit", (hold ? "בקשת הרכישה הישנה נמצאת בבדיקה. אין לבצע תשלום נוסף לפני בירור." :
+        "בקשת הרכישה הישנה נסגרה ללא תשלום מאומת. אפשר להתחיל רכישה חדשה בשיחה אחרת.") + " לחזרה הקישו 0. לשירות הקישו 9.");
+    }
     if (state === "paid") {
       if (promotion) {
         const success = selectionMenu("isaacPayExit", PROMOTION_SUCCESS);
@@ -582,7 +597,12 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
       }
       const caller = visiblePhone(params.PBXphone ?? "");
       if (caller) await store.business.saveContext("payments:" + callId, { card_entry_caller: caller });
-      if (!(await store.issue(callId))) return selectionMenu("isaacPayExit", "הבקשה כבר בטיפול או פג תוקפה. לחזרה הקישו 0. לשירות הקישו 9.");
+      if (!(await store.issue(callId))) {
+        if (await env.DB.prepare(`SELECT 1 FROM payment_orders p WHERE p.id=? AND ${releasedLateHoldSql("p.customer_id")}`).bind(order.id).first()) {
+          return selectionMenu("isaacPayExit", "בקשת רכישה קודמת נמצאת בבדיקה. אין לבצע תשלום נוסף לפני בירור. לחזרה הקישו 0. לשירות הקישו 9.");
+        }
+        return selectionMenu("isaacPayExit", "הבקשה כבר בטיפול או פג תוקפה. לחזרה הקישו 0. לשירות הקישו 9.");
+      }
       return {
         type: "creditCard", name: "isaacPayStatus", post: true, sum: order.amount_agorot / 100, sumChangeable: "no", payments: pkg.duration_months ? pkg.max_payments : 1,
         paymentsMode: pkg.billing === "monthly" ? "kevaMonthly" : "regular",
@@ -716,7 +736,9 @@ export async function handleWebhook(request: Request, env: Env): Promise<Record<
       .bind(phoneEnrollment[1]).first<{ state: string }>();
     if (phoneEnrollment && pendingPhone && pendingPhone.state !== "paid") {
       if (!paymentsConfigured(env)) return { ignored: true };
-      if (String(data.Status ?? "").toLowerCase() === "error") {
+      if (await recordReleasedProviderEvidence(env.DB, phoneEnrollment[1], "webhook")) {
+        if (String(data.Status ?? "").toLowerCase() !== "error") await reconcilePhoneKeva(env, phoneEnrollment[1], keva ? String(data.KevaId) : undefined);
+      } else if (String(data.Status ?? "").toLowerCase() === "error") {
         await store.recordOrderRefusal(data, env);
       } else {
         await reconcilePhoneKeva(env, phoneEnrollment[1], keva ? String(data.KevaId) : undefined);
