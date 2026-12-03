@@ -1074,7 +1074,7 @@ describe("dedicated phone marketing opt-out callback", () => {
     expect(sql.prepare("SELECT count(*) n FROM contact_suppressions").get()).toEqual({n:2});
     expect(sql.prepare("SELECT status FROM callback_requests").all()).toEqual([{status:"failed"}]);
     expect(await callback(phone, {isaacOptions:"9"}, "options", "cb", "/2")).toEqual(result);
-    expect(sql.prepare("SELECT json_extract(body,'$.route') route, json_extract(body,'$.input.isaacOptions') digit FROM console_records WHERE kind='ivr-events' AND json_extract(body,'$.action')='contact-opt-out'").all()).toEqual([
+    expect(sql.prepare("SELECT json_extract(body,'$.route') route, json_extract(body,'$.input.isaacOptions') digit FROM console_records WHERE kind='ivr-events' AND json_extract(body,'$.action')='contact-opt-out' ORDER BY digit").all()).toEqual([
       {route:"options",digit:"5"},{route:"options",digit:"9"},
     ]);
   });
