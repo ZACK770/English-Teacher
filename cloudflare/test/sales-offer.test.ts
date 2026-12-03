@@ -20,6 +20,8 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] }).setSystemTime(now);
   sql = new DatabaseSync(":memory:");
   for (const name of readdirSync(new FileURL("../migrations/", import.meta.url)).filter(n => n.endsWith(".sql")).sort()) sql.exec(readFileSync(new FileURL("../migrations/" + name, import.meta.url), "utf8"));
+  // Historical baseline for the superseded campaign; new-cohort tests use the rollout migration unchanged.
+  sql.exec("UPDATE start_intro_policy SET enabled=0; UPDATE plans SET included_minutes=60 WHERE id='school-step'; UPDATE console_records SET body=json_remove(json_set(body,'$.minutes',60,'$.monthly_minutes',60),'$.first_month_price_ils') WHERE kind='packages' AND id='school-step';");
   const db = {
     prepare(query: string) {
       let args: any[] = [];

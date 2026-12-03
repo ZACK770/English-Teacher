@@ -43,6 +43,8 @@ const receipts = () => db.sql.prepare("SELECT * FROM sales_receipts ORDER BY exp
 beforeEach(async () => {
   vi.useFakeTimers(); date(at);
   db = new SqlD1();
+  // Historical baseline for prior payment/entitlement regression cases.
+  db.sql.exec("UPDATE start_intro_policy SET enabled=0; UPDATE plans SET included_minutes=60 WHERE id='school-step'; UPDATE console_records SET body=json_remove(json_set(body,'$.minutes',60,'$.monthly_minutes',60),'$.first_month_price_ils') WHERE kind='packages' AND id='school-step';");
   store = new SubscriptionStore(db as unknown as D1Database);
   b = new BusinessStore(db as unknown as D1Database);
   await b.save("customers", { name: "Owner", phone: "0501111111" }, "owner");
@@ -341,4 +343,18 @@ describe("subscription promises against production SQL", () => {
       expect(legacy.prepare("SELECT price_agorot FROM subscriptions WHERE id='legacy-sub'").get()?.price_agorot).toBe(5900);
     } finally { legacy.close(); }
   });
+});
+
+it("keeps existing Start paid period unchanged and grants 180 only at next renewal, retaining locked price",async()=>{
+  const sub=await store.create("owner","school-step",at);
+  expect(sub.monthly_minutes).toBe(60);
+  const {enableStartIntro}=await import("./start-intro-fixture");
+  enableStartIntro(db.sql);
+  expect((await store.get(sub.id)).monthly_minutes).toBe(60);
+  expect(receipts()[0].minutes).toBe(60);
+  await store.recordRenewal(sub.id,addMonths(at,1),"intro-policy-renewal",{amountAgorot:5900,vatRate:0});
+  expect((await store.get(sub.id))).toMatchObject({monthly_minutes:180,price_agorot:5900});
+  expect(receipts().map(r=>[r.minutes,r.amount_ils])).toEqual([[60,0],[180,59]]);
+  await store.recordRenewal(sub.id,addMonths(at,1),"intro-policy-renewal",{amountAgorot:5900,vatRate:0});
+  expect(receipts()).toHaveLength(2);
 });

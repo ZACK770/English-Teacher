@@ -1,3 +1,4 @@
+import { START_PACKAGE, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, startIntroEnabled } from "./start-intro";
 import { z } from "zod";
 import { conversion } from "./analytics";
 import { BusinessStore, PackageSchema } from "./business";
@@ -88,7 +89,17 @@ export class CheckoutStore {
     if (unfinished) return this.view(unfinished.id, customerId);
     const orderId = randomHex(16);
     const subscriptionId = terms.monthly ? randomHex(16) : null;
-    const amount = agorot(terms.now);
+    let amount = agorot(terms.now);
+    const startMonthly = !!subscriptionId && await startIntroEnabled(this.db);
+    let intro = false;
+    if (startMonthly) {
+      if (packageId === START_PACKAGE && (pkg.price_ils !== START_RENEWAL_PRICE || pkg.minutes !== START_MINUTES)) throw new HttpError(503,"המסלול עדיין לא זמין.");
+      const quote = await claimStartQuote(this.db,customerId,orderId,packageId);
+      if (!quote) throw new HttpError(409,"בקשת רכישה קודמת נמצאת בבדיקה. אין לשלם שוב לפני בירור.");
+      intro = quote.intro;
+      if (intro) amount = START_INTRO_PRICE*100;
+    }
+    try {
     const payer = { FirstName: String(customer.name ?? "").slice(0, 50), Phone: String(customer.phone ?? "").replace(/\D/g, "").slice(0, 20) };
     const charge = await createTransaction(env, {
       ...payer, PaymentType: "Ragil", Amount: String(amount / 100), Tashlumim: String(terms.installments),
@@ -106,7 +117,7 @@ export class CheckoutStore {
     const statements = [
       this.db.prepare(
         "INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at,channel,installments,provider_ref,subscription_id) VALUES (?,?,?,?,?,?,?,'issued',?,?,'web',?,?,?)",
-      ).bind(orderId, "web-" + orderId, customerId, packageId, JSON.stringify({ ...pkg, guarantee_domain: domain }), amount, vat, now, now, terms.installments, charge, subscriptionId),
+      ).bind(orderId, "web-" + orderId, customerId, packageId, JSON.stringify({ ...pkg, guarantee_domain: domain, ...(intro ? { start_intro:true } : {}) }), amount, vat, now, now, terms.installments, charge, subscriptionId),
     ];
     if (subscriptionId) {
       statements.push(this.db.prepare(
@@ -114,6 +125,10 @@ export class CheckoutStore {
       ).bind(subscriptionId, customerId, packageId, JSON.stringify(pkg), agorot(terms.monthly), orderId, keva, now, now));
     }
     await this.db.batch(statements);
+    } catch (error) {
+      if (startMonthly) await releaseUnexposedStartQuote(this.db,orderId);
+      throw error;
+    }
     await this.business.audit("payment:web_checkout", orderId);
     return this.view(orderId, customerId);
   }

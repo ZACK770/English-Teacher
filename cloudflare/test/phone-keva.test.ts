@@ -119,6 +119,8 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-11-22T13:00:00Z"));
   db = new SqlD1();
+  // Historical baseline for prior payment/entitlement regression cases.
+  db.sql.exec("UPDATE start_intro_policy SET enabled=0; UPDATE plans SET included_minutes=60 WHERE id='school-step'; UPDATE console_records SET body=json_remove(json_set(body,'$.minutes',60,'$.monthly_minutes',60),'$.first_month_price_ils') WHERE kind='packages' AND id='school-step';");
   env = { DB: db, NEDARIM_PHONE_ENABLED: "true", NEDARIM_PHONE_TERMINAL: "test-terminal", NEDARIM_MOSAD_ID: "7019554",
     NEDARIM_API_KEY: "test-key", NEDARIM_WEBHOOK_SECRET: "test-secret" } as unknown as Env;
   b = new BusinessStore(env.DB); store = new PaymentStore(b);
@@ -1587,7 +1589,7 @@ describe("five-package phone sales", () => {
     }
     expect(await respond({ isaacPayConfirm: "1" })).toMatchObject({ type: "creditCard", paymentsMode: "kevaMonthly", payments: 1, sum: 59 });
     expect(JSON.stringify(await respond())).not.toContain("דקות");
-    expect(TERMS_TEXT).toContain("עד 60 דקות בחודש");
+    expect(TERMS_TEXT).toContain("עד 180 דקות בחודש");
     expect(TERMS_TEXT).not.toContain("לא עוברות");
   });
 
@@ -1643,5 +1645,32 @@ describe("five-package phone sales", () => {
     const response = await paymentResponse(store, env, "/", { PBXcallId: "empty-sales" }, "c1", []);
     expect(response).toMatchObject({ type: "simpleMenu", name: "isaacPayExit", enabledKeys: "0,9" });
     expect(JSON.stringify(response)).not.toContain("דקות");
+  });
+});
+
+describe("approved Start introductory cohort", () => {
+  it("charges exactly ₪25 once despite a provider reset and verifies Jan 3 renewal ₪59, 180 minutes", async () => {
+    const {enableStartIntro}=await import("./start-intro-fixture");
+    enableStartIntro(db.sql);
+    vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
+    const selection=await respond({isaacPackage:"1"});
+    expect(JSON.stringify(selection)).toContain("25 שקלים");
+    expect(JSON.stringify(selection)).toContain("180 דקות");
+    const module=await respond({isaacPayConfirm:"1"});
+    expect(module).toMatchObject({type:"creditCard",paymentsMode:"kevaMonthly",sum:25});
+    immediateProvider(String(module.category),"25",{onCharge:()=>{detail.KevaNextDate="03/12/2026";detail.KevaAmount="25";}});
+    Object.assign(detail,{CreatedDate:"03/12/2026",KevaNextDate:"03/12/2026"});
+    rows[0].CreationDate="03/12/2026";
+    await hook({MosadNumber:"7019554",Groupe:module.category,KevaId:"54321",Amount:"25",Currency:"1",NextDate:"03/12/2026"});
+    expect(detail.KevaNextDate).toBe("03/01/2027");
+    await respond({isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"});
+    await respond({isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"});
+    const charges=providerForms().filter(form=>form.get("Action")==="TashlumBodedNew");
+    expect(charges).toHaveLength(1);
+    expect(charges[0].get("Amount")).toBe("25");
+    expect(detail).toMatchObject({KevaNextDate:"03/01/2027",KevaAmount:"59.00"});
+    expect(db.sql.prepare("SELECT state,intro FROM start_intro_quotes").get()).toEqual({state:"paid",intro:1});
+    expect(db.sql.prepare("SELECT amount_ils,minutes FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180});
+    expect(db.sql.prepare("SELECT price_agorot,monthly_minutes FROM subscriptions").get()).toEqual({price_agorot:5900,monthly_minutes:180});
   });
 });
