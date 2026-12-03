@@ -13,6 +13,7 @@ routes = [
 
 [vars]
 PBX_CASCADE_PILOT = "1"
+PHONE_YIDDISH_PAUSED = "on"
 CONTENT_SAFETY_MODE = "on"
 STORE_TRANSCRIPTS = "0"
 

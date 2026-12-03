@@ -5,6 +5,14 @@ import type { Env } from '../src/env';
 import pilot from '../src/pbx-pilot-entry';
 const env={YIDDISH_TOOLS_API_KEY:'test-secret',PBX_PILOT_OPENROUTER_KEY:'test-model',YIDDISH_CHANNEL_TOKEN:'test-token'} as Env;
 describe('isolated Yiddish channel',()=>{
+ it('reports a reversible phone pause on the Yiddish stream only',async()=>{
+  const store={get:async()=>undefined};
+  const channel=new YiddishChannel({storage:store} as unknown as DurableObjectState,{...env,PHONE_YIDDISH_PAUSED:'on'});
+  for (const [id,status] of [['yiddish',410],['other-channel',503]] as const) {
+    const res=await channel.fetch(new Request('https://internal.invalid/v1/technoline/'+id));
+    expect(res.status).toBe(status);
+  }
+ });
  it('has all nineteen voice choices',()=>expect(yiddishVoices).toHaveLength(19));
  it('uses the independent transcription provider when the Yiddish channel gets a credit error',async()=>{
   const mock=vi.spyOn(globalThis,'fetch')

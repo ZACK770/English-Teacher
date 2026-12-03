@@ -38,6 +38,7 @@ export interface Env {
   SALES_OFFER_OUTBOUND_MODE?: "off" | "on";
   SALES_OFFER_EXTENSION_ID?: string;
   PHONE_PROMOTIONS?: "on" | "off";
+  PHONE_YIDDISH_PAUSED?: "on" | "off";
   PHONE_YIDDISH_NOTICE?: "on" | "off";
   CONTENT_SAFETY_MODE?: "off" | "on";
   CONTENT_SAFETY_LISTS?: string;

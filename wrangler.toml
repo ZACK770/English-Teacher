@@ -21,6 +21,7 @@ PROVIDER_BALANCE_ALERT_TO = "0527180504"
 SALES_OFFER_EXTENSION_ID = "14341"
 PHONE_PROMOTIONS = "off"
 PHONE_YIDDISH_NOTICE = "off"
+PHONE_YIDDISH_PAUSED = "on"
 SALES_OFFER_MODE = "on"
 # Outbound sales calls require approved owner test and explicit release; default paused.
 SALES_OFFER_OUTBOUND_MODE = "off"

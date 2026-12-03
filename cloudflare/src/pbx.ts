@@ -428,7 +428,12 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
       result.files.push({ text: CONTACT_OPTOUT_PROMPT });
     }
   }
-  if (route === "main" && s.systemPhone === SPEAKCALL_PHONE && env.PHONE_YIDDISH_NOTICE === "on") {
+  if (route === "main" && s.systemPhone === SPEAKCALL_PHONE && env.PHONE_YIDDISH_PAUSED === "on") {
+    if (result.type === "simpleMenu" && result.name === "isaacMain") {
+      result.enabledKeys = result.enabledKeys.split(",").filter((key: string) => key !== "5").join(",");
+    }
+    if (p.isaacMain === "5" && result.type === "goTo") result.goTo = extensionPath(s.projectPath, "/");
+  } else if (route === "main" && s.systemPhone === SPEAKCALL_PHONE && env.PHONE_YIDDISH_NOTICE === "on") {
     if (result.type === "simpleMenu" && result.name === "isaacMain") result.files.push({ text: YIDDISH_NOTICE });
     if (p.isaacMain === "5" && result.type === "goTo") result.goTo = "/5";
   }
