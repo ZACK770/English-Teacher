@@ -1,3 +1,4 @@
+import { monthlyGrantResetEnabled } from "./subscriptions";
 import {AsyncQueue,sleep} from "./async";
 import {concat,FRAME_BYTES,FRAME_MS,meanSquare,upsample8kTo16k} from "./audio";
 import {BasicTranslator} from "./basic";
@@ -67,8 +68,12 @@ export class ServiceVoiceSession {
       timeout=setTimeout(()=>this.stop("service_time_limit"),SERVICE_VOICE_MAX_MS);
       heartbeat=setInterval(()=>{void progress.renewCall(this.start.callId,this.ownerId).then(ok=>{if(!ok)this.stop("service_lease_lost");}).catch(()=>this.stop("service_lease_failed"));},5000);
       const conversation=new ServiceVoiceConversation(async()=>{
-        const availability=await startIntroAvailability(this.env.DB,this.admission.customerId).catch(()=>({available:false,remaining:0}));
-        return schoolFaqCatalog(await b.list("packages").catch(()=>[]),paymentsConfigured(this.env),availability.available);
+        const [packages, availability, monthlyGrantReset] = await Promise.all([
+          b.list("packages").catch(() => []),
+          startIntroAvailability(this.env.DB, this.admission.customerId).catch(() => ({available:false})),
+          monthlyGrantResetEnabled(this.env.DB).catch(() => false),
+        ]);
+        return { ...schoolFaqCatalog(packages, paymentsConfigured(this.env), availability.available), monthlyGrantReset };
       }, input=>recordServiceIntake(this.env.DB,{...input,customerId:this.admission.customerId,callId:this.start.callId}),visiblePhone(this.start.caller)??"",target,makeServiceSemanticFallback(this.env.AI,this.abort.signal),async()=>(await withdrawServiceCallback(this.env.DB,{customerId:this.admission.customerId,callId:this.start.callId})).withdrawn);
       await this.speak(synth,target==="service"?SERVICE_VOICE_GREETING:SALES_VOICE_GREETING);
       let speech:Uint8Array[]=[],bytes=0,voiced=0,silent=0,lastVoice=Date.now();

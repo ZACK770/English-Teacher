@@ -5,7 +5,7 @@ import type { Package } from "./business";
 // invitation or promotional price (the IVR binds those to eligible callers).
 const PUBLIC = PRICING_PACKAGES.filter(p => p.product === "school");
 type FaqPlan = Pick<Package, "billing"|"price_ils"|"minutes"|"monthly_minutes"|"duration_months"|"max_payments"|"validity_days"> & {id: string; name: string};
-export type SchoolFaq = {plans: FaqPlan[]; phoneCheckout: boolean; startIntroAvailable?: boolean};
+export type SchoolFaq = {plans: FaqPlan[]; phoneCheckout: boolean; startIntroAvailable?: boolean; monthlyGrantReset?: boolean};
 
 export function schoolFaqCatalog(records: readonly Record<string, any>[], phoneCheckout: boolean, startIntroAvailable = false): SchoolFaq {
   const plans: FaqPlan[] = [];

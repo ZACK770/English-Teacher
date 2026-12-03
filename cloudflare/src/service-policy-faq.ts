@@ -4,12 +4,12 @@ import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 // Prices, availability and individual balances are never stored in this file.
 // Source: https://docs.google.com/document/d/1yEnSgB3-3Bx3MuvtSZhvq-E9CvN8YNxCxj9rWTEzAtY/edit
 // These switches stay closed until end-to-end billing verification, including outstanding legacy grants.
-const billingReadiness = { cycleExpiry: false, timelyCancellation: false };
-const monthlyReset = "בסוף כל תקופת מנוי חודשית יתרת דקות המנוי מתאפסת. דקות שלא נוצלו אינן עוברות לחודש הבא.";
+
+const monthlyReset = "במכסה חודשית חדשה הדקות מתאפסות בסוף התקופה ואינן עוברות לחודש הבא. דקות שנרכשו לפני השינוי נשארות בתוקף לפי תנאי הרכישה המקוריים.";
 const cancellation = "לפי תנאי המנוי, בקשת ביטול שנקלטה לפני החיוב הבא עוצרת את החידוש. אפשר להמשיך ללמוד עד סוף התקופה ששולמה. כדי לדעת מה קרה במנוי שלכם צריך לבדוק את הבקשה ואת מצב החיוב.";
 const personalBalance = "כדי לברר כמה דקות נשארו לכם צריך לבדוק את נתוני המנוי האישי.";
 
-export function servicePolicyReply(raw: string, faq: SchoolFaq, planName?: string, readiness = billingReadiness): string | undefined {
+export function servicePolicyReply(raw: string, faq: SchoolFaq, planName?: string, readiness = { cycleExpiry: faq.monthlyGrantReset === true, timelyCancellation: false }): string | undefined {
   const text = raw.normalize("NFKC").replace(/[\u0591-\u05bd\u05bf-\u05c7]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
   if (!text) return;
   const plan = faq.plans.find(item => item.name === planName);
