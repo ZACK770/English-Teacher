@@ -682,7 +682,7 @@ export async function handleWebhook(request: Request, env: Env): Promise<Record<
     if (keva && !data.TransactionId && phoneEnrollment && pendingPhone?.state === "paid" &&
       await env.DB.prepare("SELECT 1 FROM standing_orders WHERE first_order_id=? AND keva_id=?")
         .bind(phoneEnrollment[1], String(data.KevaId)).first()) return { recorded: true };
-    if (keva && !data.TransactionId) return await checkout.kevaCreated(data, mosadId);
+    if (keva && !data.TransactionId) return await checkout.kevaCreated(data, mosadId, env);
     const settled = await store.settle(data, mosadId);
     if (settled.paid) await purchaseAttribution(env, settled.receipt_id).catch(error => console.error("Analytics purchase attribution failed", error));
     return settled;

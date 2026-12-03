@@ -286,8 +286,8 @@ beforeEach(async () => {
     const form = Object.fromEntries(new URLSearchParams(String(init.body)));
     calls.push({ url: String(url), ...form });
     if (String(url).includes("CreateTransaction")) return Response.json({ Status: "OK", ID: String(500 + calls.length) });
-    if (form.Action === "GetKevaId") return Response.json(keva);
-    if (form.Action === "UpdateKevaNew") return Response.json({ Result: "OK" });
+    if (form.Action === "GetKevaId") return Response.json({KevaFrequency:"1",KevaCurrency:"1",HistoryData:[],...keva});
+    if (form.Action === "UpdateKevaNew") { if(form.NextDate) keva={...keva,KevaNextDate:form.NextDate}; return Response.json({ Result: "OK" }); }
     if (form.Action === "DisableKeva") return new Response("OK");
     if (form.Action === "EnableKevaNew") return Response.json({ NextDate: "15/02/26" });
     if (form.Action === "DeleteKeva") return new Response("OK");
@@ -341,6 +341,9 @@ describe("website checkout", () => {
     expect(calls.at(-1)).toMatchObject({ Action: "UpdateKevaNew", Amount: "98.00", KevaId: "4242", MosadId: "7019554", ApiPassword: "npk_x" });
     expect(Object.keys(calls.at(-1)!).sort()).toEqual(["Action", "Amount", "ApiPassword", "KevaId", "MosadId", "url"]);
     expect(db.sql.prepare("SELECT monthly_agorot FROM standing_orders").get()?.monthly_agorot).toBe(9800);
+    vi.useFakeTimers({toFake:["Date"]});
+    const [d,m,y]=String(db.sql.prepare("SELECT next_date FROM standing_orders").get()!.next_date).split("/").map(Number);
+    vi.setSystemTime(new Date(Date.UTC(y,m-1,d,12)));
     expect((await hook({ MosadNumber: "7019554", TransactionId: "101", Confirmation: "6", Amount: "98", Currency: "1", KevaId: "4242" })).status).toBe(200);
     expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues").get()?.n).toBe(0);
     await store.removeMember(o.id, member.customer_id);
@@ -535,6 +538,35 @@ describe("website checkout", () => {
     expect(db.sql.prepare("SELECT COUNT(*) n FROM installment_grants").get()).toMatchObject({ n: 0 });
   });
 
+  it("does not activate a signed creation webhook when the provider date cannot be verified",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-02T21:38:00Z"));
+    const o=await (await req("/v1/portal/checkout",{package_id:"school-step"})).json() as any;
+    const detail={KevaId:"4242",KevaStatus:"1",KevaGroupe:"dibura-"+o.subscription.id,KevaAmount:"59",KevaNextDate:"02/12/2026",KevaFrequency:"1",KevaCurrency:"1",HistoryData:[]};
+    vi.stubGlobal("fetch",vi.fn(async(_url:string,init:RequestInit)=>{
+      const action=new URLSearchParams(String(init.body)).get("Action");
+      return Response.json(action==="UpdateKevaNew"?{Result:"OK"}:detail);
+    }));
+    expect((await hook({MosadNumber:"7019554",KevaId:"4242",Amount:"59",Currency:"1",Groupe:"dibura-"+o.subscription.id,NextDate:"02/01/2027"})).status).toBe(400);
+    expect(db.sql.prepare("SELECT state FROM standing_orders").get()?.state).toBe("pending");
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues WHERE kind='web_keva_schedule'").get()?.n).toBe(1);
+  });
+  it("corrects premature first renewal at the provider and flags real early collection",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-02T21:38:00Z"));
+    expect(standingOrderStart(new Date("2026-12-02T22:01:00Z")).StartFrom).toBe("03/01/2027");
+    const o=await (await req("/v1/portal/checkout",{package_id:"school-step"})).json() as any;
+    expect(o.subscription.next_date).toBe("02/01/2027");
+    expect((await hook({MosadNumber:"7019554",TransactionId:"10",Confirmation:"5",Amount:"59",Currency:"1",Groupe:"dibura-"+o.id})).status).toBe(200);
+    keva={KevaId:"4242",KevaStatus:"1",KevaGroupe:"dibura-"+o.subscription.id,KevaAmount:"59",KevaNextDate:"02/12/2026"};
+    expect((await req("/v1/portal/checkout/"+o.id+"/keva",{keva_id:"4242"})).status).toBe(200);
+    expect(calls.slice(-3).map(c=>c.Action)).toEqual(["GetKevaId","UpdateKevaNew","GetKevaId"]);
+    expect(calls.at(-2)).toMatchObject({NextDate:"02/01/2027",KevaId:"4242"});
+    expect(db.sql.prepare("SELECT next_date FROM standing_orders").get()?.next_date).toBe("02/01/2027");
+    vi.setSystemTime(new Date("2026-12-02T23:33:00Z"));
+    const early={MosadNumber:"7019554",TransactionId:"11",Confirmation:"6",Amount:"59",Currency:"1",Groupe:"dibura-"+o.subscription.id,KevaId:"4242"};
+    expect((await hook(early)).status).toBe(200);
+    expect((await hook(early)).status).toBe(200);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues WHERE kind='web_keva_early_charge'").get()?.n).toBe(1);
+  });
   it("opens a monthly plan: first month now, standing order verified with Nedarim, monthly charges renew once each", async () => {
     vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     const o = await (await req("/v1/portal/checkout", { package_id: "school-pace" })).json() as any;
@@ -557,7 +589,7 @@ describe("website checkout", () => {
     expect((await req("/v1/portal/checkout/" + o.id + "/keva", { keva_id: "4242" })).status).toBe(409);
     keva.KevaGroupe = "dibura-" + o.subscription.id;
     const confirmed = await (await req("/v1/portal/checkout/" + o.id + "/keva", { keva_id: "4242" })).json() as any;
-    expect(confirmed.subscription).toMatchObject({ state: "active", next_date: "01/01/2027" });
+    expect(confirmed.subscription).toMatchObject({ state: "active", next_date: "01/02/2026" });
     await hook({ MosadNumber: "7019554", TransactionId: "1", Confirmation: "5", Amount: "119", Currency: "1", Groupe: "dibura-" + o.id, KevaId: "" });
     const month = { MosadNumber: "7019554", TransactionId: "2", Confirmation: "6", Amount: "119", Currency: "1", Groupe: "dibura-" + o.subscription.id, KevaId: "4242" };
     vi.setSystemTime(new Date("2026-02-01T00:00:00Z"));
