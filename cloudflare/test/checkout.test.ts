@@ -337,6 +337,55 @@ describe("website checkout", () => {
     return { o, store: new SubscriptionStore(env.DB, env) };
   }
 
+  it("holds a renewal charged after a recorded cancellation request for reconciliation without renewing or refunding automatically",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o,store}=await monthly();
+    const {recordServiceIntake}=await import("../src/service-intake");
+    vi.setSystemTime(new Date("2026-12-20T10:00:00Z"));
+    db.sql.prepare("INSERT INTO call_customers VALUES ('cancel-call','c1','service','phone',?)").run(new Date().toISOString());
+    const intake=await recordServiceIntake(env.DB,{customerId:"c1",callId:"cancel-call",kind:"cancel_request"});
+    const pending=JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE kind='crm-care' AND id=?").get(intake.id)?.body));
+    expect(pending).toMatchObject({billing_status:"pending_provider_confirmation",cancellation_scope:"single_candidate",cancellation_candidates:[{standing_id:o.subscription.id}]});
+    const providerCalls=calls.length;
+    vi.setSystemTime(new Date("2027-01-03T13:00:00Z"));
+    // Even if a request commits after the webhook's first read, the renewal
+    // transaction refuses to grant a fresh period.
+    await expect(store.recordRenewal(o.id,new Date().toISOString(),"race-guard",{
+      amountAgorot:5900,vatRate:0,keva:{id:o.subscription.id,confirmedAt:"2027-01-03T10:00:00Z"},cancellationObservedAt:"2027-01-03T10:00:00Z"
+    })).rejects.toThrow();
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM subscription_renewals").get()?.n).toBe(0);
+    const renewal={MosadNumber:"7019554",TransactionId:"101",Confirmation:"6",Amount:"59",Currency:"1",KevaId:"4242",TransactionTime:"03/01/2027 12:00"};
+    expect(await (await hook(renewal)).json()).toEqual({review:true});
+    expect(await (await hook(renewal)).json()).toEqual({review:true});
+    expect(calls.length).toBe(providerCalls);
+    expect((await store.get(o.id)).period_number).toBe(1);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM sales_receipts").get()?.n).toBe(1);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues WHERE kind='service_cancellation_charge_review'").get()?.n).toBe(1);
+    expect(JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE id=?").get(intake.id)?.body)).billing_status).toBe("charge_reconciliation_required");
+  });
+  it("does not treat an authenticated earlier charge as a late cancellation charge merely because its webhook was delayed",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o,store}=await monthly();
+    const {recordServiceIntake}=await import("../src/service-intake");
+    vi.setSystemTime(new Date("2027-01-04T13:00:00Z"));
+    db.sql.prepare("INSERT INTO call_customers VALUES ('cancel-later','c1','service','phone',?)").run(new Date().toISOString());
+    await recordServiceIntake(env.DB,{customerId:"c1",callId:"cancel-later",kind:"cancel_request"});
+    const earlier={MosadNumber:"7019554",TransactionId:"101",Confirmation:"6",Amount:"59",Currency:"1",KevaId:"4242",TransactionTime:"03/01/2027 12:00"};
+    expect(await (await hook(earlier)).json()).toMatchObject({paid:true});
+    expect((await store.get(o.id)).period_number).toBe(2);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues WHERE kind='service_cancellation_charge_review'").get()?.n).toBe(0);
+  });
+  it("records provider acknowledgment only after the existing confirmed cancellation path succeeds",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o}=await monthly();
+    const {recordServiceIntake}=await import("../src/service-intake");
+    db.sql.prepare("INSERT INTO call_customers VALUES ('cancel-confirm','c1','service','phone',?)").run(new Date().toISOString());
+    const intake=await recordServiceIntake(env.DB,{customerId:"c1",callId:"cancel-confirm",kind:"cancel_request"});
+    expect((await req("/v1/portal/subscriptions/"+o.subscription.id+"/cancel",{})).status).toBe(200);
+    expect(calls.at(-1)).toMatchObject({Action:"DeleteKeva",KevaId:"4242"});
+    expect(JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE id=?").get(intake.id)?.body)).billing_status).toBe("provider_cancellation_acknowledged");
+  });
+
   it("updates the same Keva's locked family price using partial updates and accepts matching renewals without collection issues", async () => {
     const { o, store } = await monthly();
     const member = await store.addMember(o.id, "0502223333", "Child");
@@ -710,6 +759,7 @@ describe("approved Start cohort",()=>{
     const {enableStartIntro}=await import("./start-intro-fixture");
     enableStartIntro(db.sql);
     vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
+    db.sql.prepare("UPDATE console_settings SET body=? WHERE id='monthly-grant-policy:v1'").run(JSON.stringify({effective_at:"2026-12-03T00:00:00Z",carry_months:0}));
     const r=await req("/v1/portal/checkout",{package_id:"school-step"});
     expect(r.status).toBe(200);
     const o=await r.json() as any;
@@ -720,7 +770,7 @@ describe("approved Start cohort",()=>{
     expect(calls.filter(c=>c.url.includes("CreateTransaction"))).toHaveLength(2);
     expect((await hook({MosadNumber:"7019554",TransactionId:"10",Confirmation:"5",Amount:"25",Currency:"1",Groupe:"dibura-"+o.id})).status).toBe(200);
     expect(db.sql.prepare("SELECT state,intro FROM start_intro_quotes").get()).toEqual({state:"paid",intro:1});
-    expect(db.sql.prepare("SELECT amount_ils,minutes FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180});
+    expect(db.sql.prepare("SELECT amount_ils,minutes,expires_at FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180,expires_at:"2027-01-03T13:00:00.000+00:00"});
     expect(db.sql.prepare("SELECT price_agorot,monthly_minutes FROM subscriptions").get()).toEqual({price_agorot:5900,monthly_minutes:180});
   });
   it("uses a shared atomic cap for paid and reserved across channels, prevents a second same-customer quote, and falls back to regular", async()=>{

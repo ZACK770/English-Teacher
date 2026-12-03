@@ -5,7 +5,7 @@ import { manageKeva, providerDay, providerTime } from "./nedarim";
 import { agorot, PaymentStore } from "./payments";
 import { recordReleasedProviderEvidence, RELEASED_STATE } from "./payment-release-evidence";
 import { visiblePhone } from "./phone";
-import { addMonths, SubscriptionStore } from "./subscriptions";
+import { addMonths, SubscriptionStore, monthlyGrantExpiry } from "./subscriptions";
 import { isSalesOfferPackage } from "./sales-offer-product";
 
 const str = (value: unknown) => (value == null ? "" : String(value)).trim();
@@ -154,12 +154,13 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
   const initialMinutes=cutover && Date.parse(start)<Date.parse(cutover) ? Math.min(60,plan.included_minutes) : plan.included_minutes;
   const renewalPackage = offer ? await business.record("packages", "school-step") : pkg;
   const snapshot = JSON.stringify({ ...renewalPackage, price_ils: monthlyAgorot / 100 });
+  const expires=offer ? end : await monthlyGrantExpiry(db,end,enrollment?.created_at??start);
   await new SubscriptionStore(db).create(customerId, plan.id, start, enrollment ? [] : undefined, {
     id, priceAgorot: monthlyAgorot, monthlyMinutes: initialMinutes, termMonths: null, grantFirstPeriod: false,
     period: { number: 1, start, end },
     statements: [
       db.prepare(`INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at,subscription_id,valid_from)
-        VALUES (?,?,?,'school',?,?,?,?,?,?,?,?)`).bind(receiptId, customerId, offer ? enrollment!.package_id : plan.id, reference, (offer || isStartIntroOrder(enrollment) ? enrollment!.amount_agorot : monthlyAgorot) / 100, vat, offer ? 30 : initialMinutes, offer ? end : addMonths(end, 1), start, id, start),
+        VALUES (?,?,?,'school',?,?,?,?,?,?,?,?)`).bind(receiptId, customerId, offer ? enrollment!.package_id : plan.id, reference, (offer || isStartIntroOrder(enrollment) ? enrollment!.amount_agorot : monthlyAgorot) / 100, vat, offer ? 30 : initialMinutes, expires, start, id, start),
       ...(enrollment ? [
         db.prepare(`UPDATE payment_orders SET state='paid',transaction_id=?,receipt_id=?,subscription_id=?,entitlement_id=?,updated_at=?,confirmation=COALESCE(?,confirmation)
           WHERE id=? AND state IN ('issued','awaiting_settlement')`).bind(transactionId, receiptId, id, id, now, immediate?.confirmation || null, enrollment.id),
