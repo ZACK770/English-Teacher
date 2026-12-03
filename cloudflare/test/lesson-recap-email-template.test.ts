@@ -14,7 +14,7 @@ const recap:LessonRecap={
     {id:"mentioned",text:"Good morning",meaning_he:"בוקר טוב",status:"mentioned",assigned:false},
     {id:"never_assessed",text:"UNASSESSED",meaning_he:"לא נבדק",status:"not_assessed",assigned:true},
   ],
-  evidence:{independent:1,assisted:1,review:1,mentioned:1,not_assessed:1},
+  evidence:{learner_used:0,independent:1,assisted:1,review:1,mentioned:1,not_assessed:1},
   prep:{kind:"new_candidates",items:[{id:"family",text:"Family",meaning_he:"משפחה"},{id:"home",text:"Home",meaning_he:"בית"}],topic:"everyday",level:"beginner"},
 };
 const portal="https://speakool.net/learn";

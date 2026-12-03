@@ -1,3 +1,4 @@
+import { recapPreparation } from "./next-lesson-prep";
 import { loadRecapLexicalEvidence, recapEvidenceTarget, recapLexicalKey } from "./lesson-recap-evidence";
 import type { LessonRecap, PrepWord, RecapStatus, RecapWord } from "../../src/lessonRecap";
 import { LearningStore, recommendedDomains, vocabularyCatalog, vocabularyDomains, type LearningTarget, type LessonPlan } from "./learning";
@@ -153,6 +154,6 @@ export async function buildLessonRecap(db: D1Database, customerId: string, sourc
   const visible=new Set([...words,...unassessed].map(w=>w.id));
   const ordered=[...dedup.values()].filter(w=>visible.has(w.id));
   for(const w of ordered)evidence[w.status]++;
-  const prep=await prepCandidates(db,customerId,source,ordered,targets,context);
+  const prep=recapPreparation(source.plan) ?? await prepCandidates(db,customerId,source,ordered,targets,context);
   return {version:1,lesson:{started_at:source.started_at,learner_turns:source.learner_turns,tutor_turns:source.tutor_turns,topic:topicName(plan.topic)}, words:ordered,evidence,prep};
 }

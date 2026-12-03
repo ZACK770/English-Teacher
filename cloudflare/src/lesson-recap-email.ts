@@ -1,4 +1,4 @@
-import { recapStatusLabels, type LessonRecap, type RecapEmailDeliveryStatus, type RecapEmailStatus } from "../../src/lessonRecap";
+import { RECAP_NO_PREP_COPY, recapStatusLabels, type LessonRecap, type RecapEmailDeliveryStatus, type RecapEmailStatus } from "../../src/lessonRecap";
 import { normalizeSalesEmail, isEmailConfirmation, SALES_SENDER, SALES_SITE } from "./ad-entry";
 import { sha256Hex } from "./env";
 
@@ -63,7 +63,7 @@ export function recapEmailMessage(recap:LessonRecap) {
   const wordsHeading="המילים מהשיחה שלך";
   const emptyWords="הפעם לא נשמרו מילים לחזרה.";
   const prepSource=recap.prep as typeof recap.prep & {theme_he?:string;exercise_he?:string};
-  const isPlanned=String(prepSource.kind)==="planned"&&!!(prep.length||prepSource.theme_he||prepSource.exercise_he);
+  const isPlanned=prepSource.kind==="planned"&&!!(prep.length||prepSource.theme_he||prepSource.exercise_he);
   const hasPrep=prep.length>0||isPlanned;
   const prepHeading=isPlanned?"התוכנית לאימון הבא":"לקראת האימון הבא";
   const prepLabel=isPlanned?"מילות האימון המתוכנן:":recap.prep.kind==="review_fallback"?"כדאי לחזור על:":"מילים שכדאי להכיר:";
@@ -73,7 +73,7 @@ export function recapEmailMessage(recap:LessonRecap) {
   const prepHint="נסו לומר את המילה באנגלית, ואז בדקו את התשובה.";
   const noTargetWords="טרם נקבעו מילות יעד בתכנון הזה.";
   const genericExercise="להכנה קצרה, בחרו חפץ לידכם ותארו אותו באנגלית במשפט אחד.";
-  const noPlanExercise="עוד לא נקבע נושא לשיחה הבאה. בחרו חפץ לידכם ותארו אותו באנגלית במשפט אחד.";
+  const noPlanExercise=RECAP_NO_PREP_COPY;
   const portalHint="אפשר לראות את הסיכום גם באזור האישי לאחר הזדהות:";
   // Keep the original plain-text copy and all educational evidence labels.
   const lines=[greeting,wordsHeading,...(words.length?words.flatMap(wordLines):[emptyWords]),
