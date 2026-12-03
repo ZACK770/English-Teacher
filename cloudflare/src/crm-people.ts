@@ -269,7 +269,7 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
     const saved = customer ? await env.DB.prepare(query + " AND json_extract(body,'$.customer')=?").bind(customer).all<{body:string}>()
       : await env.DB.prepare(query).all<{body:string}>();
     const stored = saved.results.map(row => JSON.parse(row.body) as CareItem);
-    const records = new Map(stored.filter(i => i.kind !== "callback" || i.closed).map(i => [i.id,i]));
+    const records = new Map(stored.filter(i => i.kind !== "callback" || i.closed || i.id.startsWith("service-intake-callback:")).map(i => [i.id,i]));
     const overrides = new Map(stored.filter(i => i.kind === "callback").map(i => [i.id,i]));
     const add = (id:string, person:string, at:string) => {
       const key = "callback:" + id;
