@@ -1,3 +1,4 @@
+import { withPublicSalesGoogleAudio,salesAudioLogResult } from "./sales-menu-audio";
 import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
 import { salesFaqResponse } from "./ivr-sales-faq";
 import { startIntroAvailability, startIntroEnabled } from "./start-intro";
@@ -545,8 +546,11 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     if (p.isaacMain === "5" && result.type === "goTo") result.goTo = "/5";
   }
   withRecordedAudio(result, s.publicBaseUrl, inboundServiceAudio);
+  if(route==="sales"&&path===extensionPath(s.projectPath,"/3")&&!offerContext.offer_call&&!p.isaacPayConfirm&&!p.isaacPayStatus&&p.PBXcallStatus!=="HANGUP"){
+    result=await withPublicSalesGoogleAudio(result,env,s,ctx);
+  }
   const inputs = Object.fromEntries(Object.entries(p).filter(([key]) => key.startsWith("isaac") || key === "FILEID_isaacMessage").map(([key, value]) => [key, value.slice(0, 200)]));
-  await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, extension: path, input: inputs, output: result, finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
+  await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, extension: path, input: inputs, output: salesAudioLogResult(result), finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
     .catch(() => console.warn("Technoline IVR event could not be saved"));
   if (route === "offer-hanukkah" && result.type === "creditCard" && result.files?.length) {
     const { files, ...creditCard } = result;

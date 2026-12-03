@@ -1,3 +1,4 @@
+import { markPublicSalesMenu,carryPublicSalesMenu } from "./sales-menu-audio";
 import type { BusinessStore } from "./business";
 import { extensionPath } from "./env";
 import { schoolFaqMonthlyDetails, type SchoolFaq } from "./school-faq";
@@ -23,13 +24,13 @@ type FaqState = { customer: string; menu: typeof FULL | typeof SINGLE | typeof E
 // treat informational keys as purchase consent. State binds the entry to the
 // menu that actually offered the unused key, not an arbitrary caller parameter.
 function faqMenu(voice = false): Response {
-  return { type: "simpleMenu", name: FAQ_NAME, enabledKeys: "0,1,2,3"+(voice?",4":""), timeout: 7, times: 2, post: true,
-    errorReturn: "ERROR", files: [{ text: FAQ_MENU },...(voice?[{text:FAQ_VOICE_PROMPT}]:[])], removeParams: CLEAR_FAQ };
+  return markPublicSalesMenu({ type: "simpleMenu", name: FAQ_NAME, enabledKeys: "0,1,2,3"+(voice?",4":""), timeout: 7, times: 2, post: true,
+    errorReturn: "ERROR", files: [{ text: FAQ_MENU },...(voice?[{text:FAQ_VOICE_PROMPT}]:[])], removeParams: CLEAR_FAQ });
 }
 
 function infoMenu(text: string, voice = false): Response {
-  return { type: "simpleMenu", name: BACK_NAME, enabledKeys: "0,9"+(voice?",4":""), timeout: 7, times: 2, post: true,
-    errorReturn: "ERROR", files: [{ text }, { text: FAQ_RETURN },...(voice?[{text:FAQ_VOICE_PROMPT}]:[])], removeParams: CLEAR_FAQ };
+  return markPublicSalesMenu({ type: "simpleMenu", name: BACK_NAME, enabledKeys: "0,9"+(voice?",4":""), timeout: 7, times: 2, post: true,
+    errorReturn: "ERROR", files: [{ text }, { text: FAQ_RETURN },...(voice?[{text:FAQ_VOICE_PROMPT}]:[])], removeParams: CLEAR_FAQ });
 }
 
 export async function salesFaqResponse(
@@ -48,7 +49,7 @@ export async function salesFaqResponse(
         !enabled.includes(FAQ_SALES_KEY) && Array.isArray(result.files)) {
       const direct=!!voice&&!enabled.includes(FAQ_DIRECT_KEY);
       await save({ customer: customerId, menu: result.name, fullFromSingle: result.name === FULL && params[SINGLE] === "9", open: false,direct });
-      return { ...result, enabledKeys: [...enabled,...(direct?[FAQ_DIRECT_KEY]:[]),FAQ_SALES_KEY].join(","), files: [...result.files,...(direct?[{text:FAQ_DIRECT_PROMPT}]:[]),{ text: FAQ_SALES_PROMPT }] };
+      return carryPublicSalesMenu(result,{ ...result, enabledKeys: [...enabled,...(direct?[FAQ_DIRECT_KEY]:[]),FAQ_SALES_KEY].join(","), files: [...result.files,...(direct?[{text:FAQ_DIRECT_PROMPT}]:[]),{ text: FAQ_SALES_PROMPT }] });
     }
     if (existing) await save(null);
     return result;
@@ -71,7 +72,7 @@ export async function salesFaqResponse(
     await save(null);
     const result = await render(clean);
     const remove = CLEAR_ALL.filter(name => !(state.fullFromSingle && name === SINGLE));
-    return { ...result, removeParams: [...new Set([...(result.removeParams ?? []), ...remove])] };
+    return carryPublicSalesMenu(result,{ ...result, removeParams: [...new Set([...(result.removeParams ?? []), ...remove])] });
   };
   const toService = async (): Promise<Response> => {
     await save(null);

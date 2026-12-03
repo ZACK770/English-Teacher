@@ -36,6 +36,7 @@ export interface Env {
   SALES_OFFER_MODE?: "off" | "allowlist" | "on";
   /** Separate release gate for outbound marketing; never applies to inbound fulfillment. */
   SALES_OFFER_OUTBOUND_MODE?: "off" | "on";
+  SALES_GOOGLE_AUDIO_MODE?: "off" | "on";
   SALES_OFFER_EXTENSION_ID?: string;
   PHONE_PROMOTIONS?: "on" | "off";
   PHONE_YIDDISH_PAUSED?: "on" | "off";
