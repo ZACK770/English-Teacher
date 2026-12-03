@@ -10,6 +10,7 @@ import { practiceMetrics } from "./crm-practice";
 import { qaCustomerIds } from "./qa-customers";
 import { saveCare, type CareItem } from "./crm-care";
 import { customerContactSuppressed, suppressCustomerContact } from "./contact-suppression";
+import { campaignPreflight } from "./campaign-preflight";
 
 export const SHORT_SESSION_SECONDS = 60;
 export const INACTIVE_DAYS = 3;
@@ -236,6 +237,10 @@ function journey(data: Data, id: string) {
   return rows.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
 }
 export async function crmPeople(request: Request, env: Env, path: string, actor?: { role: string; username: string }): Promise<Response | null> {
+  if (path === "/v1/admin/crm/campaign-preflight") {
+    if (actor?.role !== "owner") throw new HttpError(403, "בדיקת רשימת תפוצה זמינה לבעל החשבון בלבד");
+    return campaignPreflight(request, env);
+  }
   const paymentResponse = await crmPayments(request, env, path);
   if (paymentResponse) return paymentResponse;
   const contact = path.match(/^\/v1\/admin\/crm\/people\/([^/]+)\/contact-suppression$/);

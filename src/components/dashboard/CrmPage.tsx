@@ -6,6 +6,7 @@ import { mergeTranscriptSegments } from './transcript';
 import { VoicemailInbox } from './VoicemailInbox';
 import { SubscriptionPanel } from '../portal/SubscriptionPanel';
 import { CrmBehaviorPanel } from './CrmBehaviorPanel';
+import { CampaignPreflightPanel } from './CampaignPreflightPanel';
 import { CrmCostsPanel } from './CrmCostsPanel';
 import { ProviderBalancesPanel } from './ProviderBalancesPanel';
 import { CrmAiCostDetails, CrmCallMix, type CallEngineDetails } from './CrmCallMix';
@@ -295,6 +296,7 @@ export function CrmPage() {
     {view === 'voice-lab' && (identity?.role === 'owner' ? <><div className="crm-title-row"><div><div className="crm-eyebrow">ניסוי · מדידה · פרסום</div><h1>מעבדת הקול</h1><p className="crm-muted">כוונון שלוחה 888, מעקב שיחות ובחירת הגרסה לשלוחה 1.</p></div><a className="crm-button" href={base+'?view=teachers'}>הנחיות המורים ←</a></div><iframe className="sc-voice-lab" title="מעבדת הקול — הגדרות ושיחות אמת" src={prefix+'/dashboard/pilot-888?'+new URLSearchParams({embedded:'1',...(new URLSearchParams(location.search).get('channel') ? {channel:new URLSearchParams(location.search).get('channel')!} : {})})} /></> : <p className="crm-empty">מעבדת הקול זמינה לבעלי החשבון.</p>)}
     {view === 'messages' && <VoicemailInbox />}
     {view === 'call-reviews' && (identity?.role === 'owner' ? <CallReviewsPanel request={api} /> : <p className="crm-empty">סקירת השיחות זמינה לבעלי החשבון בלבד.</p>)}
+    {view === 'campaign-preflight' && (identity?.role === 'owner' ? <CampaignPreflightPanel request={api} /> : <p className="crm-empty">בדיקת רשימות תפוצה זמינה לבעל החשבון בלבד.</p>)}
     {view === 'analytics' && <CrmBehaviorPanel request={api} base={base} owner={identity?.role === 'owner'} legacySection={analyticsSection} />}
     {notice && <div className="crm-notice" role="status">{notice}</div>}
     {loadsCustomers && error && <div role="alert" className="crm-error">{error} <button className="crm-button" onClick={() => setRetry(retry + 1)}>ניסיון חוזר</button></div>}

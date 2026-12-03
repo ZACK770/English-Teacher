@@ -1295,3 +1295,62 @@ describe('canonical CRM payment records', () => {
     expect((await request('payments',true,'POST')).status).toBe(405);
   });
 });
+
+describe("marketing campaign recipient preflight", () => {
+  const owner = { Authorization: "Bearer crm-test-secret" };
+  const post = (text: unknown, auth: Record<string, string> = owner) => worker.fetch(new Request("https://speakcall.app/v1/admin/crm/campaign-preflight", {
+    method: "POST", headers: { "Content-Type": "application/json", ...auth }, body: JSON.stringify({ text }),
+  }), env);
+  const suppress = (kind: string, subject: string) => sql.prepare("INSERT INTO contact_suppressions(kind,subject,requested_at,actor) VALUES (?,?,?,'staff')").run(kind, subject, now);
+  it("returns normalized unsuppressed candidates only, deduplicates, and respects current owner precedence", async () => {
+    customer("opted-out","0501234567");
+    customer("allowed","0501111111");
+    customer("other-unlisted","0503333333");
+    insert("customer_phones", {phone:"0501111111",customer_id:"allowed"});
+    const b = new BusinessStore(env.DB);
+    await b.save("learner-phone-links", {customer_id:"opted-out",phone:"0501111111"}, "stale-alias");
+    await b.save("learner-phone-links", {customer_id:"opted-out",phone:"0509999999"}, "new-alias");
+    suppress("customer", "opted-out");
+    suppress("phone", "0502222222");
+    suppress("customer", "other-unlisted");
+    const input = "+972501234567\n050-1234567,0501111111;0502222222\t0509999999\ninvalid\n0504444444";
+    const response = await post(input);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const result = await response.json();
+    expect(result).toEqual({
+      checked_at: expect.any(String), input: 7, invalid: 1, duplicates: 1, suppressed: 3, eligible: 2, phones: ["0501111111","0504444444"],
+    });
+    expect(JSON.stringify(result)).not.toContain("0503333333");
+    for (const phone of ["0501234567","0502222222","0509999999","0501111111","0504444444"]) {
+      expect(await isContactSuppressed(env.DB, phone)).toBe(!result.phones.includes(phone));
+    }
+    expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:3});
+    expect(sql.prepare("SELECT COUNT(*) n FROM callback_requests").get()).toEqual({n:0});
+    suppress("phone", "0504444444");
+    expect(await (await post(input)).json()).toMatchObject({ eligible: 1, suppressed: 4, phones: ["0501111111"] });
+  });
+  it("restricts the list to the account owner and disallows other methods", async () => {
+    insert("admin_users", { id: "staff", username: "staff", display_name: "staff", role: "staff", created_at: now });
+    insert("admin_sessions", { token_hash: await sha256Hex("a".repeat(64)), user_id: "staff", created_at: now, expires_at: "2099-01-01" });
+    expect((await post("0501234567", {})).status).toBe(401);
+    expect((await post("0501234567", { Cookie: "admin_session=" + "a".repeat(64), Origin: "https://speakcall.app" })).status).toBe(403);
+    expect((await request("campaign-preflight")).status).toBe(405);
+    expect((await post("  ")).status).toBe(400);
+    expect((await post(123)).status).toBe(400);
+    expect((await post("0501234567\n".repeat(10_001))).status).toBe(400);
+  });
+  it("filters a 10,000-recipient batch without per-recipient calls", async () => {
+    const phones = Array.from({length:10_000}, (_, i) => "050" + String(i).padStart(7, "0"));
+    suppress("phone", phones[5000]);
+    const response = await post(phones.join("\n"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({input:10_000, eligible:9999, suppressed:1, phones:phones.filter(p => p !== phones[5000])});
+  });
+  it("returns a failure rather than an unfiltered list if database access fails", async () => {
+    sql.exec("DROP TABLE contact_suppressions");
+    const response = await post("0501234567");
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain("0501234567");
+  });
+});

@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { LayoutDashboard, Users, Phone, Wallet, AudioLines, BookOpen, BarChart3, MessageSquare, ListChecks, Search, Menu, ChevronLeft } from 'lucide-react';
+import { LayoutDashboard, Users, Phone, Wallet, AudioLines, BookOpen, BarChart3, MessageSquare, ListChecks, Search, Menu, ChevronLeft, Megaphone } from 'lucide-react';
 
 const groups = [
   { name: 'סביבת עבודה', items: [['today','לטיפול היום',LayoutDashboard],['people','לקוחות',Users],['active-calls','שיחות פעילות',Phone],['messages','הודעות ושירות',MessageSquare],['payments','תשלומים והוראות קבע',Wallet]] },
   { name: 'הוראה וקול', items: [['teachers','תבניות מורה',BookOpen],['voice-lab','מעבדת הקול',AudioLines],['call-reviews','סקירת שיחות',ListChecks]] },
-  { name: 'ניהול וצמיחה', items: [['analytics','אנליטיקה ופעילות',BarChart3],['costs','עלויות ותובנות',Wallet],['provider-balances','יתרות ספקים ותחזית',Wallet]] },
+  { name: 'ניהול וצמיחה', items: [['analytics','אנליטיקה ופעילות',BarChart3],['campaign-preflight','בדיקת רשימת תפוצה',Megaphone],['costs','עלויות ותובנות',Wallet],['provider-balances','יתרות ספקים ותחזית',Wallet]] },
 ] as const;
 export const workspaceTitles = Object.fromEntries(groups.flatMap(group => group.items.map(([key,label]) => [key,label])));
 
@@ -17,7 +17,7 @@ export function Workspace({ base, view, owner, customerName, children }: { base:
       <a className="sc-brand" href={base}><span className="sc-brand-mark">S</span><span>ספיקול<small>מרכז העבודה</small></span></a>
       <nav aria-label="ניווט ראשי">{groups.map(group => <section key={group.name}>
         <p className="sc-nav-group">{group.name}</p>
-        {group.items.filter(([key]) => owner || !['call-reviews','voice-lab','provider-balances'].includes(key)).map(([key,label,Icon]) =>
+        {group.items.filter(([key]) => owner || !['call-reviews','voice-lab','provider-balances','campaign-preflight'].includes(key)).map(([key,label,Icon]) =>
           <a key={key} href={base + (key === 'today' ? '' : '?view=' + key)} aria-current={view === key ? 'page' : undefined}><Icon size={18}/><span>{label}</span>{view === key && <ChevronLeft size={14}/>}</a>)}
       </section>)}</nav>
       <div className="sc-sidebar-foot">סביבת ניהול ספיקול</div>
