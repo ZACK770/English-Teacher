@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest";
+import { servicePolicyReply } from "../src/service-policy-faq";
+import { schoolFaqCatalog } from "../src/school-faq";
+
+const catalog = (minutes = 180, available = false) => schoolFaqCatalog([
+  { id: "school-step", product: "school", active: true, phone_enabled: true, billing: "monthly", price_ils: 59, minutes, monthly_minutes: minutes, validity_days: 30 }
+], true, available);
+
+describe("spoken service policy", () => {
+  it("recognizes paraphrases, including a negative, without performing any account action", () => {
+    for (const question of ["אם לא ניצלתי את כל הזמן, הוא נשאר לי לחודש שאחרי?", "הדקות נגררות קדימה?", "היתרה לא מצטברת?"]) {
+      expect(servicePolicyReply(question, catalog())).toContain("אינן עוברות");
+    }
+    expect(servicePolicyReply("אני לא רוצה לבטל", catalog())).toBeUndefined();
+    expect(servicePolicyReply("אחרי שביטלתי מתי יפסיקו לחייב?", catalog())).toContain("מצב החיוב");
+  });
+  it("uses the current catalog on compound questions and asks when the referenced plan is ambiguous", () => {
+    expect(servicePolicyReply("אני יכול לחייג פעמיים ביום?", catalog())).toContain("איזה מסלול");
+    const ask = "כמה עולה וכמה שיחות אפשר לעשות?";
+    expect(servicePolicyReply(ask, catalog(180, true), "סטארט")).toMatch(/25 שקלים.*180 דקות/s);
+    expect(servicePolicyReply(ask, catalog(60), "סטארט")).not.toMatch(/25 שקלים|180 דקות/);
+    expect(servicePolicyReply("כמה דקות לכל שיחה?", catalog(), "סטארט")).toContain("אין לי תקרה מאומתת");
+    expect(servicePolicyReply("כמה דקות נשאר לי?", catalog())).toContain("נתוני המנוי האישי");
+  });
+});
