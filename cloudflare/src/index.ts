@@ -23,6 +23,7 @@ import { geminiBudgetStatus } from "./gemini-budget";
 import { abandonedPaymentReportResponse, maybeRunAbandonedPaymentReport } from "./payment-abandoned-report";
 import { releaseAbandonedPaymentOrders } from "./payment-abandoned-release";
 import { dispatchVoicemails } from "./voicemails";
+import { reconcileNativeServiceVoicemail } from "./native-voicemail-reconcile";
 import { cleanupRecordings } from "./recordings";
 import { adminAuth, adminIdentity, adminOwners, audit, requireOrigin } from "./admin-auth";
 import { SubscriptionStore } from "./subscriptions";
@@ -271,7 +272,10 @@ export default {
       await selectSalesOffers(effective);
       await dispatchCallbacks(effective);
     }).catch(() => undefined));
-    ctx.waitUntil(dispatchVoicemails(env).catch(() => undefined));
+    ctx.waitUntil((async()=>{
+      await reconcileNativeServiceVoicemail(env).then(r=>{if(r.enabled&&(r.queued||r.invalid))console.info("Native voicemail reconciliation",r);}).catch(()=>console.warn("Native voicemail reconciliation requires manual review"));
+      await dispatchVoicemails(env);
+    })().catch(() => undefined));
     ctx.waitUntil(cleanupRecordings(env).catch(() => console.warn("Recording retention failed")));
     if (env.CONTENT_SAFETY_MODE === "on") ctx.waitUntil(cleanupContentSafety(env).catch(() => console.warn("Content safety maintenance failed")));
     ctx.waitUntil(cleanupCallbackQuota(env));
