@@ -542,7 +542,7 @@ export class TutorSession {
         this.controls = {...this.controls, recap_email: !!this.env.PORTAL_EMAIL,
           custom_instructions: this.controls.custom_instructions + "\n" + (this.env.PORTAL_EMAIL ? RECAP_EMAIL_GUIDANCE : "Lesson email is unavailable in this call. Do not ask for email or claim that it was sent.")};
       }
-      const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial, this.schoolFaq).then(v=>this.controls?.recap_email !== undefined ? v.replace(AD_EMAIL_GUIDANCE,"") : v);
+      const history = await this.progress.lessonContext(this.customerId) + (callContext.quick_entry === "school" && callContext.mode === "free" ? "" : await this.b.lessonContext(this.customerId, profileId)) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial, this.schoolFaq).then(v=>this.controls?.recap_email !== undefined ? v.replace(AD_EMAIL_GUIDANCE,"") : v);
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
       this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain, directVoiceTest: !!this.directVoiceTest });
       if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stopForBudget(reason), { paid });
@@ -1451,7 +1451,7 @@ export class TutorSession {
     if (call.name === "save_translation_language") {
       const language = args.language === "auto" ? "" : args.language;
       if (!this.callId.includes("~") || typeof language !== "string" || !["", "English", "Hebrew", "Yiddish", "Arabic", "Russian", "French"].includes(language)) return false;
-      if ((await this.b.loadContext(this.callId)).quick_entry !== "translation") return false;
+      if ((await this.b.loadContext(this.callId)).quick_entry !== "translation" || (this.env.PHONE_YIDDISH_PAUSED === "on" && language === "Yiddish")) return false;
       await this.b.saveContext(this.callId, { language });
       await this.b.saveContext(this.callId.slice(0, this.callId.lastIndexOf("~")), { language });
       await this.b.savePreference(this.customerId, { language });
