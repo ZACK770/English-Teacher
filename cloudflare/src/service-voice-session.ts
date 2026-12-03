@@ -8,7 +8,7 @@ import {type Env,type Settings,extensionPath,paymentsConfigured} from "./env";
 import {visiblePhone} from "./phone";
 import {approvedServiceVoiceRecording} from "./phone-audio";
 import {ProgressStore} from "./progress";
-import {recordServiceIntake,withdrawServiceCallback} from "./service-intake";
+import {recordServiceIntake,withdrawServiceCallback,withdrawServiceCancellation} from "./service-intake";
 import {type ServiceVoiceAdmission} from "./service-voice-admission";
 import {ServiceVoiceConversation,SALES_VOICE_GREETING,SERVICE_VOICE_GREETING} from "./service-voice-conversation";
 import {schoolFaqCatalog} from "./school-faq";
@@ -67,6 +67,7 @@ export class ServiceVoiceSession {
       if(!claimed||!this.env.AI||this.abort.signal.aborted)return;
       timeout=setTimeout(()=>this.stop("service_time_limit"),SERVICE_VOICE_MAX_MS);
       heartbeat=setInterval(()=>{void progress.renewCall(this.start.callId,this.ownerId).then(ok=>{if(!ok)this.stop("service_lease_lost");}).catch(()=>this.stop("service_lease_failed"));},5000);
+      const intakeOwner = { customerId:this.admission.customerId, callId:this.start.callId };
       const conversation=new ServiceVoiceConversation(async()=>{
         const [packages, availability, monthlyGrantReset] = await Promise.all([
           b.list("packages").catch(() => []),
@@ -74,7 +75,10 @@ export class ServiceVoiceSession {
           monthlyGrantResetEnabled(this.env.DB).catch(() => false),
         ]);
         return { ...schoolFaqCatalog(packages, paymentsConfigured(this.env), availability.available), monthlyGrantReset };
-      }, input=>recordServiceIntake(this.env.DB,{...input,customerId:this.admission.customerId,callId:this.start.callId}),visiblePhone(this.start.caller)??"",target,makeServiceSemanticFallback(this.env.AI,this.abort.signal),async()=>(await withdrawServiceCallback(this.env.DB,{customerId:this.admission.customerId,callId:this.start.callId})).withdrawn);
+      }, input => recordServiceIntake(this.env.DB, {...input,...intakeOwner}), visiblePhone(this.start.caller) ?? "", target,
+        makeServiceSemanticFallback(this.env.AI, this.abort.signal),
+        async () => (await withdrawServiceCallback(this.env.DB, intakeOwner)).withdrawn,
+        async () => (await withdrawServiceCancellation(this.env.DB, intakeOwner)).withdrawn);
       await this.speak(synth,target==="service"?SERVICE_VOICE_GREETING:SALES_VOICE_GREETING);
       let speech:Uint8Array[]=[],bytes=0,voiced=0,silent=0,lastVoice=Date.now();
       while(!this.abort.signal.aborted&&turns<MAX_TURNS){

@@ -135,6 +135,18 @@ describe("spoken FAQ and durable service intake",()=>{
   const save=vi.fn(async()=>({id:"case",state:"open" as const,callbackQueued:false}));const c=new ServiceVoiceConversation(faq,save,phone,"service");
   for(const phrase of ["I don't want to cancel my subscription","Can I cancel my subscription?","אני לא מבקש לבטל את המנוי","אם אני רוצה לבטל את המנוי מה עושים","אני רוצה לבטל את המנוי של אבא שלי","I don't want a callback","לא צריך שיחה חוזרת","אפשר שיחה חוזרת?"]){await c.respond(phrase);expect(save,phrase).not.toHaveBeenCalled();}
  });
+ it("withdraws only an explicit same-call retraction and reports the actual durable result",async()=>{
+   const save=vi.fn(async()=>({id:"case",state:"open" as const,callbackQueued:false}));
+   const withdraw=vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+   const c=new ServiceVoiceConversation(faq,save,phone,"service",undefined,undefined,withdraw);
+   await c.respond("אני רוצה לבטל את המנוי");
+   await c.respond("אני לא רוצה לבטל בגלל המחיר אלא בגלל השמע");
+   expect(withdraw).not.toHaveBeenCalled();
+   expect((await c.respond("חזרתי בי מבקשת הביטול")).text).toContain("לא הצלחתי לאמת");
+   expect((await c.respond("אל תבטלו לי את המנוי")).text).toContain("נרשם שחזרתם בכם");
+   expect((await c.respond("אני רוצה לבטל את המנוי")).text).toContain("לבקשה חדשה");
+   expect(withdraw).toHaveBeenCalledTimes(2);
+ });
  it("opens complaint, adds optional reason and requires exact callback number confirmation",async()=>{
   const save=vi.fn(async(input:any)=>({id:"case",state:"open" as const,callbackQueued:!!input.callback}));
   const withdraw=vi.fn(async()=>true);

@@ -23,7 +23,8 @@ export class ServiceVoiceConversation {
   private awaiting:"reason"|"callback"|"alternate_phone"|null=null;
   private pendingPhone="";
   private callbackConfirmed=false;
-  constructor(private load:()=>Promise<SchoolFaq>,private save:ServiceIntake,private callbackPhone:string,private source:"sales"|"service",private semantic?:(raw:string,faq:SchoolFaq,planName?:string)=>Promise<string|undefined>,private withdrawCallback?:()=>Promise<boolean>){}
+  private cancellationWithdrawn=false;
+  constructor(private load:()=>Promise<SchoolFaq>,private save:ServiceIntake,private callbackPhone:string,private source:"sales"|"service",private semantic?:(raw:string,faq:SchoolFaq,planName?:string)=>Promise<string|undefined>,private withdrawCallback?:()=>Promise<boolean>, private withdrawCancellation?:()=>Promise<boolean>){}
 
   private async open(kind:Kind,details?:string):Promise<ServiceTurn>{
     const r=await this.save({kind,...(details?{details}:{})});
@@ -41,10 +42,16 @@ export class ServiceVoiceConversation {
     const cancel=/(?:רוצה|מבקש(?:ת)?|מעוניי?נ(?:ת|ים)?) לבטל (?:את )?(?:המנוי|מנוי|המינוי)|(?:תבטלו|בטלו) (?:לי )?(?:את )?המנוי|\bcancel my subscription\b/.test(text)&&!nonAction.test(text)&&!thirdParty.test(text);
     const complaint=/(?:יש לי תלונה|רוצה להתלונן|מבקש(?:ת)? להתלונן|לא מרוצה|בעיה בשירות|יש תקלה|יש לי בעיה|השירות לא עובד|הקו לא עובד|אין לי גישה)/.test(text);
     const service=/(?:רוצה (?:להשאיר )?בקשת שירות|צריך(?:ה)? (?:עזרה|נציג)|בקשת שירות|נציג אנושי)/.test(text);
+    if (cancel && this.cancellationWithdrawn) return {text:"כבר משכתם את בקשת הביטול מהשיחה הזאת. לבקשה חדשה יש לפנות שוב לשירות הלקוחות."};
     if(cancel&&this.intakeKind!=="cancel_request")return this.open("cancel_request");
-    if(this.intakeKind==="cancel_request"&&/(?:לא רוצה לבטל|לא מבקש(?:ת)? לבטל|חזרתי בי.{0,10}ביטול|אל תבטלו|don t want to cancel)/.test(text)){
-      await this.save({kind:"cancel_request",details:"המתקשר חזר בו במפורש מבקשת הביטול. אין לבטל בלי בקשת ביטול חדשה ומאומתת."});this.awaiting=null;
-      return{text:"עדכנתי את בקשת השירות שחזרתם בכם מבקשת הביטול. לא בוצע ביטול בשיחה הזאת."};
+    const retract = /^(?:אני )?(?:כבר )?(?:לא רוצה לבטל(?: את המנוי)?|לא מבקש(?:ת)? לבטל(?: את המנוי)?|חזרתי בי מבקשת הביטול|אל תבטלו(?: לי)?(?: את המנוי)?|i don t want to cancel(?: my subscription)?)$/.test(text);
+    if (this.intakeKind === "cancel_request" && retract) {
+      const withdrawn = await this.withdrawCancellation?.().catch(() => false);
+      this.awaiting = null;
+      if (!withdrawn) return {text:"לא הצלחתי לאמת שבקשת הביטול נמשכה. נציג צריך לבדוק את מצב הבקשה והמנוי."};
+      this.cancellationWithdrawn = true;
+      this.intakeKind = undefined;
+      return {text:"נרשם שחזרתם בכם מבקשת הביטול מהשיחה הזאת. מצב המנוי אצל הסולק דורש בדיקה נפרדת."};
     }
     if(noCallback.test(text)){
       this.awaiting=null;

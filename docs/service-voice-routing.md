@@ -5,9 +5,7 @@ configuration change is necessary for the proposed code. Read-only production D1
 IVR logs on 2026-12-03 confirm `/3` (`sales`), `/2` (`options`), `/4` (`service`),
 `/88` (`quota`), and the existing shared `/7` stream. The recorded `/3` single
 mode has keys 0,1,8,9, with 8 reserved for accounting/service/cancellation.
-The full package menu has 1–5, 0, 9. A provider folder settings readback for
-`/7` itself remains required before production canary; the provider management
-credential is only a protected Worker binding, not available to local tools.
+The full package menu has 1–5, 0, 9. An authorized provider settings readback confirmed the active /1, /2, /3, /4 and /88 Worker callbacks and the /7 stream selector for the new English teacher. The protected channel token could not be compared. No live call was made in that verification.
 
 - main (when Worker-managed): 1 lesson, 2 personal area, 3 packages/info,
   4 service. Existing recordings retained, append navigation to 3 and 4. The
