@@ -127,18 +127,18 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
     return account();
   }
   if(state.stage==="faq"||state.stage==="faq-info"){
-    const key=p[state.stage==="faq"?FAQ:FAQ_BACK];
-    if(["0","ERROR"].includes(key))return state.stage==="faq"?main():faq();
-    if(key==="4"&&state.voice&&voice){
+    const choice=p[state.stage==="faq"?FAQ:FAQ_BACK];
+    if(["0","ERROR"].includes(choice))return state.stage==="faq"?main():faq();
+    if(choice==="4"&&state.voice&&voice){
       const transfer=await voice().catch(()=>null);
       if(!transfer)return toService();
       await b.saveContext(key,{buyer_sales:null});
       return {...transfer,removeParams:clear};
     }
     if(state.stage==="faq"){
-      if(key==="1")return info(schoolFaqMonthlyDetails({...await loadFaq(),startIntroAvailable:false}));
-      if(key==="2")return info("מנוי חודשי מתחדש אוטומטית בכל חודש באשראי, וניתן לבטל בכל עת. מסלול שמשולם מראש אינו מנוי חודשי מתחדש. בעת ההצטרפות יושמעו המחיר המדויק והתנאים לאישורכם לפני תשלום מאובטח.");
-      if(key==="3")return info("לבירור ולביטול מנוי, חזרו לתפריט החבילות, הקישו שבע ואז שתיים. שמיעת המידע אינה מבטלת מנוי או מבצעת תשלום.");
+      if(choice==="1")return info(schoolFaqMonthlyDetails({...await loadFaq(),startIntroAvailable:false}));
+      if(choice==="2")return info("מנוי חודשי מתחדש אוטומטית בכל חודש באשראי, וניתן לבטל בכל עת. מסלול שמשולם מראש אינו מנוי חודשי מתחדש. בעת ההצטרפות יושמעו המחיר המדויק והתנאים לאישורכם לפני תשלום מאובטח.");
+      if(choice==="3")return info("לבירור ולביטול מנוי, חזרו לתפריט החבילות, הקישו שבע ואז שתיים. שמיעת המידע אינה מבטלת מנוי או מבצעת תשלום.");
     }
     return faq();
   }
