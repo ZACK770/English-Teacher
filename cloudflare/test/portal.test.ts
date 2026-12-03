@@ -1786,6 +1786,7 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     expect(words.filter((w:any)=>w.usage_en).length).toBeGreaterThanOrEqual(4);
     expect(words.every((w:any)=>w.meaning_he&&w.exercise_he)).toBe(true);
     expect(words.map((w:any)=>w.text)).not.toContain("neighbour");
+    expect(words.map((w:any)=>w.text)).not.toContain("us");
     expect(JSON.stringify(data)).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT/);
     expect((await request(path+"?call_id="+callId,tokenB)).status).toBe(404);
   });
