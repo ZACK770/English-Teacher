@@ -107,6 +107,56 @@ describe("isolated Technoline cascade", () => {
       expect(coach.unheardTargets()).toContain("everyday.water");
     }finally{engine.close();}
   });
+  it("blocks the exact model meta-return before TTS, while retaining valid curriculum words within a learner-led topic",async()=>{
+    const plan:LessonPlan={level:"beginner",conversation_mode:"guided",correction_policy:"after_answer",learning_load:"light",closing_activity:"roleplay",
+      topic:"everyday",phone_curriculum:true,grammar:[],vocabulary:[{id:"everyday.water",text:"water",meaning_he:"מים",domain:"everyday",level:"beginner"}]};
+    const coach=new TranscriptCoach(plan,"active");
+    coach.tutorCompleted("What would you like to drink?");
+    coach.observeLearner("Can we discuss the difference between a habit and a routine?");
+    coach.tutorCompleted("A habit is automatic. A routine is planned. Do you have a morning routine?");
+    const parts=["A habit is usually something you do automatically, like drinking water every morning. ",
+      "That sounds like a planned part of your schedule. ", "Since we were practi", "cing ordering a drink, do you have a habit of drinking something specific, like water, before you go to sleep?"];
+    const primary=sse(...parts.map(content=>({choices:[{delta:{content}}]})),
+      {choices:[{delta:{tool_calls:[{index:0,id:"bad-score",function:{name:"record_lesson_summary",arguments:'{"points":100}'}}]}}]});
+    const {engine,requests,result}=fixture(true,false,undefined,0,undefined,primary,undefined,{speech:"google",voice:"he-IL-Standard-B"},true,coach);
+    try{
+      await engine.connect();
+      result({tokens:[{text:"I tend to read before going to bed.",is_final:true},{text:"<end>",is_final:true}]});
+      const spoken:string[]=[],guards:GeminiEvent[]=[];
+      for(;;){const e=await engine.next();if(e.type==="transcript"&&e.role==="tutor")spoken.push(e.text);
+        if(e.type==="lesson_coach_output_guard")guards.push(e);if(e.type==="tool_call")throw Error("Rejected response must not submit untrusted scores");
+        if(e.type==="turn_complete")break;}
+      const tts=requests.filter(r=>r.url.includes("texttospeech.googleapis.com")).map(r=>r.body.input.text).join(" ");
+      expect(tts).toContain("drinking water every morning");
+      expect(tts).toContain("Could you tell me a little more about that?");
+      expect(tts).not.toMatch(/ordering a drink|Since we were practicing/);
+      expect(spoken.join(" ")).not.toMatch(/ordering a drink|Since we were practicing/);
+      expect(guards).toContainEqual(expect.objectContaining({reason:"old_scene_return",blockedCharacters:expect.any(Number)}));
+      const prompt=requests.find(r=>r.url.includes("openrouter"))?.body.messages[0].content;
+      expect(prompt).toContain("CURRENT LEARNER-LED ENGLISH EXCHANGE");
+      expect(coach.unheardTargets()).toContain("everyday.water");
+      expect((engine as any).history.at(-1).content).not.toContain("ordering a drink");
+    }finally{engine.close();}
+  });
+  it("uses a short clarification for the actual misrecognized thread turn instead of asking the model to guess",async()=>{
+    const plan:LessonPlan={level:"fluent",conversation_mode:"conversation",correction_policy:"after_activity",learning_load:"light",closing_activity:"roleplay",
+      topic:"everyday",phone_curriculum:true,grammar:[],vocabulary:[{id:"everyday.water",text:"water",meaning_he:"מים",domain:"everyday",level:"beginner"}]};
+    const coach=new TranscriptCoach(plan,"active");
+    coach.tutorCompleted("What would you like to drink?");
+    coach.observeLearner("Can we discuss the difference between a habit and a routine?");
+    coach.tutorCompleted("Do you have a morning routine that helps you start your day?");
+    const {engine,requests,result}=fixture(false,false,undefined,0,undefined,undefined,undefined,undefined,true,coach);
+    try{
+      await engine.connect();
+      result({tokens:[{text:"Item 3, before going to bed.",is_final:true},{text:"<end>",is_final:true}]});
+      const turns:string[]=[];
+      for(;;){const e=await engine.next();if(e.type==="transcript"&&e.role==="tutor")turns.push(e.text);if(e.type==="turn_complete")break;}
+      expect(turns.join("")).toBe("Sorry, what do you usually do before bed?");
+      expect(requests.some(r=>r.url.includes("openrouter"))).toBe(false);
+      expect(requests.filter(r=>r.url.includes("inworld")).map(r=>r.body.text)).toEqual(["Sorry, what do you usually do before bed?"]);
+      expect(coach.unheardTargets()).toContain("everyday.water");
+    }finally{engine.close();}
+  });
   it("sends natural spoken Hebrew to TTS while retaining raw model transcript", async () => {
     const raw = "נעים מאוד, מרים! אני הולך/הולכת עכשיו.";
     const primary = sse({ choices: [{ delta: { content: raw } }] });

@@ -20,7 +20,9 @@ describe("independent final-transcript lesson coach", () => {
     const c = coach({phone_curriculum:true});
     c.tutorCompleted("שלום, כאן ינקי. I am your waiter today. Hello! What can I get you to drink?");
     const first=c.observeLearner("I have been working on improving my conversational English.");
-    expect(first.directive).toContain("even as a second unrelated question");
+    expect(first).toMatchObject({action:"follow_topic",outcome:"unknown"});
+    expect(first.directive).toContain("Do not tack on a question from the old scene");
+    expect(c.deliveryFluent()).toBe(false);
     expect(first.directive).not.toContain("Keep the learner's configured lesson mode, topic/material");
     c.tutorCompleted("That is a great goal! Working on conversation is the best way to learn. So, as your waiter, would you like some water or perhaps some juice?");
     const request=c.observeLearner("Can we discuss the difference between a habit and a routine?");
@@ -42,6 +44,19 @@ describe("independent final-transcript lesson coach", () => {
     c.tutorCompleted("What happens when you miss a day?");
     expect(c.observeLearner("Let's return to the restaurant.")).toMatchObject({action:"return_topic",directive:expect.stringContaining("explicitly asked to return")});
     expect(c.learnerLedThread()).toBe(false);
+  });
+  it("asks a single neutral clarification for the observed garbled ASR, not a score or invented action",()=>{
+    const c=coach({phone_curriculum:true});
+    c.tutorCompleted("What would you like to practise?");
+    c.observeLearner("Can we discuss the difference between a habit and a routine?");
+    c.tutorCompleted("A habit is automatic. A routine is planned. Do you have a morning routine that helps you start your day?");
+    const uncertain=c.observeLearner("Item 3, before going to bed.");
+    expect(uncertain).toMatchObject({action:"follow_topic",outcome:"unknown",recovery_reason:"learner_thread_asr_unclear",
+      recovery_reply:"Sorry, what do you usually do before bed?"});
+    expect(c.unheardTargets()).toContain("travel.water");
+    expect(c.knownAssistedOnlyTargets()).toEqual([]);
+    c.tutorCompleted("Which item in this list is your preferred routine?");
+    expect(c.observeLearner("Item 3, before going to bed.").recovery_reply).toBeUndefined();
   });
   it("preserves ordinary beginner practice, scope and service requests, and does not apply topic steering in shadow",()=>{
     const c=coach({phone_curriculum:true});

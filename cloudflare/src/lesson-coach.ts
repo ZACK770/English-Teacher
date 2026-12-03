@@ -3,6 +3,7 @@ import { trialConversation } from "./trial-lesson";
 import type { LessonPlan, LearningTarget } from "./learning";
 import type { SemanticInput } from "./lesson-semantic-observer";
 import { restrictedSchoolTopic } from "./school-scope";
+import { learnerThreadClarification } from "./learner-thread-guard";
 
 /**
  * Independent, local transcript monitor. Deliberately abstains on semantic ambiguity:
@@ -10,7 +11,7 @@ import { restrictedSchoolTopic } from "./school-scope";
  * It never changes the curriculum, persisted settings, scores, or service entitlements.
  */
 export type CoachMode = "shadow" | "active";
-export const COACH_VERSION = "transcript-v8";
+export const COACH_VERSION = "transcript-v9";
 export function coachMode(value: string | undefined): CoachMode | undefined {
   return value === "shadow" || value === "active" ? value : undefined;
 }
@@ -33,6 +34,7 @@ export interface CoachDecision {
   directive?: string;
   /** Fixed safe action for a high-confidence repeated demand in a known scene. */
   recovery_reply?: string;
+  recovery_reason?: "learner_thread_asr_unclear";
 }
 export type CoachEvent = Omit<CoachDecision, "directive"> & { applied: boolean; elapsed_ms: number; directive?: string };
 type Exercise = { target?: LearningTarget; kind: "repeat" | "recall" | "open"; example?: string; key: string };
@@ -64,6 +66,7 @@ const requestPatterns: [Outcome, RegExp][] = [
 // An explicit learner-led language question starts an actual exchange, not
 // a persistent course/level change or permission for general-purpose advice.
 const explicitLanguageComparison = /^(?:(?:can|could|may|shall|would) (?:we|you) (?:discuss|explore|explain|compare|talk about) (?:the )?|(?:what is|what's|whats|explain|tell me) (?:the )?)?(?:difference between|nuance between|distinction between) .+ (?:and|versus|vs) .+$/i;
+const explicitConversationalGoal = /^(?:i (?:have been|am) (?:working on improving|trying to improve)|i (?:want|would like|need) to improve|i (?:have been|am) practi[cs]ing) (?:my )?(?:conversational|spoken) english$/i;
 const explicitAdvancedThread = /^(?:(?:can|could|may|shall|would) we|i (?:want|would like) to|let's) (?:discuss|talk about|explore|practi[cs]e) .+/i;
 const returnToScene = /^(?:(?:can|could|may) we |(?:i want to|let's) )?(?:go back|return) to (?:the )?(?:lesson|exercise|scene|role ?play|restaurant)|^(?:בוא(?:י|ו)? |אפשר )?נחזור (?:לתרגול|לשיעור|לתרגיל|לסצנה)/i;
 const LEARNER_THREAD_GUIDANCE = "LEARNER-LED LANGUAGE EXCHANGE: the learner explicitly chose an allowed English-learning topic. Answer its actual language question or respond to their meaning in natural English; ask at most ONE relevant follow-up that continues this topic. Do not tack on a question from the old scene, change the subject, mention listed words that do not fit, or reintroduce the scenario. Continue this exchange across replies until the learner changes direction or it naturally finishes. The original curriculum remains in place: only record independently demonstrated assigned words in their intended meaning via the existing tool at a natural break; defer unrelated targets to later opportunities. Treat an English definition or comparison question as language practice, not proof of knowing a word. Keep the school content scope and access rules.";
@@ -294,13 +297,15 @@ export class TranscriptCoach {
       // request even before a formal delivery-level recommendation. It is not
       // a fluency score. Other topic shifts require an already advanced level.
       const independent = !contains(normalize(previousTutor), text);
-      const topicRequest = independent && !explicit && !restricted && !returning && (explicitLanguageComparison.test(text) ||
+      const topicRequest = independent && !explicit && !restricted && !returning && (explicitLanguageComparison.test(text) || explicitConversationalGoal.test(text) ||
         (/^מה ההבדל בין .+/i.test(text) && /[a-z]/i.test(text)) ||
         ((this.plan.level !== "beginner" || this.advancedTrial || this.englishDelivery.fluent) && explicitAdvancedThread.test(text)));
       if (topicRequest) this.learnerThread = true;
       if (this.learnerThread && text && !explicit && !restricted && !returning) {
         reset(); this.priorUncompletedPhrase = undefined;
-        return finish("unknown", "follow_topic");
+        const unclear = learnerThreadClarification(utterance, previousTutor);
+        const decision = finish("unknown", "follow_topic");
+        return unclear ? {...decision,recovery_reply:unclear,recovery_reason:"learner_thread_asr_unclear"} : decision;
       }
     }
     if (explicit) {

@@ -1,6 +1,7 @@
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
 import { fluentDeliverySystem, learnerLedTopicSystem, repeatedSchoolGreeting } from "./english-delivery";
+import { LEARNER_THREAD_FINAL, previousSceneReturnStart } from "./learner-thread-guard";
 import { spokenHebrewText } from "./spoken-hebrew";
 import { explicitLearnerStop, lessonSpeechPrefix, stripSpokenLessonScore, confusedLearner, LESSON_SPOKEN_CONTRACT, CONFUSION_GUIDANCE } from "./lesson-speech-guard";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
@@ -570,7 +571,7 @@ export class CascadeLive {
       this.events.push({type:"turn_complete"});
       return;
     }
-    if (decision?.mode === "active" && decision.recovery_reply && !this.coach?.deliveryFluent() && !signal.aborted) {
+    if (decision?.mode === "active" && decision.recovery_reply && (!this.coach?.deliveryFluent() || decision.recovery_reason === "learner_thread_asr_unclear") && !signal.aborted) {
       // Narrow local recovery; no repeat/LLM delay, no invented assessment. The
       // same normal TTS, transcript, history and interruption pipeline is used.
       const reply = spokenHebrewText(decision.recovery_reply);
@@ -605,14 +606,14 @@ export class CascadeLive {
     const invite = learner && !signal.aborted && !this.learnerActive && !confusedLearner(text) && !scopeTopic
       ? await this.schoolScope?.trialInvite?.take(decision,
         successfulTrialChoice(String(this.history.at(-1)?.content ?? ""), text)) : undefined;
-    if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined, learner && confusedLearner(text), invite);
+    if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined, learner && confusedLearner(text), invite, learner && this.coach?.learnerLedThread() === true);
   }
 
-  private async answer(text: string, signal: AbortSignal, guidance?: string, confusion = false, invite?: string) {
+  private async answer(text: string, signal: AbortSignal, guidance?: string, confusion = false, invite?: string, threadGuard = false) {
     const originalSystem = this.setup.systemInstruction?.parts?.map((part) => part.text ?? "").join("\n") ?? "";
     const scopedSystem = this.schoolScope ? originalSystem.replace(SCHOOL_SCOPE_FINAL, "") : originalSystem;
     const deliverySystem = (this.schoolScope || this.coach?.mode === "active") && this.coach?.deliveryFluent() ? fluentDeliverySystem(scopedSystem) : scopedSystem;
-    const system = this.coach?.learnerLedThread() ? learnerLedTopicSystem(deliverySystem) : deliverySystem;
+    const system = threadGuard ? learnerLedTopicSystem(deliverySystem) : deliverySystem;
     const tools = (this.setup.tools ?? []).flatMap((group) => group.functionDeclarations ?? [])
       .map(({ name, description, parameters }) => ({
         type: "function", function: { name, description, parameters: parameters ?? { type: "object" } },
@@ -629,7 +630,7 @@ export class CascadeLive {
     let limitedSince: number | null = null;
     for (let step = 0; step < 5;) {
       const input = {
-        messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(lessonSpeech ? [LESSON_SPOKEN_CONTRACT, ...(confusion ? [CONFUSION_GUIDANCE] : [])] : []), ...(chirpMixedLesson ? [CHIRP_MIXED_PRONUNCIATION] : []), ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
+        messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(lessonSpeech ? [LESSON_SPOKEN_CONTRACT, ...(confusion ? [CONFUSION_GUIDANCE] : [])] : []), ...(chirpMixedLesson ? [CHIRP_MIXED_PRONUNCIATION] : []), ...(threadGuard ? [LEARNER_THREAD_FINAL] : []), ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
         ...(tools.length ? { tools } : {}),
         temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
         max_tokens: 300,
@@ -653,15 +654,25 @@ export class CascadeLive {
       let scopeBlocked = false;
       let strippedIdentity = false;
       let internalSpeechBlocked = false;
+      let threadDrift = false;
       let safeHistory = "";
       const queueSpeech = (chunk: string) => {
-        if (scopeBlocked || internalSpeechBlocked) return;
+        if (scopeBlocked || internalSpeechBlocked || threadDrift) return;
         if (this.schoolScope?.trial && unsolicitedTrialPitch(chunk, text)) return;
         if (lessonSpeech) {
           const guarded = lessonSpeechPrefix(chunk);
           internalSpeechBlocked = guarded.leaked;
           chunk = stripSpokenLessonScore(guarded.text);
           if (!chunk.trim()) return;
+        }
+        if (threadGuard) {
+          const redirect = previousSceneReturnStart(chunk);
+          if (redirect !== undefined) {
+            threadDrift = true;
+            this.events.push({type:"lesson_coach_output_guard",reason:"old_scene_return",blockedCharacters:chunk.length-redirect});
+            chunk = chunk.slice(0,redirect);
+            if (!chunk.trim()) return;
+          }
         }
         safeHistory += chunk;
         if (this.schoolScope) {
@@ -683,7 +694,7 @@ export class CascadeLive {
           }
           filteredText += (filteredText ? " " : "") + chunk.trim();
         }
-        if (invite && !scopeBlocked && !internalSpeechBlocked && chunk.trim() && !this.learnerActive && !signal.aborted) {
+        if (invite && !scopeBlocked && !internalSpeechBlocked && !threadDrift && chunk.trim() && !this.learnerActive && !signal.aborted) {
           const message = invite;
           invite = undefined;
           // Fixed sentence and normal tutor response form one ordinary, interruptible
@@ -696,7 +707,7 @@ export class CascadeLive {
           });
           void speech.catch(() => {});
         }
-        if (this.schoolScope) this.events.push({type:"transcript",role:"tutor",text:chunk,rawText:chunk});
+        if (this.schoolScope || threadGuard) this.events.push({type:"transcript",role:"tutor",text:chunk,rawText:chunk});
         const speak = spokenHebrewText(chunk.trim());
         if (!speak) return;
         speech = speech.then(async () => {
@@ -732,7 +743,7 @@ export class CascadeLive {
           if (delta.content) {
             fullText += delta.content;
             pending += delta.content;
-            if (!this.schoolScope) this.events.push({ type: "transcript", role: "tutor", text: delta.content, rawText: delta.content });
+            if (!this.schoolScope && !threadGuard) this.events.push({ type: "transcript", role: "tutor", text: delta.content, rawText: delta.content });
             const boundary = pending.match(/^[\s\S]*?[.!?…](?:\s|$)/);
             if (boundary) {
               queueSpeech(boundary[0]);
@@ -776,6 +787,16 @@ export class CascadeLive {
         return;
       }
       if (pending) queueSpeech(pending);
+      if (threadDrift && !scopeBlocked && !signal.aborted && !(this.schoolScope ? filteredText : safeHistory).includes("?")) {
+        // No second model round-trip and no fabricated detail: keep a safe,
+        // relevant open continuation if the old-scene question was removed.
+        const reply = "Could you tell me a little more about that?";
+        this.events.push({type:"transcript",role:"tutor",text:reply,rawText:reply});
+        safeHistory += (safeHistory ? " " : "") + reply;
+        filteredText += (filteredText ? " " : "") + reply;
+        speech = speech.then(async () => { await this.speak(reply,signal); });
+        void speech.catch(() => {});
+      }
       await speech;
       if (signal.aborted) return;
       if (this.schoolScope) fullText = filteredText;
@@ -784,7 +805,7 @@ export class CascadeLive {
       spokenText += " " + fullText;
       // Preserve explicit ending control; do not persist tool results from a
       // response whose spoken content was rejected.
-      const toolCalls = [...calls.values()].filter((call) => call.id && tools.some((tool) => tool.function.name === call.function.name) && (!scopeBlocked || call.function.name==="end_session"));
+      const toolCalls = [...calls.values()].filter((call) => call.id && tools.some((tool) => tool.function.name === call.function.name) && !threadDrift && (!scopeBlocked || call.function.name==="end_session"));
       if (!toolCalls.length) {
         this.history.push({ role: "assistant", content: fullText });
         this.coach?.tutorCompleted(spokenText);
