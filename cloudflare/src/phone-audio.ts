@@ -6,19 +6,19 @@ import { HANUKKAH_AD, HANUKKAH_DETAILS, HANUKKAH_INSTALLMENTS, MONTH_AD, MONTH_D
 
 import review from "../../docs/phone-faq-audio-review-20261203.json";
 
-type VoiceDraftRecording = { file: string; sha256: string };
+type ReviewedVoiceRecording = { file: string; sha256: string };
 const inboundMenuRecordings = new Map<string, string>();
-const inboundVoiceRecordings = new Map<string, VoiceDraftRecording>();
+const inboundVoiceRecordings = new Map<string, ReviewedVoiceRecording>();
 for (const [slug, clip] of Object.entries(review)) {
   if (clip.status !== "approved_inbound_service_navigation" || !clip.asr_verified_exact) continue;
   const file = `${slug}-${clip.sha256.slice(0, 12)}.wav`;
   if (clip.ivr_static_map_candidate) inboundMenuRecordings.set(clip.text, file);
   if (clip.voice_session_map_candidate) inboundVoiceRecordings.set(clip.text, {file, sha256:clip.sha256});
 }
-export function faqDraftRecordingForText(text: string): string | undefined {
+export function reviewedMenuRecordingForText(text: string): string | undefined {
   return inboundMenuRecordings.get(text.trim());
 }
-export function serviceVoiceDraftRecordingForText(text: string): VoiceDraftRecording | undefined {
+export function reviewedVoiceRecordingForText(text: string): ReviewedVoiceRecording | undefined {
   return inboundVoiceRecordings.get(text.trim());
 }
 
@@ -27,7 +27,7 @@ export function serviceVoiceDraftRecordingForText(text: string): VoiceDraftRecor
 // The asset is local; the exact owner-review WAV hash must match even after
 // authorization, otherwise the voice session continues via ordinary TTS.
 export async function approvedServiceVoiceRecording(text: string, env: Env): Promise<Uint8Array | null> {
-  const clip = serviceVoiceDraftRecordingForText(text);
+  const clip = reviewedVoiceRecordingForText(text);
   if (!clip || !env.ASSETS) return null;
   try {
     const response = await env.ASSETS.fetch(new Request(`https://assets.invalid/brand/phone/${clip.file}`));
@@ -64,7 +64,7 @@ export function withRecordedAudio(result: IVRResponse, publicBaseUrl?: string, i
   const base = publicBaseUrl.replace(/\/$/, "");
   result.files = result.files.map((file: { text?: string }) => {
     const name = file.text && (recordings.get(file.text.trim()) ??
-      (inboundService ? faqDraftRecordingForText(file.text) : undefined));
+      (inboundService ? reviewedMenuRecordingForText(file.text) : undefined));
     return name ? { fileLink: `${base}/brand/phone/${name}`, fileName: name.replace(/\.wav$/, "") } : file;
   });
   return result;

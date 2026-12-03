@@ -38,6 +38,5 @@ CRM cancellation/complaint intake is persisted before optional reason and before
 its receipt is spoken. It creates manual review tasks only, never directly
 cancels a subscription, purchases, dials, or sends any customer message.
 
-Stable reviewed recordings can be selected by exact text and byte hash only
-when the separate audio approval gate is enabled; otherwise text/TTS fallback.
+The approved inbound recordings match exact reviewed text and use filenames containing their audio hash. Voice-session PCM is verified against the full SHA-256 before playback. Unknown or changed text falls back to ordinary text/TTS.
 No native provider writes or outbound calls are part of this candidate.

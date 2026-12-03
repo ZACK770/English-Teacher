@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { URL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { approvedServiceVoiceRecording, faqDraftRecordingForText, serviceVoiceDraftRecordingForText, withRecordedAudio } from "../src/phone-audio";
+import { approvedServiceVoiceRecording, reviewedMenuRecordingForText, reviewedVoiceRecordingForText, withRecordedAudio } from "../src/phone-audio";
 import { HIDDEN_CALLER_MESSAGE } from "../src/phone";
 import { wavToPcm } from "../src/audio";
 import { noticeFile, noticePcm, type PhoneNotice } from "../src/phone-notice";
@@ -92,10 +92,10 @@ describe("reviewed inbound recording boundary", () => {
     expect(bytes.readUInt16LE(34)).toBe(16);
     expect(record.asr_verified_exact).toBe(true);
     expect(record.status).toBe("approved_inbound_service_navigation");
-    expect(faqDraftRecordingForText(record.text)).toBe(record.ivr_static_map_candidate ? `${slug}-${record.sha256.slice(0,12)}.wav` : undefined);
-    expect(faqDraftRecordingForText(record.text + " מחיר חדש.")).toBeUndefined();
-    expect(serviceVoiceDraftRecordingForText(record.text)).toEqual(record.voice_session_map_candidate ? { file: `${slug}-${record.sha256.slice(0,12)}.wav`, sha256: record.sha256 } : undefined);
-    expect(serviceVoiceDraftRecordingForText(record.text + " מחיר חדש.")).toBeUndefined();
+    expect(reviewedMenuRecordingForText(record.text)).toBe(record.ivr_static_map_candidate ? `${slug}-${record.sha256.slice(0,12)}.wav` : undefined);
+    expect(reviewedMenuRecordingForText(record.text + " מחיר חדש.")).toBeUndefined();
+    expect(reviewedVoiceRecordingForText(record.text)).toEqual(record.voice_session_map_candidate ? { file: `${slug}-${record.sha256.slice(0,12)}.wav`, sha256: record.sha256 } : undefined);
+    expect(reviewedVoiceRecordingForText(record.text + " מחיר חדש.")).toBeUndefined();
     if (record.voice_session_map_candidate) {
       const pcm = wavToPcm(bytes);
       expect(pcm.length).toBeGreaterThan(0);
