@@ -84,6 +84,7 @@ export function successUnits(targets: readonly LearningTarget[], reviewIds: read
 
 export function activePhoneSceneOpening(plan: LessonPlan): string {
   if (PHONE_LEGACY_LESSON_FLOW || (plan.language ?? "en") !== "en") return "";
+  if (plan.prepared_from?.course_title) return "Begin immediately with one useful practice exchange in the actual enrolled course lesson (quoted title): "+JSON.stringify(plan.prepared_from.course_title)+". Follow the current course instructions and learner level, not an unrelated generic scene. Respect any different topic the learner requests.";
   const first = successUnits(plan.vocabulary, plan.phone_curriculum ? [] : plan.review_vocabulary_ids, !!plan.phone_curriculum)[0];
   if (first && plan.level === "fluent") return `Begin a genuinely challenging conversation immediately: one brief welcome and one open English question inviting reasons, comparison or detail related to the goal (quoted data): ${JSON.stringify(first.goal)}. Do not drill elementary words or explain the scene unless asked.`;
   if (first?.goal === "order or describe a meal" && plan.level === "beginner") {
