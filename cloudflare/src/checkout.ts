@@ -25,12 +25,16 @@ export function webTerms(pkg: Pkg) {
   return { now: pkg.price_ils, monthly: 0, installments: pkg.duration_months ?? 1 };
 }
 
-const MONTH_MS = 30 * 86400_000;
 const ddmmyyyy = (d: Date) => [d.getUTCDate(), d.getUTCMonth() + 1].map((n) => String(n).padStart(2, "0")).join("/") + "/" + d.getUTCFullYear();
 
+const israelDate = new Intl.DateTimeFormat("en-GB", { timeZone:"Asia/Jerusalem", year:"numeric", month:"2-digit", day:"2-digit" });
+
 export function standingOrderStart(now = new Date()) {
-  const first = new Date(now.getTime() + 30 * 86400_000);
-  return { StartFrom: ddmmyyyy(first), Day: String(Math.min(first.getUTCDate(), 28)) };
+  const [day,month,year]=israelDate.format(now).split("/").map(Number);
+  // Nedarim collections support days 1–28. Never schedule before a full
+  // calendar month; for 29–31 use the first of the following month.
+  const first=day<=28?new Date(Date.UTC(year,month,day)):new Date(Date.UTC(year,month+1,1));
+  return { StartFrom: ddmmyyyy(first), Day: String(first.getUTCDate()) };
 }
 
 async function createTransaction(env: Env, fields: Record<string, string>): Promise<string> {
@@ -116,12 +120,12 @@ export class CheckoutStore {
     const sub = order.subscription_id ? await this.db.prepare("SELECT * FROM standing_orders WHERE id=?").bind(order.subscription_id).first<Record<string, any>>() : null;
     const pkg = JSON.parse(order.snapshot);
     const steps: { kind: "charge" | "keva"; id: string }[] = [];
-    if (order.state === "issued" && Date.now() - Date.parse(order.created_at) < ORDER_TTL_MS) steps.push({ kind: "charge", id: order.provider_ref });
-    if (sub && sub.state === "pending" && sub.provider_ref) steps.push({ kind: "keva", id: sub.provider_ref });
+    if (order.state === "issued" && !sub?.keva_id && Date.now() - Date.parse(order.created_at) < ORDER_TTL_MS) steps.push({ kind: "charge", id: order.provider_ref });
+    if (sub && sub.state === "pending" && sub.provider_ref && !sub.keva_id) steps.push({ kind: "keva", id: sub.provider_ref });
     return {
       id: order.id, state: order.state, package_id: order.package_id, package_name: customerPackageName(pkg.name), minutes: pkg.minutes, validity_days: pkg.validity_days,
       amount_ils: order.amount_agorot / 100, installments: order.installments,
-      subscription: sub ? { id: sub.id, state: sub.state, monthly_ils: sub.monthly_agorot / 100, next_date: sub.next_date ?? standingOrderStart(new Date(sub.created_at)).StartFrom } : null,
+      subscription: sub ? { id: sub.id, state: sub.state, monthly_ils: sub.monthly_agorot / 100, next_date: sub.next_date ?? standingOrderStart(new Date(sub.created_at)).StartFrom, ...(sub.state==="pending"&&sub.keva_id?{verify_keva_id:sub.keva_id}:{}) } : null,
       steps, iframe_url: IFRAME_URL + "?Picture=Hide" + (order.installments > 1 ? "&MaxPayments=" + order.installments : ""),
     };
   }
@@ -134,32 +138,72 @@ export class CheckoutStore {
     return !!result.meta.changes;
   }
 
-  // The browser reports the standing-order id; it is trusted only after the provider confirms it.
+  /** Verify the initial schedule at the provider, not just an iframe echo.
+   * A successful first charge is a separate order; never bill it again. */
+  private async verifyWebKevaSchedule(env:Env,sub:Record<string,any>,kevaId:string) {
+    const first=await this.db.prepare("SELECT o.created_at,o.state,r.created_at AS paid_at FROM payment_orders o LEFT JOIN sales_receipts r ON r.id=o.receipt_id WHERE o.id=? AND o.channel='web'").bind(sub.first_order_id).first<Record<string,any>>();
+    if(!first)throw new HttpError(409,"לא נמצאה עסקת החודש הראשון.");
+    const intended=standingOrderStart(new Date(first.paid_at??first.created_at)).StartFrom;
+    const expected=providerDay(intended);
+    const issueId=(await sha256Hex("web_keva_schedule:"+sub.id)).slice(0,32);
+    const fail=async()=>{await this.db.prepare("INSERT OR IGNORE INTO payment_issues(id,order_id,kind,message,created_at) VALUES (?,?,?,?,?)")
+      .bind(issueId,sub.first_order_id,"web_keva_schedule","מועד החיוב הבא לא אומת מול נדרים. אין לחייב שוב; נדרשת בדיקה.",nowIso()).run();
+      throw new HttpError(409,"התשלום בטיפול, מועד החידוש עדיין לא אומת. אין צורך לשלם שוב.");};
+    if(sub.state==="cancelled"||(sub.keva_id&&sub.keva_id!==kevaId))return await fail();
+    if(sub.state==="active"&&sub.keva_id===kevaId&&providerDay(sub.next_date)>=expected)return;
+    let detail:Record<string,any>;
+    const valid=(d:Record<string,any>)=>String(d.KevaId??"")===kevaId&&String(d.KevaStatus??"")==="1"&&String(d.KevaGroupe??"")===PREFIX+sub.id&&
+      (!d.MosadNumber||String(d.MosadNumber)===env.NEDARIM_MOSAD_ID)&&agorot(d.KevaAmount)===sub.monthly_agorot&&
+      String(d.KevaFrequency??"")==="1"&&String(d.KevaCurrency??"")==="1"&&Array.isArray(d.HistoryData);
+    try {
+      detail=JSON.parse(await manage(env,{Action:"GetKevaId",KevaId:kevaId}));
+      if(!valid(detail))return await fail();
+      const current=await this.db.prepare("SELECT state,keva_id FROM standing_orders WHERE id=?").bind(sub.id).first<Record<string,any>>();
+      if(!current||current.state==="cancelled"||(current.keva_id&&current.keva_id!==kevaId))return await fail();
+      // Persist a provider-verified identity before a schedule update. A retry
+      // continues verification, never asks the iframe to create another Keva.
+      const claim=await this.db.prepare("UPDATE standing_orders SET keva_id=? WHERE id=? AND state IN ('pending','failed','active') AND (keva_id IS NULL OR keva_id=?)").bind(kevaId,sub.id,kevaId).run();
+      if(!claim.meta.changes)return await fail();
+      if(providerDay(detail.KevaNextDate)!==expected){
+        // This partial update is already used by phone enrollment. Verify it
+        // independently, including when the write response was lost.
+        if(Array.isArray(detail.HistoryData)&&detail.HistoryData.length)return await fail();
+        await manage(env,{Action:"UpdateKevaNew",MosadNumber:env.NEDARIM_MOSAD_ID!,KevaId:kevaId,NextDate:intended}).catch(()=>undefined);
+        detail=JSON.parse(await manage(env,{Action:"GetKevaId",KevaId:kevaId}));
+        if(!valid(detail)||providerDay(detail.KevaNextDate)!==expected)return await fail();
+      }
+    }catch{return await fail();}
+    await this.activate(sub.id,kevaId,intended);
+    await this.db.prepare("UPDATE standing_orders SET next_date=?,updated_at=? WHERE id=? AND state='active' AND keva_id=? AND NOT EXISTS (SELECT 1 FROM subscription_renewals n WHERE n.subscription_id=standing_orders.entitlement_id)")
+      .bind(intended,nowIso(),sub.id,kevaId).run();
+    const active=await this.db.prepare("SELECT state,keva_id,next_date FROM standing_orders WHERE id=?").bind(sub.id).first<Record<string,any>>();
+    if(!active||active.state!=="active"||active.keva_id!==kevaId||providerDay(active.next_date)!==expected)return await fail();
+    await this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution=? WHERE id=? AND status='open'")
+      .bind(nowIso(),"מועד החידוש אומת מול נדרים.",issueId).run();
+  }
+
+  // The browser reports the standing-order id; verify the provider schedule.
   async confirmKeva(env: Env, orderId: string, customerId: string, kevaId: string) {
     if (!/^[0-9]{1,20}$/.test(kevaId)) throw new HttpError(422, "מזהה הוראת קבע לא תקין.");
     const order = await this.db.prepare("SELECT subscription_id FROM payment_orders WHERE id=? AND customer_id=? AND channel='web'").bind(orderId, customerId).first<{ subscription_id: string | null }>();
     const sub = order?.subscription_id ? await this.db.prepare("SELECT * FROM standing_orders WHERE id=?").bind(order.subscription_id).first<Record<string, any>>() : null;
     if (!sub) throw new HttpError(404, "המנוי לא נמצא.");
-    if (sub.state === "active" && sub.keva_id === kevaId) return this.view(orderId, customerId);
-    let keva: Record<string, any> = {};
-    try { keva = JSON.parse(await manage(env, { Action: "GetKevaId", KevaId: kevaId })); } catch { /* treated as unverified */ }
-    if (String(keva.KevaId ?? "") !== kevaId || String(keva.KevaStatus ?? "") !== "1" || String(keva.KevaGroupe ?? "") !== PREFIX + sub.id) {
-      throw new HttpError(409, "עוד לא קיבלנו אישור מנדרים פלוס להוראת הקבע. ננסה שוב בעוד רגע.");
-    }
-    if (agorot(keva.KevaAmount) !== sub.monthly_agorot) throw new HttpError(409, "סכום הוראת הקבע אינו תואם. נבדוק את הפרטים וניצור קשר.");
-    await this.activate(sub.id, kevaId, String(keva.KevaNextDate ?? ""));
+    await this.verifyWebKevaSchedule(env,sub,kevaId);
     return this.view(orderId, customerId);
   }
 
-  // Signed standing-order creation webhook.
-  async kevaCreated(data: Record<string, any>, mosadId: string) {
+  // Signed standing-order creation webhook, including when browser is closed.
+  async kevaCreated(data: Record<string, any>, mosadId: string,env:Env) {
     if (String(data.MosadNumber ?? "") !== mosadId) throw new Error("Wrong institution");
     const subId = String(data.Groupe ?? "").slice(PREFIX.length);
     if (!String(data.Groupe ?? "").startsWith(PREFIX) || !/^[0-9a-f]{32}$/.test(subId)) return { ignored: true };
     const sub = await this.db.prepare("SELECT * FROM standing_orders WHERE id=?").bind(subId).first<Record<string, any>>();
     if (!sub) return { ignored: true };
     if (agorot(data.Amount) !== sub.monthly_agorot || String(data.Currency ?? "1") !== "1") throw new Error("Standing order amount mismatch");
-    return { active: await this.activate(subId, String(data.KevaId), String(data.NextDate ?? "")) || sub.state === "active" };
+    const kevaId=String(data.KevaId??"");
+    if(!/^\d{1,20}$/.test(kevaId))throw new Error("Invalid standing order id");
+    await this.verifyWebKevaSchedule(env,sub,kevaId);
+    return {active:true};
   }
 
   // Signed monthly charge of an active standing order: one receipt per provider transaction.
@@ -223,10 +267,27 @@ export class CheckoutStore {
       return { review: true };
     }
     const chargedAt = confirmedAt || providerDay(data.TransactionTime) || now;
+    const initial=await this.db.prepare("SELECT created_at,updated_at,channel FROM payment_orders WHERE id=?").bind(sub.first_order_id).first<Record<string,any>>();
+    let webEarly=false;
+    if(initial?.channel==="web"&&!await this.db.prepare("SELECT 1 FROM subscription_renewals WHERE subscription_id=? LIMIT 1").bind(sub.entitlement_id).first()){
+      const firstPaid=await this.db.prepare("SELECT created_at FROM sales_receipts WHERE id=(SELECT receipt_id FROM payment_orders WHERE id=?)").bind(sub.first_order_id).first<{created_at:string}>();
+      const due=standingOrderStart(new Date(firstPaid?.created_at??initial.created_at)).StartFrom;
+      if(providerDay(israelDate.format(new Date(chargedAt)))<providerDay(due)){
+        webEarly=true;
+        const issueId=(await sha256Hex("web_keva_early:"+reference)).slice(0,32);
+        await this.db.prepare("INSERT OR IGNORE INTO payment_issues(id,order_id,kind,message,created_at) VALUES (?,?,?,?,?)")
+          .bind(issueId,sub.first_order_id,"web_keva_early_charge","חיוב חידוש אתר התקבל לפני מועד החידוש "+due+". יש לבדוק ולזכות במידת הצורך; אין לבצע חיוב נוסף.",now).run();
+      }
+    }
+    const suppliedNext=providerDay(data.NextDate);
+    const chargedDay=providerDay(israelDate.format(new Date(chargedAt)));
+    const nextDate=initial?.channel==="web"
+      ? suppliedNext>chargedDay?String(data.NextDate):webEarly&&providerDay(sub.next_date)>chargedDay?sub.next_date:standingOrderStart(new Date(chargedAt)).StartFrom
+      : ddmmyyyy(new Date(Date.now()+30*86400_000));
     const renewed = await subscriptions.recordRenewal(sub.entitlement_id, now, reference, { amountAgorot: amount, vatRate: (await this.business.economics()).vat_rate,
       keva: { id: sub.id, confirmedAt: confirmedAt || null }, statements: [
       ...(amount === expected ? [] : [this.db.prepare("INSERT OR IGNORE INTO payment_issues(id,order_id,kind,message,created_at) VALUES (?,?,?,?,?)").bind((await sha256Hex("subscription_amount_difference:" + reference)).slice(0, 32), sub.first_order_id, "subscription_amount_difference", `הפרש גבייה במנוי: נדרש ${expected / 100} ₪, חויב ${amount / 100} ₪, יתרה להסדרה ${(expected - amount) / 100} ₪`, now)]),
-      this.db.prepare("UPDATE standing_orders SET state='active',last_charge_at=?,last_refusal_at=NULL,next_date=?,updated_at=? WHERE id=?").bind(chargedAt, ddmmyyyy(new Date(Date.now() + MONTH_MS)), now, sub.id),
+      this.db.prepare("UPDATE standing_orders SET state='active',last_charge_at=?,last_refusal_at=NULL,next_date=?,updated_at=? WHERE id=?").bind(chargedAt, nextDate, now, sub.id),
       this.db.prepare("INSERT INTO console_audit(action,entity_id,created_at) VALUES (?,?,?)").bind("payment:keva_charge", sub.id, now),
     ] });
     const receipt = await this.db.prepare("SELECT r.id FROM subscription_renewals n JOIN sales_receipts r ON r.reference='subscription:'||n.subscription_id||':'||n.period_start WHERE n.reference=?").bind(reference).first<{ id: string }>();

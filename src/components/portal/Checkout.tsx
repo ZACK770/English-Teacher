@@ -8,7 +8,7 @@ import { PRICING_PACKAGES } from "../../pricing";
 type Step = { kind: "charge" | "keva"; id: string };
 type Order = {
   id: string; state: string; package_name: string; minutes: number; validity_days: number; amount_ils: number; installments: number;
-  subscription: { id: string; state: string; monthly_ils: number; next_date: string } | null; steps: Step[]; iframe_url: string;
+  subscription: { id: string; state: string; monthly_ils: number; next_date: string; verify_keva_id?: string } | null; steps: Step[]; iframe_url: string;
 };
 
 export function Checkout({ token, packageId, onDone }: { token: string; packageId: string; onDone: () => void }) {
@@ -18,6 +18,8 @@ export function Checkout({ token, packageId, onDone }: { token: string; packageI
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
+  const [verificationId, setVerificationId] = useState("");
+  const [verificationUnavailable,setVerificationUnavailable]=useState(false);
   const [domain, setDomain] = useState("");
   const pending = useRef<Step | null>(null);
   const orderRef = useRef<Order | null>(null);
@@ -54,19 +56,39 @@ export function Checkout({ token, packageId, onDone }: { token: string; packageI
       if (Value?.Status !== "OK") { setBusy(false); setError(String(Value?.Message || "החיוב לא אושר. אפשר לבדוק את הפרטים ולנסות שוב.")); return; }
       void (async () => {
         try {
-          if (step.kind === "keva") await portalRequest("/v1/portal/checkout/" + o.id + "/keva", token, { keva_id: String(Value.ID ?? "") });
+          if (step.kind === "keva") {
+            const id=String(Value.ID??"");
+            if(!/^\d{1,20}$/.test(id)) {setVerificationUnavailable(true);throw new Error("הוראת הקבע התקבלה לבדיקה. אין לשלם שוב.");}
+            setVerificationId(id);
+            await portalRequest("/v1/portal/checkout/" + o.id + "/keva", token, { keva_id:id });
+            setVerificationId("");
+          }
           const next = o.steps.find(s => s.kind === "keva" && step.kind === "charge");
           if (next) { pending.current = next; post({ Name: "FinishTransaction", Value: next.id }); return; }
           await finish(o);
-        } catch (e) { setBusy(false); setError((e as Error).message); }
+        } catch (e) {
+          setBusy(false);setError((e as Error).message);
+          // Refresh the durable state: do not replay the charge merely because
+          // verification of the recurring mandate is delayed.
+          void portalRequest<Order>("/v1/portal/checkout/"+o.id,token).then(setOrder,()=>undefined);
+        }
       })();
     };
     window.addEventListener("message", listener);
     return () => window.removeEventListener("message", listener);
   }, [token]);
 
-  const pay = () => {
-    if (!order?.steps.length) return;
+  const verifyId=verificationId||order?.subscription?.verify_keva_id||"";
+  const pay = async () => {
+    if (order&&verifyId) {
+      setBusy(true);setError("");
+      try {
+        await portalRequest("/v1/portal/checkout/"+order.id+"/keva",token,{keva_id:verifyId});
+        setVerificationId("");await finish(order);
+      }catch(e){setBusy(false);setError((e as Error).message);}
+      return;
+    }
+    if (verificationUnavailable||!order?.steps.length) return;
     setError(""); setBusy(true);
     pending.current = order.steps[0];
     post({ Name: "FinishTransaction", Value: order.steps[0].id });
@@ -83,7 +105,7 @@ export function Checkout({ token, packageId, onDone }: { token: string; packageI
       <p>{sub ? <>₪{sub.monthly_ils} לחודש בהוראת קבע: החודש הראשון עכשיו, והחיוב הבא ב-{sub.next_date}. אפשר לבטל בכל עת.</> : order.installments > 1 ? <>₪{order.amount_ils}, עד {order.installments} תשלומים בכרטיס אשראי.</> : <>₪{order.amount_ils}, תשלום אחד.</>} תוקף המסלול: {order.validity_days} ימים.</p>
       <div className="sk-card-frame"><iframe ref={frame} id="NedarimFrame" title="פרטי כרטיס אשראי" src={order.iframe_url} scrolling="no" style={{ width: "100%", height, border: 0, display: "block" }} onLoad={() => post({ Name: "GetHeight" })} /></div>
       {error && <p role="alert" className="sk-access is-empty">{error}</p>}
-      <button className="sk-primary" disabled={busy || !order.steps.length} onClick={pay}><CreditCard size={18} />{busy ? "מאשרים מול חברת האשראי…" : "לתשלום ₪" + order.amount_ils}</button>
+      <button className="sk-primary" disabled={busy || verificationUnavailable || (!verifyId&&!order.steps.length)} onClick={pay}><CreditCard size={18} />{busy ? "מאשרים מול חברת האשראי…" : verifyId ? "בדיקת אישור הוראת הקבע" : "לתשלום ₪" + order.amount_ils}</button>
       <p className="sk-muted"><Lock size={13} /> פרטי הכרטיס מוקלדים ישירות בדף התשלום המאובטח ואינם עוברים דרכנו.</p>
     </>}
   </section>;
