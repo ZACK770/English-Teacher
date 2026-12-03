@@ -1,4 +1,5 @@
 import { TutorSession } from "./session";
+import { visiblePhone } from "./phone";
 import { ServiceVoiceSession } from "./service-voice-session";
 import { consumeServiceVoiceAdmission } from "./service-voice-admission";
 import { parseStartFrame, transferCommand } from "./technoline";
@@ -468,7 +469,19 @@ export class CallSession {
       const newTutor = () => new TutorSession(server, callEnv, s, this.ctx.id.toString(), request.headers.get("Authorization"), undefined, cascade);
       const sharedSession = async () => {
         const start = parseStartFrame(raw, s.routerChannels);
-        const choice = await consumeServiceVoiceAdmission(callEnv, start);
+        let choice: Awaited<ReturnType<typeof consumeServiceVoiceAdmission>>;
+        try {
+          choice = await consumeServiceVoiceAdmission(callEnv, start);
+        } catch {
+          // The router start frame was authenticated above. With no admission
+          // database we cannot tell if this was a lesson or a service call.
+          const bases = new Set(s.systems.map(system => system.base));
+          if (!expired && visiblePhone(start.caller) && bases.size === 1) {
+            server.send(transferCommand(extensionPath(s.systems[0].base, "/4")));
+            server.close(1000, "transferred to help");
+          } else if (!expired) server.close(1011, "Service admission unavailable");
+          return null;
+        }
         if (expired) return null;
         if (choice.kind === "none") return newTutor();
         const base = choice.kind === "accepted" ? choice.admission.base : choice.base;

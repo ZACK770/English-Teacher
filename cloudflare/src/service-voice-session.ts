@@ -23,7 +23,7 @@ const FALLBACK="נתקלנו בתקלה בשיחת המידע. אפשר להשא
 /** Separate, short service conversation on the same authenticated PCM socket.
  * It never constructs TutorSession, reserves lesson access, saves learning
  * progress, runs lesson tools, or contacts a customer. ASR only transcribes;
- * all answers and CRM actions are deterministic and server-side. */
+ * catalog answers and CRM actions are grounded in server-side state. */
 export class ServiceVoiceSession {
   private abort=new AbortController();
   private input=new AsyncQueue<Uint8Array>(v=>v.byteLength);
@@ -57,6 +57,7 @@ export class ServiceVoiceSession {
   async run(_raw:string,_profile:string|null,_shared:boolean){
     const progress=new ProgressStore(this.env.DB),b=new BusinessStore(this.env.DB);
     let claimed=false;
+    let serviceFailed=false;
     let target=this.admission.source;
     let turns=0;
     let timeout:ReturnType<typeof setTimeout>|undefined;
@@ -64,7 +65,8 @@ export class ServiceVoiceSession {
     const synth=new BasicTranslator(this.env,this.s);
     try{
       claimed=await progress.claimCall(this.start.callId,"service-faq",this.ownerId);
-      if(!claimed||!this.env.AI||this.abort.signal.aborted)return;
+      if(this.abort.signal.aborted)return;
+      if(!claimed||!this.env.AI)throw new Error("service_unavailable");
       timeout=setTimeout(()=>this.stop("service_time_limit"),SERVICE_VOICE_MAX_MS);
       heartbeat=setInterval(()=>{void progress.renewCall(this.start.callId,this.ownerId).then(ok=>{if(!ok)this.stop("service_lease_lost");}).catch(()=>this.stop("service_lease_failed"));},5000);
       const intakeOwner = { customerId:this.admission.customerId, callId:this.start.callId };
@@ -108,9 +110,16 @@ export class ServiceVoiceSession {
         }finally{this.busy=false;this.input.discard(()=>true);}
       }
     }catch{
-      if(!this.abort.signal.aborted){target="service";await this.speak(synth,FALLBACK).catch(()=>{});}
+      if(!this.disconnected && (!this.abort.signal.aborted || ["service_lease_lost","service_lease_failed"].includes(this.abort.signal.reason))){
+        serviceFailed=true;
+        if(!this.abort.signal.aborted)await this.speak(synth,FALLBACK).catch(()=>{});
+      }
     }finally{
       if(timeout)clearTimeout(timeout);if(heartbeat)clearInterval(heartbeat);
+      if (!this.disconnected && (serviceFailed || ["service_lease_lost","service_lease_failed","invalid_audio"].includes(this.abort.signal.reason))) {
+        target="service";
+        await b.saveContext(this.start.callId,{service_voice_failed:true}).catch(()=>{});
+      }
       this.stop("service_finished");
       if(claimed){
         await progress.releaseCall(this.start.callId,this.ownerId).catch(()=>{});

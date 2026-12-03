@@ -31,25 +31,29 @@ describe("recorded phone audio", () => {
     expect(Buffer.from(wavToPcm(bytes)).equals(Buffer.from(noticePcm(notice)))).toBe(true);
   });
 
-  it("plays a recorded fault only after callback authentication and hangs up", async () => {
+  it("forwards only authenticated technical faults to shared help; its own failure falls back to provider voicemail", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const env = {} as Env;
     const s = { ...settings(env), projectEnabled: true, callbackSecret: "secret", systems: [{ phone: "0765673575", base: "/" }] };
     const url = "https://example.test/ivr?PBXcallId=fail&PBXnum=0765673575&PBXextensionPath=1&PBXphone=0501111111";
     try {
       await expect(handleCallback(new Request(url), env, s, "school")).rejects.toMatchObject({ status: 401 });
-      await expect(handleCallback(new Request(url + "&key=secret"), env, s, "school")).resolves.toEqual([
-        { type: "simpleMessage", files: [noticeFile("fault", "https://example.test")] }, { type: "hangup" },
+      await expect(handleCallback(new Request(url + "&key=secret"), env, s, "school")).resolves.toMatchObject({type:"goTo", goTo:"/4"});
+      const service = url.replace("PBXextensionPath=1", "PBXextensionPath=4") + "&key=secret";
+      await expect(handleCallback(new Request(service), env, s, "service")).resolves.toMatchObject({type:"record",name:"isaacMessage"});
+      await expect(handleCallback(new Request(service + "&isaacServiceMode=0"), env, s, "service")).resolves.toMatchObject({type:"goTo",goTo:"/"});
+      await expect(handleCallback(new Request(service + "&PBXcallStatus=HANGUP"), env, s, "service")).resolves.toEqual({type:"hangup"});
+      await expect(handleCallback(new Request(service + "&isaacMessage=ERROR"), env, s, "service")).resolves.toEqual([
+        {type:"simpleMessage",files:[{text:"לא הצלחנו לשמור את ההודעה. אפשר להתקשר שוב מאוחר יותר."}]},{type:"hangup"}
       ]);
     } finally { warn.mockRestore(); }
   });
 
-  it("uses a versioned recording when payment is unavailable and preserves the exit keys", async () => {
+  it("redirects an unavailable payment processor to the shared help extension", async () => {
     const env = { PUBLIC_BASE_URL: "https://example.test" } as Env;
     const response = await paymentResponse({} as PaymentStore, env, "/", { PBXcallId: "call" }, "learner", []);
     expect(response).toMatchObject({
-      type: "simpleMenu", name: "isaacPayExit", enabledKeys: "0,9",
-      files: [noticeFile("fault", env.PUBLIC_BASE_URL!), { text: "לחזרה הקישו 0. לשירות הקישו 9." }],
+      type: "goTo", goTo:"/4",
     });
   });
 });

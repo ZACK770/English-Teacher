@@ -327,5 +327,26 @@
     "asr_verified_exact": true,
     "ivr_static_map_candidate": false,
     "voice_session_map_candidate": true
+  },
+  "ivr-approved-voice-welcome": {
+    "file": "ivr-approved-voice-welcome-57887ba45565.wav",
+    "text": "שלום, אני נציג השירות הווירטואלי של ספיקול. איך אפשר לעזור?",
+    "text_sha256": "bd26fb7adcf047d743f128dc8e4c7cb58fa0197a5c9476503addbf6801e7d8fd",
+    "sha256": "57887ba4556540dbec288422b4f7aa2c8dc447f3c7385976db4e29735b8c4d04",
+    "tts_model": "gemini-3.8-flash-tts",
+    "voice": "Charon",
+    "sample_rate": 8000,
+    "bits_per_sample": 16,
+    "channels": 1,
+    "duration_seconds": 4.1,
+    "peak_dbfs": -1.58,
+    "rms_dbfs": -16.6,
+    "clipped_samples": 0,
+    "asr_model": "@cf/openai/whisper-large-v3-turbo",
+    "asr_text": "שלום, אני נציג השירות הווירטואלי של ספיקול. איך אפשר לעזור?",
+    "asr_verified_exact": true,
+    "ivr_static_map_candidate": false,
+    "status": "approved_inbound_service_navigation",
+    "voice_session_map_candidate": true
   }
 }

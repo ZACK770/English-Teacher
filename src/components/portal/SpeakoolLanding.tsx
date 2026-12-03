@@ -112,7 +112,7 @@ export function SpeakoolLanding() {
         <div className="sk-land-hero-copy">
           <h1 id="landing-heading">פשוט לדבר <span>באנגלית.</span></h1>
           <p className="sk-land-lede">שיעור ראשון בחינם עם מורה AI.<br />בלי כרטיס אשראי.</p>
-          {startPromo && <p><strong>מבצע סטארט: {vatPrice(startPromo.first_month_price_ils!)} לחודש הראשון לזכאים.</strong> {startPromo.minutes} דקות בכל חודש, גם בהמשך ב־{vatPrice(startPromo.price_ils)} לחודש. ל־50 המצטרפים החדשים הראשונים הזכאים, בכפוף לזמינות. <a href="#plans">למחירון ולבדיקת זכאות</a></p>}
+          {startPromo && <p><strong>מבצע סטארט: {vatPrice(startPromo.first_month_price_ils!)} לחודש הראשון במבצע.</strong> {startPromo.minutes} דקות בכל חודש, גם בהמשך ב־{vatPrice(startPromo.price_ils)} לחודש. ל־50 המימושים הראשונים של המבצע, מימוש אחד ללקוח וכל עוד נותר מקום. <a href="#plans">למחירון ולהצטרפות</a></p>}
           <div className="sk-land-hero-actions"><button ref={heroButton} type="button" className="sk-primary" onClick={e => openEntry("trial", e.currentTarget)}>להתנסות בחינם <ArrowLeft aria-hidden="true" size={19} /></button><a href={tel}>לחייג בעצמי</a></div>
         </div>
         <div className="sk-land-hero-art" aria-hidden="true">

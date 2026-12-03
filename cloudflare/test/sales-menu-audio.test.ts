@@ -29,7 +29,10 @@ beforeEach(async()=>{
     TLIVR_ROUTER_CHANNEL:"synthetic-router",PUBLIC_BASE_URL:"https://example.test",SALES_MENU_MODE:"single",SALES_GOOGLE_AUDIO_MODE:"on",
     NEDARIM_PHONE_ENABLED:"true",NEDARIM_PHONE_TERMINAL:"synthetic",NEDARIM_MOSAD_ID:"7019554",NEDARIM_API_KEY:"synthetic",NEDARIM_WEBHOOK_SECRET:"synthetic",GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"} as unknown as Env;
   b=new BusinessStore(env.DB);await b.save("customers",{name:"Synthetic caller account",phone:"0500000001"},"synthetic-customer");
+  // Keep the prior explicitly approved/recorded route available for rollback
+  // transport regression. The replacement buyer copy awaits owner's review.
   enableStartIntro(db.sql);
+  db.sql.exec("UPDATE start_intro_policy SET enabled=0");
   vi.spyOn(BasicTranslator.prototype,"speak").mockResolvedValue(pcm);
 });
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();db.sql.close();});
@@ -45,10 +48,10 @@ const count=(table:string)=>Number(db.sql.prepare("SELECT COUNT(*) AS n FROM "+t
 const googleLink=(data:Record<string,any>)=>data.files.find((f:Record<string,any>)=>f.fileLink?.includes("/sales-audio/"));
 
 describe("protected exact Google public sales audio",()=>{
-  it("normal HTTP /3 cold→warm→signed GET and HEAD, with actual WAV bytes, eligibility and unchanged keys",async()=>{
+  it("approved legacy HTTP /3 cold→warm→signed GET and HEAD, actual WAV bytes and unchanged keys",async()=>{
     const cold=await callback("cold");
     expect(cold.name).toBe("isaacSinglePackage");
-    expect(cold.files[0].text).toContain("25 שקלים");
+    expect(cold.files[0].text).not.toContain("25 שקלים");
     expect(cold.files[0].text).toContain("59 שקלים");
     expect(cold.files[0].text).toContain("180 דקות");
     expect(cold.files[0].text).toContain("הקישו 1");
@@ -92,7 +95,7 @@ describe("protected exact Google public sales audio",()=>{
     const full=await callback("full",{isaacSinglePackage:"9"});
     expect(full.name).toBe("isaacPackage");
     const text=full.files[0].text;
-    expect(text).toContain("25 שקלים");expect(text).toContain("119 שקלים");expect(text).toContain("199 שקלים");expect(text).toContain("690 שקלים");expect(text).toContain("1490 שקלים");
+    expect(text).not.toContain("25 שקלים");expect(text).toContain("119 שקלים");expect(text).toContain("199 שקלים");expect(text).toContain("690 שקלים");expect(text).toContain("1490 שקלים");
     expect(text).toContain("הקישו 5");
     await Promise.all(jobs);
     const warmed=await callback("full",{isaacSinglePackage:"9"});
@@ -103,7 +106,7 @@ describe("protected exact Google public sales audio",()=>{
     const faq=await callback("faq",{isaacSalesFaq:"1"});
     expect(faq.name).toBe("isaacSalesFaqBack");
     expect(faq.files[0].text).toContain("180 דקות");
-    expect(faq.files[0].text).toContain("25 שקלים");
+    expect(faq.files[0].text).not.toContain("25 שקלים");
     await Promise.all(jobs);
     const faqWarm=await callback("faq",{isaacSalesFaq:"1"});
     expect(googleLink(faqWarm)).toBeTruthy();
@@ -143,20 +146,19 @@ describe("protected exact Google public sales audio",()=>{
     expect(count("narration_audio")).toBe(0);
     expect((await callback("still-outage")).files[0].text).toBe(cold.files[0].text);
   });
-  it("a changed current price or eligibility gets new exact text, never stale cached audio",async()=>{
-    const cold=await callback("offer-before");await Promise.all(jobs);
-    expect(googleLink(await callback("offer-warm"))).toBeTruthy();
-    // Exhaust the new cohort with synthetic reservations, not payment events.
-    for(let i=0;i<50;i++){
-      const c="cohort-"+i;
-      db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)").run(c,"2026-12-03","2026-12-03");
-      db.sql.prepare("INSERT INTO start_intro_quotes(order_id,customer_id,intro,state,created_at) VALUES (?,?,1,'reserved',?)").run("q-"+i,c,"2026-12-03");
-    }
-    const regular=await callback("offer-exhausted");
-    expect(regular.files[0].text).not.toContain("25 שקלים");
-    expect(regular.files[0].text).toContain("59 שקלים");
-    expect(googleLink(regular)).toBeUndefined();
+  it("approved new menu uses its exact fixed WAV; price remains authoritative text before separate price renderer",async()=>{
+    const cold=await callback("legacy-cold");await Promise.all(jobs);
+    expect(googleLink(await callback("legacy-warm"))).toBeTruthy();
+    enableStartIntro(db.sql);
+    const next=await callback("buyer");
+    expect(next).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,1,2,3,4,5,6,7"});
+    expect(next.files).toEqual([{fileLink:"https://example.test/brand/phone/ivr-approved-packages-b6c4a45d1263.wav",fileName:"ivr-approved-packages-b6c4a45d1263"}]);
+    expect(googleLink(next)).toBeUndefined();
+    const calls=vi.mocked(BasicTranslator.prototype.speak).mock.calls.length;
+    const quote=await callback("buyer",{isaacBuyerPackage:"1"});
+    expect(quote.files[0].text).toContain("25 שקלים");
+    expect(googleLink(quote)).toBeUndefined();
     await Promise.all(jobs);
-    expect(googleLink(await callback("regular-warm"))).toBeTruthy();
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls.length).toBe(calls);
   });
 });

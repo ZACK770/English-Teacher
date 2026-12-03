@@ -55,11 +55,11 @@ describe("site and dashboard pricing", () => {
     const start = { ...PRICING_PACKAGES.find(p=>p.id==="school-step"), minutes:180, monthly_minutes:180, price_ils:59, first_month_price_ils:25 };
     const html = renderToStaticMarkup(createElement(LandingPlanCard,{plan:start,learn:"/learn",tel:"tel:000"}));
     const text=html.replace(/<[^>]*>/g,"");
-    expect(text).toContain("₪25לחודש הראשון לזכאים · כולל מע״מ");
+    expect(text).toContain("₪25לחודש הראשון במבצע · כולל מע״מ");
     expect(text).toContain("180 דקות בכל חודש — בחודש הראשון ובכל חודש אחריו");
     expect(text).toContain("₪59 כולל מע״מ לחודש");
-    expect(text).toContain("ל־50 המצטרפים החדשים הראשונים הזכאים");
-    expect(text).toContain("בכפוף לזכאות ולזמינות");
+    expect(text).toContain("ל־50 המימושים הראשונים של המבצע");
+    expect(text).toContain("מימוש אחד ללקוח וכל עוד נותר מקום");
     expect(text).toContain("המחיר הסופי יוצג לפני התשלום");
     expect(text).not.toContain("נותרו");
     expect(html).toContain('href="/learn?plan=school-step"');
@@ -67,7 +67,7 @@ describe("site and dashboard pricing", () => {
     const regularHtml=renderToStaticMarkup(createElement(LandingPlanCard,{plan:regular,learn:"/learn",tel:"tel:000"}));
     expect(regularHtml).toContain("₪59");
     expect(regularHtml).not.toContain("₪25");
-    expect(regularHtml).not.toContain("50 המצטרפים");
+    expect(regularHtml).not.toContain("50 המימושים");
     expect(hasStartIntro({...start,monthly_minutes:60})).toBe(false);
   });
 

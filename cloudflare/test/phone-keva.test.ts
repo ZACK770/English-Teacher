@@ -254,9 +254,9 @@ describe("dedicated phone promotions", () => {
     expect(Date.parse(renewal.end) - Date.parse(firstCharge)).toBeGreaterThanOrEqual(30 * 86400_000);
   });
 
-  it("leaves both offers off by default and preserves the existing key 5 until the Yiddish notice is enabled", async () => {
+  it("leaves offers off and has no public Waze key before an explicitly enabled Yiddish notice", async () => {
     for (const route of ["offer-hanukkah", "offer-month"]) expect(await callback(route)).toEqual({ type: "hangup" });
-    expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "goTo", goTo: "/6" });
+    expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "simpleMenu",enabledKeys:"1,2,3,4" });
     env.PHONE_YIDDISH_NOTICE = "on";
     expect((await callback("main")).files.at(-1)).toMatchObject({ fileName: expect.stringMatching(/^call-yiddish-notice-/) });
     expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "goTo", goTo: "/5" });
@@ -1735,4 +1735,161 @@ it.each(["single","full"])("reads the active Start price instead of an earlier s
   expect(text).toContain("59 שקלים לחודש");
   expect(text).toContain("כולל מע״מ");
   expect(db.sql.prepare("SELECT count(*) n FROM start_intro_quotes").get()).toEqual({n:0});
+});
+
+describe("approved buyer IVR through actual /3 callback",()=>{
+  const callback=(params:Record<string,string>={},id="buyer")=>handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?"+new URLSearchParams({
+    key:"cb",PBXnum:"0765673575",PBXextensionPath:"/3",PBXphone:"0500000001",PBXcallId:id,...params
+  })),env,settings(env),"sales");
+  beforeEach(async()=>{
+    const {enableStartIntro}=await import("./start-intro-fixture");enableStartIntro(db.sql);
+    Object.assign(env,{TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",SALES_MENU_MODE:"single"});
+  });
+  it("offers stable 1–7 and 0 only, no stale menu, price or eligibility chatter",async()=>{
+    const result=await callback();
+    expect(result).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,1,2,3,4,5,6,7",files:[{fileLink:"https://example.test/brand/phone/ivr-approved-packages-b6c4a45d1263.wav",fileName:"ivr-approved-packages-b6c4a45d1263"}]});
+    expect(await callback({isaacSinglePackage:"1",isaacPackage:"1"})).toMatchObject({name:"isaacBuyerPackage"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each([["1","school-step",25,"180",1],["2","school-pace",119,"200",1],["3","school-fluent",199,"300",1],["4","school-foundations",690,"150",6],["5","school-mastery",1490,"150",12]])(
+    "quotes plan %s from frozen snapshot before issuing card module",async(key,pkg,amount,minutes,payments)=>{
+    await callback();
+    const result=await callback({isaacBuyerPackage:String(key)});
+    expect(result).toMatchObject({name:expect.stringMatching(/^isaacBuyerQuote[a-f0-9]{16}$/),enabledKeys:"0,1"});
+    const copy=result.files[0].text;
+    expect(copy).toContain(amount+" שקלים");expect(copy).toContain(minutes+" דקות");expect(copy).toContain("כולל מע״מ");
+    expect(copy).not.toContain("זכאות");expect(copy).not.toContain("50 המקומות");
+    expect(await store.orderForCall("buyer")).toBeNull();
+    const issued=await callback({[result.name]:"1"});
+    expect(issued).toMatchObject({type:"creditCard",sum:amount,payments});
+    expect(await callback({[result.name]:"1"})).not.toMatchObject({type:"creditCard"});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("does not create any order from stale consent/settlement, nor reserve twice",async()=>{
+    await callback();
+    expect(await callback({isaacBuyerPackage:"1",isaacPayConfirm:"1"})).toMatchObject({type:"goTo",goTo:"/4"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("never silently switches the 51st intro to regular; reserve regular and wait for explicit price confirmation",async()=>{
+    const insertCustomer=db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)");
+    const insert=db.sql.prepare("INSERT INTO start_intro_quotes(order_id,customer_id,intro,state,created_at) VALUES (?,?,1,'paid',?)");
+    for(let i=0;i<50;i++){const id="cap-"+i,at="2026-12-03T12:00:00Z";insertCustomer.run(id,at,at);insert.run(id,id,at);}
+    await callback();
+    const regular=await callback({isaacBuyerPackage:"1"});
+    expect(regular).toMatchObject({name:expect.stringMatching(/^isaacBuyerQuote/),files:[{text:expect.stringContaining("59 שקלים לחודש בחיוב אוטומטי")}]});
+    expect(JSON.stringify(regular.files)).not.toContain("25 שקלים");
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(await callback({[regular.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM start_intro_quotes WHERE intro=1").get()).toEqual({n:50});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("keeps FAQ/accounting separate, with zero order creation or cancellation from unstated routing",async()=>{
+    await callback();
+    expect(await callback({isaacBuyerPackage:"6"})).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3"});
+    expect(await callback({isaacBuyerFaq:"1"})).toMatchObject({name:"isaacBuyerFaqBack"});
+    expect(await callback({isaacBuyerFaqBack:"0"})).toMatchObject({name:"isaacBuyerFaq"});
+    expect(await callback({isaacBuyerFaq:"0"})).toMatchObject({name:"isaacBuyerPackage"});
+    expect(await callback({isaacBuyerPackage:"7"})).toMatchObject({name:"isaacBuyerAccounting",enabledKeys:"0,1,2"});
+    expect(await callback({isaacBuyerAccounting:"0"})).toMatchObject({name:"isaacBuyerPackage"});
+    await callback({isaacBuyerPackage:"7"});
+    expect(await callback({isaacBuyerAccounting:"2"})).toMatchObject({name:"isaacCancelSubscription",enabledKeys:"0"});
+    expect(await callback({isaacCancelSubscription:"0"})).toMatchObject({name:"isaacBuyerAccounting"});
+    expect(await callback({isaacBuyerAccounting:"1"})).toMatchObject({type:"goTo",goTo:"/4"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("the selected Start transaction succeeds once through actual /3 and duplicate callbacks",async()=>{
+    vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
+    await callback();
+    const quote=await callback({isaacBuyerPackage:"1"});
+    const module=await callback({[quote.name]:"1"});
+    immediateProvider(String(module.category),"25",{onCharge:()=>{detail.KevaNextDate="03/12/2026";detail.KevaAmount="25";}});
+    Object.assign(detail,{CreatedDate:"03/12/2026",KevaNextDate:"03/12/2026"});rows[0].CreationDate="03/12/2026";
+    await hook({MosadNumber:"7019554",Groupe:module.category,KevaId:"54321",Amount:"25",Currency:"1",NextDate:"03/12/2026"});
+    expect(await callback({isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"})).toMatchObject({name:"isaacPayExit",files:[{fileLink:"https://example.test/brand/phone/ivr-approved-payment-success-33861db1c5a8.wav",fileName:"ivr-approved-payment-success-33861db1c5a8"}]});
+    await callback({isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"});
+    expect(providerForms().filter(form=>form.get("Action")==="TashlumBodedNew")).toHaveLength(1);
+    expect(detail).toMatchObject({KevaNextDate:"03/01/2027",KevaAmount:"59.00"});
+    expect(db.sql.prepare("SELECT amount_ils,minutes FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180});
+  });
+  it("0 at a preview returns to plan selection with no order or reservation; stale confirmation cannot buy next plan",async()=>{
+    await callback();
+    const first=await callback({isaacBuyerPackage:"1"});
+    expect(await callback({[first.name]:"0"})).toMatchObject({name:"isaacBuyerPackage"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM start_intro_quotes").get()).toEqual({n:0});
+    const next=await callback({isaacBuyerPackage:"4"});
+    expect(next.name).not.toBe(first.name);
+    expect(await callback({[first.name]:"1"})).toMatchObject({name:next.name});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(await callback({[next.name]:"1"})).toMatchObject({type:"creditCard",sum:690});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("intro preview 25 lost to a concurrent last-slot purchase requires a new regular 59 confirmation",async()=>{
+    await callback();const preview=await callback({isaacBuyerPackage:"1"});
+    expect(preview.files[0].text).toContain("25 שקלים");
+    for(let i=0;i<50;i++){
+      const id="drift-"+i,at="2026-12-03T12:00:00Z";
+      db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)").run(id,at,at);
+      db.sql.prepare("INSERT INTO start_intro_quotes VALUES (?, ?, 1, 'paid', ?)").run(id,id,at);
+    }
+    const newQuote=await callback({[preview.name]:"1"});
+    expect(newQuote.name).not.toBe(preview.name);
+    expect(newQuote.files[0].text).toContain("המחיר או התנאים השתנו. אנא אשרו מחדש.");
+    expect(newQuote.files[0].text).toContain("59 שקלים לחודש");
+    expect(await store.orderForCall("buyer")).toMatchObject({amount_agorot:5900,state:"selected"});
+    expect(await callback({[preview.name]:"1"})).toMatchObject({name:newQuote.name});
+    expect(await callback({isaacPayConfirm:"1"})).toMatchObject({name:newQuote.name});
+    expect(await callback({[newQuote.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("payment availability closed omits every unavailable package while retaining FAQ, account and back",async()=>{
+    env.NEDARIM_PHONE_ENABLED="false";
+    expect(await callback()).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,6,7"});
+    expect(await callback({isaacBuyerPackage:"1"})).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,6,7"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+  });
+
+  it("keeps stable package keys when a plan is disabled and routes a stale offered key to service",async()=>{
+    await callback();
+    await b.save("packages",{...await b.record("packages","school-pace"),active:false},"school-pace");
+    expect(await callback({isaacBuyerPackage:"2"})).toMatchObject({type:"goTo",goTo:"/4"});
+    const fresh=await callback();
+    expect(fresh.enabledKeys).toBe("0,1,3,4,5,6,7");
+    expect(await store.orderForCall("buyer")).toBeNull();
+  });
+  it("the FAQ uses the same admitted service voice path and a failed admission leads to /4",async()=>{
+    Object.assign(env,{AI:{},GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
+    await callback();
+    expect(await callback({isaacBuyerPackage:"6"})).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4",files:[
+      {fileLink:"https://example.test/brand/phone/ivr-approved-faq-a945d7ac6a54.wav",fileName:"ivr-approved-faq-a945d7ac6a54"},
+      {fileLink:"https://example.test/brand/phone/ivr-approved-ask-voice-2584b14b0ffc.wav",fileName:"ivr-approved-ask-voice-2584b14b0ffc"}
+    ]});
+    expect(await callback({isaacBuyerFaq:"1"})).toMatchObject({name:"isaacBuyerFaqBack",enabledKeys:"0,4",files:[
+      {text:expect.stringContaining("180 דקות")},
+      {fileLink:"https://example.test/brand/phone/ivr-approved-back-116431d90d06.wav",fileName:"ivr-approved-back-116431d90d06"},
+      {fileLink:"https://example.test/brand/phone/ivr-approved-ask-voice-2584b14b0ffc.wav",fileName:"ivr-approved-ask-voice-2584b14b0ffc"}
+    ]});
+    expect(await callback({isaacBuyerFaqBack:"4"})).toMatchObject({type:"goTo",goTo:"/7"});
+    const admission=await b.record("service-voice-admission","buyer");
+    expect(admission).toMatchObject({source:"sales",state:"pending"});
+    db.sql.prepare("UPDATE console_records SET body=json_set(body,'$.runs',2) WHERE kind='service-voice-admission' AND id='buyer'").run();
+    expect(await callback()).toMatchObject({name:"isaacBuyerPackage"});
+    await callback({isaacBuyerPackage:"6"});
+    expect(await callback({isaacBuyerFaq:"4"})).toMatchObject({type:"goTo",goTo:"/4"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("a second monthly enrollment is still blocked before card despite the new buyer flow",async()=>{
+    await store.create("pending-earlier","c1","school-step",false,env);
+    await callback();
+    const next=await callback({isaacBuyerPackage:"2"});
+    const blocked=await callback({[next.name]:"1"});
+    expect(blocked).toMatchObject({name:"isaacPayExit",files:[{text:expect.stringContaining("אין לשלם שוב לפני אימות")}]});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
 });
