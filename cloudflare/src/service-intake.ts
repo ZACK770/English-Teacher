@@ -26,22 +26,42 @@ function careDetails(input:unknown) {
     .replace(/(?:\d[ -]?){12,19}/g,"[פרט תשלום הושמט]").slice(0,1200) : "";
 }
 
+async function verifiedServiceCaller(db:D1Database,customerId:string,callId:string) {
+  if (!customerId || customerId.startsWith("anonymous-") || customerId.length>180 || !callId || callId.length>220) throw new Error("Invalid service intake");
+  if (!await db.prepare(`SELECT 1 FROM call_customers x JOIN customers c ON c.id=x.customer_id
+    WHERE x.call_id=? AND x.customer_id=? AND x.channel='phone'`).bind(callId,customerId).first()) {
+    throw new Error("Service intake caller is not verified");
+  }
+}
+async function serviceCallbackId(customerId:string,callId:string) {
+  return "service-intake-callback:"+(await sha256Hex(JSON.stringify([customerId,callId]))).slice(0,32);
+}
+
+/** Explicit withdrawal applies only to the same call's manual callback task.
+ * Never closes the underlying complaint, service or cancellation request. */
+export async function withdrawServiceCallback(db:D1Database,input:{customerId:string;callId:string}):Promise<{withdrawn:boolean}> {
+  const {customerId,callId}=input;
+  await verifiedServiceCaller(db,customerId,callId);
+  const id=await serviceCallbackId(customerId,callId), now=nowIso();
+  await db.prepare(`UPDATE console_records SET body=json_set(body,'$.closed',?,'$.by','phone-service','$.outcome','הלקוח חזר בו מבקשת שיחה חוזרת','$.callback_withdrawn',json('true')),updated_at=?
+    WHERE kind='crm-care' AND id=? AND json_extract(body,'$.customer')=? AND json_extract(body,'$.call_id')=?
+      AND json_extract(body,'$.source')='service-intake' AND json_extract(body,'$.kind')='callback' AND json_extract(body,'$.closed') IS NULL`)
+    .bind(now,now,id,customerId,callId).run();
+  const row=await db.prepare(`SELECT 1 FROM console_records WHERE kind='crm-care' AND id=? AND json_extract(body,'$.customer')=?
+    AND json_extract(body,'$.call_id')=? AND json_extract(body,'$.callback_withdrawn')=1`).bind(id,customerId,callId).first();
+  return {withdrawn:!!row};
+}
+
 /** Internal, trusted phone-session tool. It creates an ordinary manual CRM
  * care task immediately; it does not cancel, call, charge, or dispatch queue.
  * Recurring requests on the same authenticated call update the same case,
  * and a completed task is never silently reopened. */
 export async function recordServiceIntake(db:D1Database,input:ServiceIntakeInput):Promise<ServiceIntakeResult> {
   const {customerId,callId,kind}=input;
-  if (!customerId || customerId.startsWith("anonymous-") || customerId.length>180 || !callId || callId.length>220 || !Object.hasOwn(labels,kind)) {
-    throw new Error("Invalid service intake");
-  }
-  if (!await db.prepare(`SELECT 1 FROM call_customers x JOIN customers c ON c.id=x.customer_id
-    WHERE x.call_id=? AND x.customer_id=? AND x.channel='phone'`).bind(callId,customerId).first()) {
-    throw new Error("Service intake caller is not verified");
-  }
-  const key=JSON.stringify([customerId,callId]);
+  if (!Object.hasOwn(labels,kind)) throw new Error("Invalid service intake");
+  await verifiedServiceCaller(db,customerId,callId);
   const id="service-intake:"+(await sha256Hex(JSON.stringify([customerId,callId,kind]))).slice(0,32);
-  const callbackId="service-intake-callback:"+(await sha256Hex(key)).slice(0,32);
+  const callbackId=await serviceCallbackId(customerId,callId);
   const now=nowIso(),details=careDetails(input.details);
   const title=labels[kind]+(details ? " · "+details : "");
   const body={id,customer:customerId,kind:"task",title,due:now,by:"phone-service",source:"service-intake",service_kind:kind,details,call_id:callId};
