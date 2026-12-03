@@ -1,5 +1,11 @@
 # Shared instructions for AI contributors
 
+## Shared SpeakCall handoff
+
+- At the start of every new SpeakCall task, read the companion repository's `status.md` ([shared task ledger](https://github.com/ZACK770/speakcall-ai-handoff/blob/main/status.md)), using the local sibling checkout `../speakcall-ai-handoff/status.md` or GitHub if the checkout is unavailable. Fetch the latest version; do not assume a previous chat's context, tools, credentials or permissions carry over.
+- Before changing or deploying anything, verify the current live service deployment and source SHA where relevant, and reconcile its state with the current GitHub branch and open work. The ledger is a handoff, not evidence of a live deployment or a substitute for the mandatory production safeguards below.
+- Keep the shared ledger current with the task's scope, owner/branch or PR, evidence, test results, verified live SHA/deployment status, and remaining blockers. Never write secrets, credentials, payment/card details, phone numbers, raw customer transcripts or other personally identifying information there.
+
 ## Coordinate in GitHub
 
 - Before changing code, run `git fetch origin`, check open PRs and remote feature branches for overlapping work, and rebase your own feature branch onto `origin/cloudflare-engine`. If work overlaps, coordinate in the existing PR before editing the same area. Do not rebase another contributor's branch.
