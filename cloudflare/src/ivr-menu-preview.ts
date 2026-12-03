@@ -1,4 +1,5 @@
-import { downsample24kTo8k, wav } from "./audio";
+import { decodeChirpWav } from "./chirp-wav";
+import { b64decode, downsample24kTo8k, wav } from "./audio";
 import { BasicTranslator } from "./basic";
 import { estimateGoogleSpeechUsd } from "./pbx-pilot-google";
 import { BusinessStore } from "./business";
@@ -26,6 +27,7 @@ export const menuPreviewScripts = {
 const base = "/v1/admin/ivr-menu-previews";
 const model = "gemini-3.8-flash-tts";
 const voice = "Charon";
+const alternateModel = "gemini-2.5-flash-preview-tts";
 const cloudVoice = "he-IL-Chirp3-HD-Charon";
 const cloudModel = "Google Cloud Chirp 3 HD";
 
@@ -47,56 +49,62 @@ export async function menuNarrationPreview(request: Request, env: Env, settings:
 
 async function renderPreview(env: Env, settings: Settings, slug: keyof typeof menuPreviewScripts) {
   const text = menuPreviewScripts[slug];
-  const geminiHash = await sha256Hex(JSON.stringify(["verbatim-v1", model, voice, text]));
-  const cloudHash = await sha256Hex(JSON.stringify(["verbatim-v1", cloudModel, cloudVoice, text]));
+  const sources = await Promise.all([[model, voice], [alternateModel, voice], [cloudModel, cloudVoice]].map(async ([sourceModel, sourceVoice]) => {
+    const hash = await sha256Hex(JSON.stringify(["verbatim-v1", sourceModel, sourceVoice, text]));
+    return { hash, id: "ivr-preview-" + hash, sourceModel, sourceVoice };
+  }));
   const store = new BusinessStore(env.DB);
-  for (const [hash, sourceModel, sourceVoice] of [[geminiHash, model, voice], [cloudHash, cloudModel, cloudVoice]]) {
-    const id = "ivr-preview-" + hash;
-    const file = (await store.getAudio(id))?.wav;
-    if (file) return { id, file, sourceModel, sourceVoice };
+  for (const source of sources) {
+    const file = (await store.getAudio(source.id))?.wav;
+    if (file) return { ...source, file };
   }
   const abort = new AbortController();
   let estimatedCost = 0;
   const release = await acquireGeminiBudget(env, () => estimatedCost, () => abort.abort());
   const timer = setTimeout(() => abort.abort(), 60_000);
   try {
-    let pcm8: Uint8Array;
-    let hash = geminiHash, sourceModel = model, sourceVoice = voice;
-    try {
-      if (!settings.geminiKey) throw new GoogleSpeechError(503);
-      const pcm = await geminiSpeech(settings, text, abort.signal);
-      pcm8 = downsample24kTo8k(pcm)[0];
-      estimatedCost = pcm8.byteLength / 16000 / 60 * settings.pricing.outputAudioMinute;
-    } catch (error) {
-      if (!(error instanceof GoogleSpeechError) || !env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON || abort.signal.aborted) throw error;
-      // Never replace a successful Gemini recording. Cloud service-account OAuth
-      // returns the explicitly selected Hebrew Charon voice or the job fails.
-      pcm8 = await new BasicTranslator(env, settings).speak(text, "he-IL", "Chirp3-HD-Charon", false);
-      hash = cloudHash;
-      sourceModel = cloudModel;
-      sourceVoice = cloudVoice;
-      estimatedCost = estimateGoogleSpeechUsd(cloudVoice, text);
+    const failures: string[] = [];
+    for (const source of sources) {
+      if (abort.signal.aborted) throw new HttpError(503, "Speech preview interrupted");
+      let pcm8: Uint8Array;
+      try {
+        if (source.sourceModel === cloudModel) {
+          if (!env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON) throw new Error("unconfigured");
+          pcm8 = await new BasicTranslator(env, settings).speak(text, "he-IL", "Chirp3-HD-Charon", false);
+          estimatedCost += estimateGoogleSpeechUsd(cloudVoice, text);
+        } else {
+          if (!settings.geminiKey) throw new Error("unconfigured");
+          const pcm = await geminiSpeech(settings, source.sourceModel, text, abort.signal);
+          pcm8 = downsample24kTo8k(pcm)[0];
+          estimatedCost += pcm8.byteLength / 16000 / 60 * settings.pricing.outputAudioMinute;
+        }
+        if (pcm8.length < 1600 || pcm8.length > 720000 || pcm8.length % 2 || !pcm8.some(byte => byte)) throw new Error("invalid_pcm");
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "";
+        const status = (error as {status?:number})?.status;
+        const safe = /^(unconfigured|no_audio|invalid_pcm|invalid_wav|oversize|missing_rate|unsupported_format|http_[0-9]{3}|no_candidate)$/.test(reason)
+          ? reason : Number.isInteger(status) ? "http_" + status : reason.startsWith("Google token request failed:") ? "oauth_failed" : "request_failed";
+        failures.push(safe);
+        continue;
+      }
+      if (abort.signal.aborted) throw new HttpError(503, "Speech preview interrupted");
+      const file = wav(pcm8, 8000);
+      await store.saveAudio(source.id, source.hash, file);
+      return { ...source, file };
     }
-    if (abort.signal.aborted) throw new HttpError(503, "Speech preview interrupted");
-    if (pcm8.byteLength < 1600 || pcm8.byteLength > 720000 || pcm8.byteLength % 2 || !pcm8.some(byte => byte)) {
-      throw new HttpError(502, "Invalid preview audio");
-    }
-    const file = wav(pcm8, 8000);
-    const id = "ivr-preview-" + hash;
-    await store.saveAudio(id, hash, file);
-    return { id, file, sourceModel, sourceVoice };
+    throw new PreviewProviderFailure(failures.join("/"));
   } finally {
     clearTimeout(timer);
     await release();
   }
 }
 
-class GoogleSpeechError extends HttpError {
-  constructor(readonly upstreamStatus: number) { super(502, "Google speech returned HTTP " + upstreamStatus); }
+class PreviewProviderFailure extends HttpError {
+  constructor(readonly codes: string) { super(502, "No usable speech from Google: " + codes); }
 }
 
-async function geminiSpeech(settings: Settings, text: string, signal: AbortSignal) {
-  const response = await fetch(settings.geminiRestUrl + "/models/" + model + ":generateContent", {
+async function geminiSpeech(settings: Settings, selectedModel: string, text: string, signal: AbortSignal) {
+  const response = await fetch(settings.geminiRestUrl + "/models/" + selectedModel + ":generateContent", {
     method: "POST", redirect: "manual", signal,
     headers: { "Content-Type": "application/json", "x-goog-api-key": settings.geminiKey },
     body: JSON.stringify({
@@ -106,16 +114,25 @@ async function geminiSpeech(settings: Settings, text: string, signal: AbortSigna
       } },
     }),
   });
-  if (!response.ok) throw new GoogleSpeechError(response.status);
-  type AudioPart = { inlineData?: { mimeType?: string; data?: string } };
+  if (!response.ok) throw new Error("http_" + response.status);
+  type Inline = { mimeType?: string; mime_type?: string; data?: string };
+  type AudioPart = { inlineData?: Inline; inline_data?: Inline };
   const body = await response.json<{ candidates?: { content?: { parts?: AudioPart[] } }[] }>();
-  const audio = body.candidates?.[0]?.content?.parts?.find(part => part.inlineData)?.inlineData;
-  if (!audio?.data || !/^audio\/(?:L16|pcm)(?:;[^;]+)*;\s*rate=24000(?:;|$)/i.test(audio.mimeType ?? "") || audio.data.length > 2_880_000) {
-    throw new HttpError(502, "Google speech returned invalid audio");
+  const candidate = body.candidates?.[0];
+  if (!candidate) throw new Error("no_candidate");
+  const audio = candidate.content?.parts?.map(part => part.inlineData ?? part.inline_data).find(part => part?.data);
+  if (!audio?.data) throw new Error("no_audio");
+  if (audio.data.length > 2_880_000) throw new Error("oversize");
+  const bytes = b64decode(audio.data);
+  if (String.fromCharCode(...bytes.slice(0,4)) === "RIFF") {
+    try { return decodeChirpWav(bytes).pcm; } catch { throw new Error("invalid_wav"); }
   }
-  const pcm = Uint8Array.from(atob(audio.data), character => character.charCodeAt(0));
-  if (pcm.byteLength < 4800 || pcm.byteLength % 2) throw new HttpError(502, "Invalid PCM data");
-  return pcm;
+  const mime = (audio.mimeType ?? audio.mime_type ?? "").toLowerCase();
+  const [codec, ...params] = mime.split(";").map(part => part.trim());
+  if (!["audio/l16", "audio/pcm"].includes(codec)) throw new Error("unsupported_format");
+  if (!params.some(p => /^rate\s*=\s*"?24000"?$/.test(p))) throw new Error("missing_rate");
+  if (bytes.byteLength < 4800 || bytes.byteLength % 2) throw new Error("invalid_pcm");
+  return bytes;
 }
 
 // A private operations record opts one exact script into rendering. No scheduling
@@ -149,7 +166,7 @@ export async function processMenuPreviewQueue(env: Env) {
         sourceVoice = clip.sourceVoice;
         audioHash = await sha256Hex(clip.file);
       } catch (error) {
-        failure = error instanceof GoogleSpeechError ? "google_http_" + error.upstreamStatus : error instanceof HttpError ? "render_http_" + error.status : "render_failed";
+        failure = error instanceof PreviewProviderFailure ? "google:" + error.codes : error instanceof HttpError ? "render_http_" + error.status : "render_failed";
       }
     }
     const state = audioHash ? "ready" : exact && attempts < 3 ? "pending" : "failed";

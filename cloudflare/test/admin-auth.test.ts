@@ -322,8 +322,24 @@ describe("Google telephone menu draft recordings", () => {
         expect(result.headers.get("X-Voice-Name")).toBe("he-IL-Chirp3-HD-Charon");
       }
       expect(speech).toHaveBeenCalledTimes(1);
-      expect(gemini).toHaveBeenCalledTimes(1);
+      expect(gemini).toHaveBeenCalledTimes(2);
     } finally { speech.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
+  it("recovers from text-only Gemini responses and validates a RIFF container before resampling", async () => {
+    const { wav } = await import("../src/audio");
+    const sample = Buffer.from(wav(new Uint8Array(9600).fill(17),24000)).toString("base64");
+    const provider = vi.fn().mockResolvedValueOnce(Response.json({candidates:[{content:{parts:[{text:"no audio"}]}}]}))
+      .mockResolvedValueOnce(Response.json({candidates:[{content:{parts:[{inline_data:{mime_type:"audio/wav",data:sample}}]}}]}));
+    vi.stubGlobal("fetch", provider);
+    env.GEMINI_API_KEY = "test-google-key";
+    env.GEMINI_BUDGET = {getByName:() => ({fetch:()=>Response.json({})})} as unknown as DurableObjectNamespace;
+    try {
+      const res = await request(root + "/main", "POST", undefined, undefined, secret);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("X-Voice-Model")).toBe("gemini-2.5-flash-preview-tts");
+      expect(provider).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("renders only an explicitly queued matching script, stores one private WAV, and reuses it", async () => {
