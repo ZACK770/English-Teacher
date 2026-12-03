@@ -325,3 +325,14 @@ campaign key map and make an authorized canary call: press 9, listen for the
 confirmation, confirm the normalized number's suppression row, verify a later
 campaign selection excludes it. Do not claim this works on a live PBX without
 that check.
+
+For manual external campaigns, use the owner-only CRM view
+`/dashboard/crm?view=campaign-preflight` ("בדיקת רשימת תפוצה").
+Paste only telephone numbers (up to 10,000 per check; one per line or comma
+separated). The view normalizes, deduplicates and excludes current suppression
+records, including current customer aliases. Download always rechecks and
+exports a plain text list of numbers not found suppressed, without the
+suppression registry. Do not reuse an old export, and use only the freshly
+filtered export as the provider recipient list. This is a preflight check,
+not consent verification or campaign dispatch; the verified provider removal
+route and applicable permission to contact recipients are still required.

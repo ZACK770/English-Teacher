@@ -85,3 +85,26 @@ export const contactOptOutConfirmation = () => [
   { type: "simpleMessage", files: [{ text: CONTACT_OPTOUT_CONFIRMATION }] },
   { type: "hangup" },
 ];
+
+
+// Bulk preflight uses the identical owner precedence as suppressedContactSql,
+// but scans legacy JSON owner rows once per pasted list instead of per number.
+export async function eligibleMarketingPhones(db: D1Database, phones: readonly string[]): Promise<string[]> {
+  if (!phones.length) return [];
+  const { results } = await db.prepare(`WITH candidates AS MATERIALIZED (
+    SELECT value AS phone,CAST(key AS INTEGER) AS ord FROM json_each(?1)
+  ), owners AS (
+    SELECT cp.phone,cp.customer_id AS id,0 AS priority FROM customer_phones cp JOIN candidates c ON c.phone=cp.phone
+    UNION ALL SELECT p.primary_phone,p.id,1 FROM customers p JOIN candidates c ON c.phone=p.primary_phone
+    UNION ALL SELECT json_extract(r.body,'$.phone'),r.id,2 FROM console_records r JOIN candidates c ON c.phone=json_extract(r.body,'$.phone') WHERE r.kind='customers'
+    UNION ALL SELECT json_extract(r.body,'$.phone'),json_extract(r.body,'$.customer_id'),3 FROM console_records r JOIN candidates c ON c.phone=json_extract(r.body,'$.phone') WHERE r.kind='learner-phone-links'
+  ), ranked AS (
+    SELECT phone,id,ROW_NUMBER() OVER (PARTITION BY phone ORDER BY priority,id) AS rank FROM owners
+  )
+  SELECT c.phone FROM candidates c
+  WHERE NOT EXISTS (SELECT 1 FROM contact_suppressions opt WHERE opt.kind='phone' AND opt.subject=c.phone)
+  AND NOT EXISTS (SELECT 1 FROM ranked o JOIN contact_suppressions opt
+    ON opt.kind='customer' AND opt.subject=o.id WHERE o.phone=c.phone AND o.rank=1)
+  ORDER BY c.ord`).bind(JSON.stringify(phones)).all<{ phone: string }>();
+  return results.map(row => row.phone);
+}
