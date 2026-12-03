@@ -1,4 +1,3 @@
-import { PERSONAL_OPTIONS_PROMPT } from "../src/personal-phone-preferences";
 import { menuRecording } from "./menu-recording-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
@@ -1065,7 +1064,7 @@ describe("dedicated phone marketing opt-out callback", () => {
       expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
     }
     const menu = await callback(phone, {}, "options", "cb", "/2");
-    expect(menu).toMatchObject({name:"isaacOptions",type:"simpleMenu",enabledKeys:"0,1,2,3,4,5",files:[{text:PERSONAL_OPTIONS_PROMPT}]});
+    expect(menu).toMatchObject({name:"isaacOptions",type:"simpleMenu",enabledKeys:"0,1,2,3,4,5",files:[menuRecording("ivr-approved-personal", "https://example.test")]});
     expect(await callback(phone, {isaacOptions:"4"}, "options", "cb", "/2")).toMatchObject({goTo:"/4"});
     expect(await callback(phone, {isaacOptions:"9"}, "options", "cb", "/4")).toMatchObject({type:"simpleMenu"});
     expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
