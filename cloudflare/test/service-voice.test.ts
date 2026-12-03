@@ -69,6 +69,8 @@ describe("dedicated inbound information and service admission",()=>{
   expect(await consumeServiceVoiceAdmission(env,callFrame("talk"))).toMatchObject({kind:"accepted",admission:{source:"service"}});
  });
  it("retires old /33 and dedicated month advertisements without consuming cap or opening payment",async()=>{
+    const {enableStartIntro} = await import("./start-intro-fixture");
+    enableStartIntro(db.sql);
     expect(await callback("sales","old",{PBXextensionPath:"/33"})).toMatchObject({type:"goTo",goTo:"/3"});
     env.PHONE_PROMOTIONS="on";
     expect(await callback("offer-month","legacy-month",{PBXextensionPath:"/34"})).toMatchObject({type:"goTo",goTo:"/3"});
