@@ -1,3 +1,4 @@
+import { menuRecording } from "./menu-recording-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -1064,12 +1065,12 @@ describe("dedicated phone marketing opt-out callback", () => {
     }
     const menu = await callback(phone, {}, "options", "cb", "/2");
     expect(menu).toMatchObject({name:"isaacOptions",type:"simpleMenu",enabledKeys:"0,1,2,3,4,9"});
-    expect(menu.files.at(-1)).toEqual({text:CONTACT_OPTOUT_PROMPT});
+    expect(menu.files.at(-1)).toEqual(menuRecording("ivr-options-optout", "https://example.test"));
     expect(await callback(phone, {isaacOptions:"4"}, "options", "cb", "/2")).toMatchObject({goTo:"/4"});
     expect(await callback(phone, {isaacOptions:"9"}, "options", "cb", "/4")).toMatchObject({type:"simpleMenu"});
     expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
     const result = await callback(phone, {isaacOptions:"9"}, "options", "cb", "/2");
-    expect(result).toEqual([{type:"simpleMessage",files:[{text:CONTACT_OPTOUT_CONFIRMATION}]},{type:"hangup"}]);
+    expect(result).toEqual([{type:"simpleMessage",files:[menuRecording("ivr-marketing-optout-confirmed", "https://example.test")]},{type:"hangup"}]);
     expect(sql.prepare("SELECT count(*) n FROM contact_suppressions").get()).toEqual({n:2});
     expect(sql.prepare("SELECT status FROM callback_requests").all()).toEqual([{status:"failed"}]);
     expect(await callback(phone, {isaacOptions:"9"}, "options", "cb", "/2")).toEqual(result);

@@ -4,6 +4,7 @@ import { sha256Hex, type Env } from "./env";
 import { noticeFile, type PhoneNotice } from "./phone-notice";
 import { HANUKKAH_AD, HANUKKAH_DETAILS, HANUKKAH_INSTALLMENTS, MONTH_AD, MONTH_DETAILS, PROMOTION_SUCCESS, YIDDISH_NOTICE } from "./phone-promotion-copy";
 
+import menuReview from "../../docs/phone-menu-audio-review-20261203.json";
 import review from "../../docs/phone-faq-audio-review-20261203.json";
 
 type ReviewedVoiceRecording = { file: string; sha256: string };
@@ -14,6 +15,9 @@ for (const [slug, clip] of Object.entries(review)) {
   const file = `${slug}-${clip.sha256.slice(0, 12)}.wav`;
   if (clip.ivr_static_map_candidate) inboundMenuRecordings.set(clip.text, file);
   if (clip.voice_session_map_candidate) inboundVoiceRecordings.set(clip.text, {file, sha256:clip.sha256});
+}
+for (const clip of Object.values(menuReview)) {
+  if (clip.asr_verified_exact && clip.ivr_static_map_candidate) inboundMenuRecordings.set(clip.text, clip.file);
 }
 export function reviewedMenuRecordingForText(text: string): string | undefined {
   return inboundMenuRecordings.get(text.trim());

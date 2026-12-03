@@ -32,7 +32,7 @@ export const SCHOOL_MODE_NO_COURSE = "אין כרגע קורס המשויך אל
 export const LANGUAGES_WITHOUT_YIDDISH = "לאנגלית הקישו אחת. לעברית הקישו שתיים. לערבית הקישו ארבע. לרוסית הקישו חמש. לצרפתית הקישו שש. לזיהוי אוטומטי ותרגום בין עברית לאנגלית הקישו שבע. לחזרה הקישו אפס.";
 export const TRANSLATOR_UNAVAILABLE = "התרגומון אינו זמין כרגע. לחזרה הקישו אפס.";
 export const EDUCATION_NO_TEACHER = "אין מורה זמין כרגע. לחזרה הקישו 0.";
-export const DEFAULT_TEACHER_ONLY = "לבחירת יַנקי מצוות ספיקול הקישו אחת. לחזרה הקישו אפס.";
+export const DEFAULT_TEACHER_ONLY = "לבחירת יַנקי הקישו אחת. לחזרה הקישו אפס.";
 
 const text = (fallback: string) => z.string().min(10).max(2000).default(fallback);
 export const IVRCopySchema = z.object({
@@ -496,14 +496,15 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     route === "service" || route === "sales" && path === extensionPath(s.projectPath, "/3") ||
     ["main", "options", "quota", "teachers", "mode", "basic", "advanced", "languages", "translator", "start-translation"].includes(route)
   );
-  const fixedOptions = "לבחירת מורה הקישו אחת. לבחירת סוג השיעור הקישו שתיים. לחבילות ותשלום הקישו שלוש. לשירות הלקוחות הקישו ארבע. לחזרה הקישו אפס.";
+  const fixedOptions = "לבחירת מורה הקישו אחת. לבחירת סוג השיעור הקישו שתיים. לחבילות או תשלום הקישו שלוש. לשירות הלקוחות הקישו ארבע. לחזרה הקישו אפס.";
   const fixedThanks = "ההודעה נשמרה, תודה. לחזרה הקישו אפס. לסיום הקישו אחת.";
   const reviewed = (text: string) => inboundServiceAudio && s.publicBaseUrl && reviewedMenuRecordingForText(text);
   const defaults = IVRCopySchema.parse({});
   const hasFixedOptions = route === "options" && result.name === "isaacOptions" &&
     result.files?.[0]?.text === defaults.options && reviewed(fixedOptions);
   if (hasFixedOptions) result.files[0] = { text: fixedOptions };
-  if (route === "service" && result.name === "isaacThanks" && result.files?.[0]?.text === defaults.thanks && reviewed(fixedThanks)) {
+  const knownThanks = [defaults.thanks, "ההודעה נשמרה, תודה. לחזרה הקישו 0. לסיום הקישו 1."];
+  if (route === "service" && result.name === "isaacThanks" && knownThanks.includes(result.files?.[0]?.text) && reviewed(fixedThanks)) {
     result.files[0] = { text: fixedThanks };
   }
   let slot = ({ main: "welcome", options: "options", school: "school", translator: "translator", languages: "languages", sales: "sales", quota: "quota", mode: "school_mode", service: "service" } as Record<string, string>)[route];
@@ -535,7 +536,15 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   }
   // The current saved welcome only mentions 1 and 2. Keep any existing
   // approved narration and append navigation to the already-mapped routes.
-  if(route==="main"&&result.type==="simpleMenu"&&result.name==="isaacMain")result.files.push({text:"לחבילות ולמידע הקישו שלוש. לשירות הלקוחות הקישו ארבע."});
+  if (route === "main" && result.type === "simpleMenu" && result.name === "isaacMain") {
+    const fixedWelcome = "ברוכים הבאים לספיקול. פשוט לדבר. לכניסה לשיעור הקישו אחת. לאזור האישי הקישו שתיים. לחבילות ולמידע הקישו שלוש. לשירות הלקוחות הקישו ארבע.";
+    const knownWelcome = "ברוכים הבאים לספיקול. פשוט לדבר. לכניסה לשיעור הקישו 1. לאזור האישי הקישו 2.";
+    if (result.files[0]?.text === knownWelcome && reviewed(fixedWelcome)) {
+      result.files[0] = { text: fixedWelcome };
+    } else {
+      result.files.push({text:"לחבילות ולמידע הקישו שלוש. לשירות הלקוחות הקישו ארבע."});
+    }
+  }
   if (route === "main" && s.systemPhone === SPEAKCALL_PHONE && env.PHONE_YIDDISH_PAUSED === "on") {
     if (result.type === "simpleMenu" && result.name === "isaacMain") {
       result.enabledKeys = result.enabledKeys.split(",").filter((key: string) => key !== "5").join(",");
