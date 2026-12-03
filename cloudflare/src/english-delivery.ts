@@ -45,12 +45,15 @@ export class EnglishDelivery {
   private evidence = new Set<string>();
   private claimed = false;
   private promoted = false;
+  private provisional = false;
   constructor(private active = false) {}
   get fluent() { return this.active || this.promoted; }
+  get hasProvisionalEvidence() { return this.provisional && !this.fluent; }
   get newlyObserved() { return this.promoted; }
   get confirmedByDeclaration() { return this.promoted && this.claimed; }
-  setExplicitLevel(fluent: boolean) { this.active = fluent; this.promoted = false; this.claimed = false; this.evidence.clear(); }
+  setExplicitLevel(fluent: boolean) { this.active = fluent; this.promoted = false; this.claimed = false; this.provisional = false; this.evidence.clear(); }
   observe(tutor: string, learner: string) {
+    this.provisional = false;
     if (this.fluent || !tutor || !learner) return;
     const text = normalized(learner);
     const previous = normalized(tutor);
@@ -60,6 +63,14 @@ export class EnglishDelivery {
     } else {
       const words = tokens(learner);
       const allWords = learner.match(/[\p{L}\p{N}]+/gu) ?? [];
+      const supplied = new Set(tokens(tutor));
+      const complexForm = connected.test(text) || /\b(?:have|has) been \w+ing\b|\b(?:would|might|used to|tend to|am trying to)\b/i.test(text);
+      // One clearly independent complex sentence is enough to try a more
+      // natural next question, but is deliberately NOT a fluency certificate.
+      this.provisional = words.length>=8 && words.length>=allWords.length*.8 && new Set(words).size>=6 &&
+        clause.test(text) && complexForm && words.filter(w=>!supplied.has(w)).length>=4 &&
+        !/["“”]/.test(learner) && !/\b(?:repeat after|how do you say|what does .* mean)\b/i.test(learner) &&
+        !(/repeat after|translate|לחזור אחר|תרגם/i.test(tutor) && words.filter(w=>!supplied.has(w)).length<6);
       if (text && words.length >= 9 && words.length >= allWords.length * .8 && new Set(words).size >= 7 &&
           clause.test(text) && connected.test(text) && !/["“”]/.test(learner) &&
           !(/repeat after|translate|לחזור אחר|תרגם/i.test(tutor) && words.filter(w=>!new Set(tokens(tutor)).has(w)).length<6) && !/\b(?:repeat after|how do you say|what does .* mean)\b/i.test(learner)) {
@@ -73,6 +84,7 @@ export class EnglishDelivery {
   guidance() {
     return this.fluent ? ADVANCED_DELIVERY : this.claimed
       ? "The learner explicitly reports fluent English. Test this respectfully with one natural open question in English at a higher level. Do not praise, quiz a basic word or ask them to prove it. Do not claim a score or saved level from self-report alone."
+      : this.provisional ? "The learner independently produced a connected or structurally richer English sentence. For this reply only, respond to their actual meaning with one natural English follow-up at comparable complexity (6–15 words), not an elementary drill or generic praise. This is provisional delivery, not a saved level, score or assessment."
       : undefined;
   }
 }
