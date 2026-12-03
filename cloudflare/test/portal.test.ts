@@ -2599,7 +2599,7 @@ describe("real learner portal", () => {
     expect(speak).not.toHaveBeenCalled();
     if (fault) {
       expect(send).toHaveBeenNthCalledWith(1, noticePcm("fault").slice(0, FRAME_BYTES));
-      expect(send).toHaveBeenLastCalledWith(JSON.stringify({type:"transfer_extension",target:"/4"}));
+      expect(send).toHaveBeenLastCalledWith(JSON.stringify({type:"transfer_extension",target:option ? "/4" : "/99/4"}));
     }
   });
 
