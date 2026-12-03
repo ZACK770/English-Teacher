@@ -985,9 +985,42 @@ describe("dedicated phone marketing opt-out callback", () => {
     expect(await callback("0502222222", { isaacMain: "9" }, "main", "cb", "/")).toMatchObject({goTo:"/2"});
     expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
   });
+  it("supports inbound personal-area key 9 without changing other menu keys", async () => {
+    const phone = "+972501111111";
+    await selectSalesOffers(env);
+    for (const key of ["2", "9"]) {
+      expect(await callback(phone, { isaacMain: key }, "main", "cb", "/")).toMatchObject({goTo:"/2"});
+      expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
+    }
+    const menu = await callback(phone, {}, "options", "cb", "/2");
+    expect(menu).toMatchObject({name:"isaacOptions",type:"simpleMenu",enabledKeys:"0,1,2,3,4,9"});
+    expect(menu.files.at(-1)).toEqual({text:CONTACT_OPTOUT_PROMPT});
+    expect(await callback(phone, {isaacOptions:"4"}, "options", "cb", "/2")).toMatchObject({goTo:"/4"});
+    expect(await callback(phone, {isaacOptions:"9"}, "options", "cb", "/4")).toMatchObject({type:"simpleMenu"});
+    expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
+    const result = await callback(phone, {isaacOptions:"9"}, "options", "cb", "/2");
+    expect(result).toEqual([{type:"simpleMessage",files:[{text:CONTACT_OPTOUT_CONFIRMATION}]},{type:"hangup"}]);
+    expect(sql.prepare("SELECT count(*) n FROM contact_suppressions").get()).toEqual({n:2});
+    expect(sql.prepare("SELECT status FROM callback_requests").all()).toEqual([{status:"failed"}]);
+    expect(await callback(phone, {isaacOptions:"9"}, "options", "cb", "/2")).toEqual(result);
+    expect(sql.prepare("SELECT json_extract(body,'$.route') route, json_extract(body,'$.input.isaacOptions') digit FROM console_records WHERE kind='ivr-events' AND json_extract(body,'$.action')='contact-opt-out'").all()).toEqual([
+      {route:"options",digit:"9"},{route:"options",digit:"9"},
+    ]);
+  });
+  it("requires provider authentication and a visible live caller for personal-area opt-out", async () => {
+    const extra = {isaacOptions:"9"};
+    await expect(callback("0502222222", extra, "options", "bad", "/2")).rejects.toMatchObject({status:401});
+    expect(await callback("0502222222", {...extra,PBXcallStatus:"HANGUP"}, "options", "cb", "/2")).toEqual({type:"hangup"});
+    expect(await callback("private", extra, "options", "cb", "/2")).toMatchObject({name:"hiddenCallerEnd"});
+    expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
+    expect(await callback("+972502222222", extra, "options", "cb", "/2")).toMatchObject([{type:"simpleMessage"},{type:"hangup"}]);
+    expect(sql.prepare("SELECT kind,subject FROM contact_suppressions").all()).toEqual([{kind:"phone",subject:"0502222222"}]);
+  });
   it("never announces success when the suppression cannot be persisted", async () => {
     sql.exec("DROP TABLE contact_suppressions");
     const result = await callback("0502222222");
     expect(JSON.stringify(result)).not.toContain(CONTACT_OPTOUT_CONFIRMATION);
+    const optionsResult = await callback("0502222222", {isaacOptions:"9"}, "options", "cb", "/2");
+    expect(JSON.stringify(optionsResult)).not.toContain(CONTACT_OPTOUT_CONFIRMATION);
   });
 });
