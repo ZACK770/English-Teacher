@@ -93,7 +93,11 @@ describe("branded SpeakCall recap email",()=>{
     const empty=recapEmailMessage({...recap,words:[recap.words.at(-1)!],prep:{kind:"none",items:[],topic:null,level:null}});
     expect(empty.text).toContain("הפעם לא נשמרו מילים לחזרה.");
     expect(visibleText(empty.html)).toContain("הפעם לא נשמרו מילים לחזרה.");
-    expect(empty.html).not.toContain("לקראת האימון הבא");
+    expect(empty.text).toContain("לקראת האימון הבא");
+    expect(empty.html).toContain("לקראת האימון הבא");
+    const fallback="עוד לא נקבע נושא לשיחה הבאה. בחרו חפץ לידכם ותארו אותו באנגלית במשפט אחד.";
+    expect(empty.text).toContain(fallback);expect(visibleText(empty.html)).toContain(fallback);
+    expect(empty.html).not.toContain("התכנון שנשמר");
     const injection=recapEmailMessage({...recap,words:[{...recap.words[0],text:"A <script> & B",meaning_he:"שיעור \"א\""}],
       prep:{...recap.prep,kind:"review_fallback",items:[{id:"one",text:"A & B",meaning_he:"א' וב'"}]}});
     expect(injection.html).not.toContain("<script>");
