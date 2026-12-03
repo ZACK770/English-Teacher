@@ -125,6 +125,7 @@ describe("isolated Technoline cascade", () => {
       const system=requests.find(r=>r.url.includes("openrouter"))?.body.messages[0].content;
       expect(system).toContain("Do not infer a request to end");
       expect(system).toContain("Never speak numeric lesson points");
+      expect(system).not.toContain("MIXED CHIRP PRONUNCIATION");
     }finally{engine.close();}
   });
   it("does not announce numeric points, but keeps an ordinary number in the teaching sentence",async()=>{
@@ -658,6 +659,20 @@ describe("isolated Technoline cascade", () => {
     }
   });
 
+  it("guides mixed Chirp pronunciation into one native-English run after unclear-word feedback",async()=>{
+    const text="סליחה, ננסה שוב: for her, her.";
+    const {engine,requests,result}=fixture(true,false,undefined,0,undefined,sse({choices:[{delta:{content:text}}]}),undefined,{speech:"google",voice:"chirp-mix-orus"});
+    try{
+      await engine.connect();
+      result({tokens:[{text:"תגיד את המילה עצמה בצורה ברורה, לא ברור.",is_final:true},{text:"<end>",is_final:true}]});
+      for(;;){if((await engine.next()).type==="turn_complete")break;}
+      const prompt=requests.find(r=>r.url.includes("openrouter"))?.body.messages[0].content;
+      expect(prompt).toContain("MIXED CHIRP PRONUNCIATION");
+      expect(prompt).toContain("Do not guess a Hebrew transliteration");
+      expect(prompt).toContain("a legitimate standalone target word is still allowed");
+      expect(requests.filter(r=>r.url.includes("texttospeech.googleapis.com")&&r.body.voice.languageCode==="en-US").map(r=>r.body.input.text)).toEqual(["for her, her."]);
+    }finally{engine.close();}
+  });
   it("uses native Chirp voices and records the premium price in the 888 telephone cascade", async () => {
     const text="שלום Hello!";
     const {engine,requests}=fixture(true,false,undefined,0,undefined,sse({choices:[{delta:{content:text}}]}),undefined,{speech:"google",voice:"chirp-mix-charon",speed:1.2});
