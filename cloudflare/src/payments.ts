@@ -1,4 +1,4 @@
-import { START_PACKAGE, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, isStartIntroOrder, startIntroAvailability, startIntroEnabled, cancelExpiredStartSelections } from "./start-intro";
+import { START_PACKAGE, START_INTRO_CAP, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, isStartIntroOrder, startIntroAvailability, startIntroEnabled, cancelExpiredStartSelections } from "./start-intro";
 import { BusinessStore, PackageSchema } from "./business";
 import { purchaseAttribution } from "./analytics";
 import { CheckoutStore } from "./checkout";
@@ -525,7 +525,7 @@ function spokenPurchaseChoice(pkg: Record<string, any>, key: number, intro: bool
     const eligible = intro && pkg.id === START_PACKAGE && pkg.price_ils === START_RENEWAL_PRICE &&
       pkg.first_month_price_ils === START_INTRO_PRICE && pkg.minutes === START_MINUTES && minutes === START_MINUTES;
     const price = eligible
-      ? `לזכאים ובכפוף למקום במבצע בעת ההצטרפות, ${START_INTRO_PRICE} שקלים לחודש הראשון ולאחר מכן ${pkg.price_ils} שקלים לחודש`
+      ? `למצטרפים חדשים ב־${START_INTRO_CAP} המקומות הראשונים, בכפוף לזכאות ולזמינות בעת ההצטרפות, ${START_INTRO_PRICE} שקלים לחודש הראשון ולאחר מכן ${pkg.price_ils} שקלים לחודש`
       : `${pkg.price_ils} שקלים לחודש`;
     return `למנוי ${name}, ${allowance}, ${price}, כולל מע״מ. המנוי מתחדש בהוראת קבע. לבחירה הקישו ${key}.`;
   }

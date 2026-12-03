@@ -1730,6 +1730,7 @@ it.each(["single","full"])("reads the active Start price instead of an earlier s
   const text = JSON.stringify(menu.files);
   expect(text).not.toContain("fileLink");
   expect(text).toContain("180 דקות בכל חודש");
+  expect(text).toContain("50 המקומות הראשונים");
   expect(text).toContain("25 שקלים לחודש הראשון");
   expect(text).toContain("59 שקלים לחודש");
   expect(text).toContain("כולל מע״מ");
