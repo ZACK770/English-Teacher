@@ -1,3 +1,4 @@
+import { buyerSalesResponse } from "./buyer-sales";
 import { withPublicSalesGoogleAudio,salesAudioLogResult } from "./sales-menu-audio";
 import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
 import { salesFaqResponse } from "./ivr-sales-faq";
@@ -451,7 +452,12 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
           await startIntroEnabled(b.db).catch(()=>true) && !await store.orderForCall(callId)
         ? {type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:["isaacOffer","isaacOfferUnavailable","isaacPayConfirm","isaacPayExit"]}
         : route === "sales" && path === extensionPath(s.projectPath, "/3")
-        ? await salesFaqResponse(b, s.projectPath, p, customerId, async () => {
+        ? await startIntroEnabled(b.db)
+          ? await buyerSalesResponse(store,env,s.projectPath,p,customerId,async()=>{
+            const intro=await startIntroAvailability(b.db,customerId).catch(()=>({available:false,remaining:0}));
+            return schoolFaqCatalog(await b.list("packages").catch(()=>[]),paymentsConfigured(env),intro.available);
+          },serviceVoiceAvailable(env)?()=>voice("sales"):undefined)
+          : await salesFaqResponse(b, s.projectPath, p, customerId, async () => {
           const intro = await startIntroAvailability(b.db, customerId).catch(() => ({available:false,remaining:0}));
           return schoolFaqCatalog(await b.list("packages").catch(() => []), paymentsConfigured(env), intro.available);
         }, async () => !!await store.orderForCall(callId), ordinary, serviceVoiceAvailable(env) ? ()=>voice("sales") : undefined)
