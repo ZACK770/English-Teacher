@@ -5,6 +5,7 @@ import { controlsFromSettings } from "./controls";
 import { ProgressStore } from "./progress";
 import { pilotLab } from "./pbx-pilot-lab";
 import { withRuntimeSettings } from "./runtime-settings";
+import { knownQACall, qaAuthorized, qaMix, QA_MAX_MS, registerQACall, reserveQA } from "./voice-qa";
 
 import { googlePilotVoices, googleVoiceModel, isGoogleChirpVoice, synthesizeGoogleStandard } from "./pbx-pilot-google";
 import type { SchoolVoiceTiers, SchoolVoiceTier, SchoolVoiceSettingsEnvelope } from "./school-voice-tiers";
@@ -252,28 +253,68 @@ export class CallSession {
     return { mix, cascade: cascadeForMix(this.env, mix, await this.googleKey()) };
   }
 
-  private voiceTrial(request: Request) {
+  private async voiceTrial(request: Request, machine = false) {
     const token = this.env.PBX_PILOT_ADMIN_TOKEN;
-    if (!token || !secureEqual(request.headers.get("Authorization") ?? "", "Bearer " + token)) return new Response("Unauthorized", { status: 401 });
+    if (machine ? !qaAuthorized(request,this.env) : !token || !secureEqual(request.headers.get("Authorization") ?? "", "Bearer " + token)) return new Response("Unauthorized", { status: 401 });
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });
     if (this.browserTrial) return new Response("Browser trial already active", { status: 409 });
     const channel = this.env.TEST_TEACHER_CHANNEL_ID;
     if (!channel) return new Response("Pilot trial unavailable", { status: 503 });
+    this.browserTrial = true;
+    if (machine) {
+      try {
+        if (!await reserveQA(this.ctx.storage)) {
+          this.browserTrial = false;
+          return new Response("QA daily quota reached", {status:429});
+        }
+      } catch {
+        this.browserTrial = false;
+        return new Response("QA quota unavailable", {status:503});
+      }
+    }
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
-    this.browserTrial = true;
     let session: TutorSession | undefined;
     let incoming = Promise.resolve();
     let starting = false;
     let closed = false;
-    const finish = () => { if (!closed) { closed = true; this.browserTrial = false; } };
-    const reject = (reason: string) => { finish(); server.close(1008, reason); };
+    let hardTimer: ReturnType<typeof setTimeout> | undefined;
+    const opened = Date.now();
+    let totalBytes = 0;
+    let stopping = false;
+    const finish = () => { if (!closed) { closed = true; this.browserTrial = false; clearTimeout(hardTimer); } };
+    const reject = (reason: string) => {
+      if (closed || stopping) return;
+      stopping = true;
+      if (session && machine) session.stop(reason, true);
+      else finish();
+      try { server.close(1008, reason); } catch { /* already closed */ }
+    };
     const timer = setTimeout(() => reject("start_timeout"), 10000);
+    if (machine) hardTimer = setTimeout(() => reject("qa_hard_limit"), QA_MAX_MS);
     server.addEventListener("message", event => {
-      if (closed) return;
+      if (closed || stopping) return;
       if (session) {
         const active = session;
+        if (machine) {
+          const data: unknown = event.data;
+          // Account before queuing; a burst of frames cannot outrun the real-time quota.
+          if (typeof data === "string") {
+            try {
+              const control = data.length <= 64 ? JSON.parse(data) : null;
+              if (!control || Object.keys(control).length !== 1 || control.type !== "stop") {
+                return reject("qa_invalid_frame");
+              }
+              active.receive(data);
+              return;
+            } catch { return reject("qa_invalid_frame"); }
+          }
+          const length = data instanceof ArrayBuffer ? data.byteLength : data instanceof Blob ? data.size : 0;
+          if (!length || length > 3200 || length % 2) return reject("qa_invalid_frame");
+          if ((totalBytes += length) > Math.min(QA_MAX_MS, Date.now()-opened+2000)*16) return reject("qa_audio_limit");
+        }
         incoming = incoming.then(async () => {
+          if (machine && (closed || stopping)) return;
           const data: unknown = event.data;
           if (typeof data === "string" || data instanceof ArrayBuffer) active.receive(data);
           else if (data instanceof Blob) active.receive(await data.arrayBuffer());
@@ -283,18 +324,25 @@ export class CallSession {
       if (starting) return;
       starting = true;
       this.ctx.waitUntil((async () => {
-        const draft = typeof event.data === "string" && event.data.length <= 4096 ? JSON.parse(event.data) : null;
+        const supplied = typeof event.data === "string" && event.data.length <= 4096 ? JSON.parse(event.data) : null;
+        const draft = machine ? qaMix(supplied) : supplied;
+        if (!draft) return reject("invalid_voice_mix");
         const parsed = voiceMixInput.safeParse(draft);
         if (!parsed.success) return reject("invalid_voice_mix");
         const saved = await this.ctx.storage.get<PilotVersions>(PILOT_SETTINGS_KEY);
         const mix = { ...parsed.data, fallbackVoices: saved?.active.fallbackVoices };
-        const trialKey = typeof draft.googleKey === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(draft.googleKey) ? draft.googleKey : undefined;
+        const trialKey = !machine && typeof draft.googleKey === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(draft.googleKey) ? draft.googleKey : undefined;
         const cascade = cascadeForMix(this.env, mix, trialKey ?? await this.googleKey());
         if (closed) return;
         if (!cascade) return reject("provider_unavailable");
         clearTimeout(timer);
         const env = pilotCallEnv(this.env, draft);
-        const id = "lab-web-" + randomHex(12);
+        const id = (machine ? "lab-web-qa-" : "lab-web-") + randomHex(12);
+        if (machine) {
+          await registerQACall(this.ctx.storage,id);
+          if (closed || stopping) return;
+          server.send(JSON.stringify({type:"qa_call",callId:id}));
+        }
         session = new TutorSession(server, env, settings(env), this.ctx.id.toString(), null, undefined, cascade, true);
         await session.run(JSON.stringify({ type: "start", token: channel, callId: id, format: "pcm16;rate=8000;ch=1" }), "isaac-basic", false);
       })().catch(() => { if (!closed) reject("trial_failed"); }).finally(() => { clearTimeout(timer); finish(); }));
@@ -319,6 +367,15 @@ export class CallSession {
       return pilotLab(request, this.env, "preview", () => this.googleKey());
     }
     if (isPilot && path === "/v1/internal/voice-trial") return this.voiceTrial(request);
+    if (isPilot && path === "/v1/internal/voice-qa-trial") return this.voiceTrial(request,true);
+    if (isPilot && path === "/v1/internal/voice-qa-calls") {
+      if (!qaAuthorized(request,this.env)) return new Response("Unauthorized",{status:401});
+      if (request.method !== "GET") return new Response("Method not allowed",{status:405});
+      if (!await knownQACall(this.ctx.storage,new URL(request.url).searchParams.get("id"))) {
+        return new Response("Unknown synthetic QA call",{status:404});
+      }
+      return pilotLab(request,this.env,"calls");
+    }
     if (isPilot && path === "/v1/internal/pilot-ready") {
       return Response.json({ ok: true, configured: Boolean((await this.pilotCallConfig()).cascade) });
     }
