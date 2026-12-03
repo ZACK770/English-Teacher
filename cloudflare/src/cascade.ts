@@ -64,6 +64,7 @@ const STT_URL = "https://stt-rt.soniox.com/transcribe-websocket";
 const LLM_URL = "https://openrouter.ai/api/v1/chat/completions";
 const SPEECH_URL = "https://api.inworld.ai/tts/v1/voice:stream";
 const TRANSCRIPTION_NOTICE = "לא הצלחתי לשמוע. אפשר לחזור על מה שאמרת?";
+const CHIRP_MIXED_PRONUNCIATION = "MIXED CHIRP PRONUNCIATION (only for a pronunciation question or report that the audio is unclear): acknowledge briefly in Hebrew, then first say a tiny natural English phrase containing the target, followed if useful by the word itself in the same contiguous English span, joined by a comma or dash, e.g. ‘for her, her’. If needed, spell the letters once in English. Do not guess a Hebrew transliteration, claim that the learner mispronounced the word based on uncertain recognition, or repeat the same unclear isolated word endlessly. If it still is not clear, offer the spelling once and pause or move on. In ordinary vocabulary practice, a legitimate standalone target word is still allowed.";
 
 async function* lines(response: Response): AsyncGenerator<string> {
   if (!response.body) throw new Error("empty_body");
@@ -597,6 +598,7 @@ export class CascadeLive {
         type: "function", function: { name, description, parameters: parameters ?? { type: "object" } },
       }));
     const lessonSpeech = tools.some(tool => tool.function.name === "record_lesson_summary");
+    const chirpMixedLesson = lessonSpeech && this.config.speech === "google" && this.config.voice.startsWith("chirp-mix-");
     const repeatedIntroduction = !!this.schoolScope && this.history.some(m=>m.role==="assistant" && typeof m.content==="string" && m.content.trim()) &&
       !/(?:מי (?:אתה|את|מדבר|מדברת)|מה (?:השם|שמך)|איך קוראים|איזה (?:בית ספר|שירות)|who (?:are you|is this)|your name|what (?:school|service)|speakcall|ספיקול)/i.test(text);
     if (this.coach?.deliveryFluent() && this.schoolScope) this.schoolScope.level = "fluent";
@@ -607,7 +609,7 @@ export class CascadeLive {
     let limitedSince: number | null = null;
     for (let step = 0; step < 5;) {
       const input = {
-        messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(lessonSpeech ? [LESSON_SPOKEN_CONTRACT, ...(confusion ? [CONFUSION_GUIDANCE] : [])] : []), ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
+        messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(lessonSpeech ? [LESSON_SPOKEN_CONTRACT, ...(confusion ? [CONFUSION_GUIDANCE] : [])] : []), ...(chirpMixedLesson ? [CHIRP_MIXED_PRONUNCIATION] : []), ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
         ...(tools.length ? { tools } : {}),
         temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
         max_tokens: 300,
