@@ -478,8 +478,8 @@ export class CallSession {
           const bases = new Set(s.systems.map(system => system.base));
           if (!expired && visiblePhone(start.caller) && bases.size === 1) {
             server.send(transferCommand(extensionPath(s.systems[0].base, "/4")));
-          }
-          if (!expired) server.close(1011, "Service admission unavailable");
+            server.close(1000, "transferred to help");
+          } else if (!expired) server.close(1011, "Service admission unavailable");
           return null;
         }
         if (expired) return null;
