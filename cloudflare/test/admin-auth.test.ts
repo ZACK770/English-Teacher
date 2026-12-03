@@ -300,7 +300,7 @@ describe("Google telephone menu draft recordings", () => {
     expect((await request(root)).status).toBe(401);
     const response = await request(root, "GET", undefined, undefined, secret);
     const { scripts } = await response.json<any>();
-    expect(scripts).toHaveLength(15);
+    expect(scripts).toHaveLength(16);
     expect(scripts[0].text_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect((await request(root + "/arbitrary", "POST", {}, undefined, secret)).status).toBe(404);
     expect((await request(root + "/main", "GET", undefined, undefined, secret)).status).toBe(405);
