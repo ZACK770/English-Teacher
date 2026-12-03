@@ -1,6 +1,7 @@
 import { BusinessStore } from "./business";
 import { campaignExternalId } from "./technoline-campaign";
 import { qaCustomerSql } from "./qa-customers";
+import { isContactSuppressed } from "./contact-suppression";
 import { normalizePhone, SPEAKCALL_PHONE } from "./callbacks";
 import { type Env, sha256Hex } from "./env";
 import { PRACTICE_DAY_MIN_SECONDS, refreshReminderWeekdays, reminderWeekdays } from "./practice";
@@ -45,6 +46,7 @@ export async function savePracticeReminder(db: D1Database, customerId: string, a
   if (customerId.startsWith("anonymous-")) return false;
   const parsed = parseReminderAnswer(answer);
   if (!parsed) return false;
+  if (parsed.active && await isContactSuppressed(db, "", customerId)) return false;
   const pkg = await new BusinessStore(db).activeSchoolPackage(customerId, now.toISOString());
   if (!pkg) return false;
   const at = now.toISOString();
@@ -97,13 +99,13 @@ export async function dispatchPracticeReminders(env: Env, now = new Date()): Pro
       const preferences = await business.loadContext("preferences:" + row.customer_id);
       const lastCaller = typeof preferences.last_verified_caller === "string" ? normalizePhone(preferences.last_verified_caller) : null;
       const phone = lastCaller && await business.customerForPhone(lastCaller) === row.customer_id ? lastCaller : normalizePhone(row.phone);
-      if (!phone || (mode === "live" && allowlist && !allowlist.has(phone))) continue;
+      if (!phone || (mode === "live" && allowlist && !allowlist.has(phone)) || await isContactSuppressed(env.DB, phone, row.customer_id)) continue;
       const id = await sha256Hex("practice-reminder:" + row.customer_id + ":" + due.day);
       const claim = await env.DB.prepare(`INSERT OR IGNORE INTO practice_reminder_events(id,customer_id,day,scheduled_for,status)
         SELECT ?,?,?,?,CASE WHEN COALESCE((SELECT seconds FROM practice_days WHERE customer_id=? AND day=?),0)>=?
           THEN 'skipped_practiced' ELSE ? END RETURNING status`)
         .bind(id, row.customer_id, due.day, due.at, row.customer_id, due.day, PRACTICE_DAY_MIN_SECONDS, mode === "dry_run" ? "dry_run" : "failed").first<{ status: string }>();
-      if (!claim || claim.status === "skipped_practiced" || mode === "dry_run") continue;
+      if (!claim || claim.status === "skipped_practiced" || mode === "dry_run" || await isContactSuppressed(env.DB, phone, row.customer_id)) continue;
       let sent = false;
       try {
         const response = await fetch("https://api.tlivr.com/campaignApi.php", {

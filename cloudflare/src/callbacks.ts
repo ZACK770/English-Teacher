@@ -7,6 +7,7 @@ import { visiblePhone } from "./phone";
 import { rollingOfferDispatch, salesOfferDialError } from "./sales-offer";
 import { campaignExternalId } from "./technoline-campaign";
 import { isQaPhone } from "./qa-customers";
+import { CONTACT_SUPPRESSED, isContactSuppressed } from "./contact-suppression";
 
 const CALLBACK_IP_PREFIX = "public-callback:ip:";
 const CALLBACK_IP_LIMIT = 3;
@@ -106,6 +107,7 @@ export async function enqueueLessonCallback(b: BusinessStore, customerId: string
   const linked = (await b.list("learner-phone-links")).filter(link => link.customer_id === customerId);
   const phone = [callerPhone, customer?.phone ?? "", ...linked.map(link => String(link.phone ?? ""))].map(normalizePhone).find(Boolean);
   if (!phone) throw new HttpError(422, "A visible phone is required for a lesson callback");
+  if (await isContactSuppressed(b.db, phone, customerId)) return false;
   const result = await b.db.prepare(
     "INSERT INTO callback_requests (id,phone,name,for_whom,goal,timing,preferred_time,source,consent_at,status,attempts,created_at,updated_at,next_attempt_at) VALUES (?,?,?,?,?,'scheduled',?,?,?,'queued',0,?,?,?) ON CONFLICT(id) DO UPDATE SET preferred_time=excluded.preferred_time,next_attempt_at=excluded.next_attempt_at,updated_at=excluded.updated_at WHERE callback_requests.status='queued'",
   ).bind(followupId, phone, customer?.name || "", "self", "שיעור המשך", at.toISOString(), "lesson_followup", now, now, now, at.toISOString()).run();
@@ -207,9 +209,10 @@ export function buildTechnolineCallbackBody(env: Env, phone: string, requestId: 
   };
 }
 
-export async function dialTechnolineCallback(env: Env, phone: string, requestId: string, demo = false, singleAttempt = false) {
+export async function dialTechnolineCallback(env: Env, phone: string, requestId: string, demo = false, singleAttempt = false, beforeSend?: () => Promise<boolean>) {
   if (!env.TLIVR_SYSTEM_API_KEY) throw new HttpError(503, "Technoline dialer not configured");
   const extension = await resolveCallbackExtension(env);
+  if (beforeSend && !await beforeSend()) throw new HttpError(409, CONTACT_SUPPRESSED);
   const response = await fetch("https://api.tlivr.com/campaignApi.php", {
     method: "POST",
     headers: { "User-Agent": "speakcall-callbacks/1.0", "Content-Type": "application/json", Accept: "application/json" },
@@ -243,7 +246,7 @@ export function lessonSummaryAudioText(points: number | undefined, learnerTurns:
 
 export async function callWithLessonSummary(env: Env, phone: string, callId: string, makeAudio: () => Promise<Uint8Array>, now = new Date()) {
   if (!canCallWithLessonSummary(env, phone, now)) return false;
-  if (await isQaPhone(env.DB, normalizePhone(phone)!)) return false;
+  if (await isQaPhone(env.DB, normalizePhone(phone)!) || await isContactSuppressed(env.DB, phone)) return false;
   const recipient = normalizePhone(phone)!;
   const id = (await sha256Hex("lesson-summary:" + callId)).slice(0, 32);
   const at = now.toISOString();
@@ -255,7 +258,7 @@ export async function callWithLessonSummary(env: Env, phone: string, callId: str
   let campaignId: string | null = null;
   try {
     const pcm = await makeAudio();
-    if (pcm.byteLength < 5 * 8000 * 2 || !canCallWithLessonSummary(env, phone)) return false;
+    if (pcm.byteLength < 5 * 8000 * 2 || !canCallWithLessonSummary(env, phone) || await isContactSuppressed(env.DB, recipient)) return false;
     const body = new FormData();
     for (const [key, value] of Object.entries({
       action: "campaignRun", apiKey: env.TLIVR_SYSTEM_API_KEY!,
@@ -318,6 +321,7 @@ export async function submitCallback(request: Request, env: Env): Promise<Respon
       headers: { "Retry-After": String(Math.ceil((HOUR_MS - time % HOUR_MS) / 1000)), "Cache-Control": "no-store" },
     });
   }
+  if (await isContactSuppressed(env.DB, phone)) throw new HttpError(409, "Automated callback unavailable");
   const id = randomHex(16);
   await env.DB.prepare(
     "INSERT INTO callback_requests (id,phone,name,for_whom,goal,timing,preferred_time,source,consent_at,status,attempts,created_at,updated_at,next_attempt_at) VALUES (?,?,?,?,?,?,?,?,?,'queued',0,?,?,?)",
@@ -345,6 +349,11 @@ async function dialCallbackRow(env: Env, item: { id: string; phone: string; atte
   if (await isQaPhone(env.DB, item.phone)) {
     await env.DB.prepare("UPDATE callback_requests SET status='failed',last_error='QA test customer excluded',next_attempt_at=NULL,updated_at=? WHERE id=? AND status='queued'")
       .bind(now.toISOString(), item.id).run();
+    return "failed";
+  }
+  if (await isContactSuppressed(env.DB, item.phone)) {
+    await env.DB.prepare("UPDATE callback_requests SET status='failed',last_error=?,next_attempt_at=NULL,updated_at=? WHERE id=? AND status='queued'")
+      .bind(CONTACT_SUPPRESSED, now.toISOString(), item.id).run();
     return "failed";
   }
   const useRelay = !!env.CALLBACK_RELAY_URL && !!env.CALLBACK_RELAY_SECRET;
@@ -389,6 +398,11 @@ async function dialCallbackRow(env: Env, item: { id: string; phone: string; atte
     .bind(nowIso(), item.id, now.toISOString(), item.attempts).run();
   if (claimed.meta.changes !== 1) return "dialing";
   try {
+    if (await isContactSuppressed(env.DB, item.phone)) {
+      await env.DB.prepare("UPDATE callback_requests SET status='failed',last_error=?,next_attempt_at=NULL,updated_at=? WHERE id=? AND status='dialing'")
+        .bind(CONTACT_SUPPRESSED, nowIso(), item.id).run();
+      return "failed";
+    }
     let ok: boolean;
     let providerRef: string | null;
     let lastError: string;
@@ -406,7 +420,8 @@ async function dialCallbackRow(env: Env, item: { id: string; phone: string; atte
     } else {
       const dialEnv = item.source === "sales_offer" && env.SALES_OFFER_EXTENSION_ID
         ? { ...env, TLIVR_CALLBACK_EXTENSION_ID: env.SALES_OFFER_EXTENSION_ID } : env;
-      const result = await dialTechnolineCallback(dialEnv, item.phone, item.id, false, !!rolling);
+      const result = await dialTechnolineCallback(dialEnv, item.phone, item.id, false, true,
+        async () => !await isContactSuppressed(env.DB, item.phone));
       ok = result.ok;
       providerRef = ok ? String(result.campaignId ?? "") : null;
       lastError = "technoline " + (result.errorCode || result.httpStatus);
@@ -419,7 +434,12 @@ async function dialCallbackRow(env: Env, item: { id: string; phone: string; atte
         .bind(nowIso(), item.id).run();
     }
     return ok ? "dialed" : failure.status;
-  } catch {
+  } catch (error) {
+    if (error instanceof HttpError && error.detail === CONTACT_SUPPRESSED) {
+      await env.DB.prepare("UPDATE callback_requests SET status='failed',last_error=?,next_attempt_at=NULL,updated_at=? WHERE id=? AND status='dialing'")
+        .bind(CONTACT_SUPPRESSED, nowIso(), item.id).run();
+      return "failed";
+    }
     const failure = failureState();
     await env.DB.prepare("UPDATE callback_requests SET status=?,last_error=?,updated_at=?,next_attempt_at=? WHERE id=?")
       .bind(failure.status, provider + " unreachable", nowIso(), failure.nextAttemptAt, item.id).run();

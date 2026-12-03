@@ -9,6 +9,7 @@ import { resetTestCaller, TEST_RESET_PHONE } from "./test-caller-reset";
 import { practiceMetrics } from "./crm-practice";
 import { qaCustomerIds } from "./qa-customers";
 import { saveCare, type CareItem } from "./crm-care";
+import { customerContactSuppressed, suppressCustomerContact } from "./contact-suppression";
 
 export const SHORT_SESSION_SECONDS = 60;
 export const INACTIVE_DAYS = 3;
@@ -237,6 +238,20 @@ function journey(data: Data, id: string) {
 export async function crmPeople(request: Request, env: Env, path: string, actor?: { role: string; username: string }): Promise<Response | null> {
   const paymentResponse = await crmPayments(request, env, path);
   if (paymentResponse) return paymentResponse;
+  const contact = path.match(/^\/v1\/admin\/crm\/people\/([^/]+)\/contact-suppression$/);
+  if (contact) {
+    const customer = decodeURIComponent(contact[1]);
+    const b = new BusinessStore(env.DB);
+    if (!actor) throw new HttpError(403, "נדרשת הרשאת ניהול.");
+    if (!await b.record("customers", customer) &&
+        !await env.DB.prepare("SELECT 1 FROM customers WHERE id=?").bind(customer).first()) throw new HttpError(404, "הלקוח לא נמצא");
+    const respond = (body: unknown) => Response.json(body, { headers: { "Cache-Control": "no-store" } });
+    if (request.method === "GET") return respond({ suppressed: await customerContactSuppressed(env.DB, customer) });
+    if (request.method !== "POST") throw new HttpError(405, "פעולה לא נתמכת");
+    const body = await request.json().catch(() => null) as { confirm?: boolean } | null;
+    if (body?.confirm !== true) throw new HttpError(400, "נדרש אישור בקשת ההסרה.");
+    return respond(await suppressCustomerContact(env, customer, actor.username));
+  }
   const care = path.match(/^\/v1\/admin\/crm\/care(?:\/([^/]+))?$/);
   if (care) {
     const customer = decodeURIComponent(care[1] || "");
@@ -253,6 +268,14 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
       records.set(key, overrides.get(key) || {id:key, customer:person, due:at, kind:"callback", title:"בקשה לשיחה חוזרת"});
     };
     for (const person of customer ? [customer] : data.people.keys()) {
+      // A transcription is not a resolved service case. Stable dynamic task
+      // IDs backfill all existing messages without writing or duplicating tasks.
+      for (const voicemail of data.voicemails.get(person) || []) {
+        const key = "voicemail:" + voicemail.id;
+        if (voicemail.status === "no_speech" || records.has(key)) continue;
+        records.set(key, { id: key, customer: person, due: voicemail.created_at, kind: "task",
+          title: "הודעה קולית משירות הלקוחות – נדרשת בדיקה וטיפול" });
+      }
       for (const c of data.callbacks.get(person) || []) {
         if (["pending","scheduled","queued","dispatching","dialing"].includes(c.status)) add(c.id,person,c.next_attempt_at || c.created_at);
       }

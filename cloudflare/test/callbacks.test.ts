@@ -255,6 +255,7 @@ describe("callback requests", () => {
     const prepare = vi.fn()
       .mockReturnValueOnce({ bind: () => ({ first: async () => null }) })
       .mockReturnValueOnce({ bind: () => ({ run: async () => ({ meta: { changes: 1 } }) }) })
+      .mockReturnValueOnce({ bind: () => ({ first: async () => null }) }) // contact suppression
       .mockReturnValueOnce({ bind: insert });
     const request = new Request("https://example.test/v1/public/callback", { method: "POST", body: JSON.stringify({ name: "Test", phone: "0501234567", for_whom: "self", consent: true, ...schedule }) });
     expect((await submitCallback(request, { DB: { prepare } } as unknown as Env)).status).toBe(201);
@@ -272,7 +273,7 @@ describe("immediate callback submission", () => {
     vi.useFakeTimers().setSystemTime(new Date(now));
     const writes: unknown[][] = [];
     const DB = { prepare: (sql: string) => ({ bind: (...args: unknown[]) => ({
-      first: async () => duplicate ? { id: "existing" } : null,
+      first: async () => duplicate && sql.startsWith("SELECT id FROM callback_requests") ? { id: "existing" } : null,
       run: async () => { writes.push([sql, ...args]); return { meta: { changes: 1 } }; },
     }) }) };
     const env = { DB, ...(configured ? { TLIVR_SYSTEM_API_KEY: "mock", TLIVR_CALLBACK_EXTENSION_ID: "456" } : {}) } as unknown as Env;
