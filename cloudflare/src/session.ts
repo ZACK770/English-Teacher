@@ -1,4 +1,5 @@
 import { persistNextPreparation, type NextLessonPreparation } from "./next-lesson-prep";
+import { saveRecapLexicalEvidence } from "./lesson-recap-evidence";
 import { RECAP_EMAIL_GUIDANCE, RECAP_OFFER, directRecapEmailRequest, recapOfferConsent, recapRefusal, isRecapOffer, queueRecapEmail, flushRecapEmail } from "./lesson-recap-email";
 import { schoolFaqCatalog, schoolFaqPrompt, type SchoolFaq } from "./school-faq";
 import { startIntroAvailability } from "./start-intro";
@@ -709,6 +710,10 @@ export class TutorSession {
           await this.b.saveContext("english-delivery:" + this.customerId, { level: "fluent", observed_at: new Date().toISOString() }).catch(() => {});
         }
         await this.progress.logDiagnostic(this.profileId, this.callId, "english_delivery_observed", { level:"fluent", verified }).catch(() => {});
+      }
+      if (!cascadePilot && !this.offerCall && !this.safetyMuted && this.controls?.lesson && this.meteredAt!==null &&
+          !this.customerId.startsWith("anonymous-")) {
+        await saveRecapLexicalEvidence(this.env.DB,this.customerId,this.callId,this.controls.lesson,this.meter.transcript).catch(()=>{});
       }
       await this.saveConversationEvidence().catch(() => {});
       if (this.recapQueued) {

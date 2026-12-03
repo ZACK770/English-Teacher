@@ -1,3 +1,4 @@
+import { saveRecapLexicalEvidence } from "./lesson-recap-evidence";
 import { z } from "zod";
 import { PAYMENT_FAILED_MESSAGE } from "../../src/paymentCopy";
 import { applyLearnerControls, phoneTeacherFor, saveIntake } from "./learner";
@@ -182,6 +183,8 @@ export async function webTurn(request: Request, env: Env, s: Settings, botId: st
         observations: meter.observations, transcript: controls.store_transcripts ? [{ role: "learner", text }, { role: "tutor", text: result?.text ?? "" }] : null,
         summary: meter.summary(), usage: meter.usage(s), model: controls.model,
       });
+      if(controls.lesson&&result)await saveRecapLexicalEvidence(env.DB,customerId,callId,controls.lesson,
+        [{role:"learner",text},{role:"tutor",text:result.text}]).catch(()=>{});
     }
   }
   return Response.json({ call_id: callId, text: result.text, audio_wav_base64: b64encode(wav(result.audio, 24000)) });

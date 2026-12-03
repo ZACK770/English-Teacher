@@ -1,3 +1,4 @@
+import { saveRecapLexicalEvidence, collectRecapLexicalEvidence } from "../src/lesson-recap-evidence";
 import { RECAP_OFFER, RECAP_EMAIL_SEND_TIMEOUT_MS, queueRecapEmail, flushRecapEmail, recapEmailMessage, readRecapEmailStatus } from "../src/lesson-recap-email";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
@@ -1752,6 +1753,53 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     expect((await request(path,"invalid")).status).toBe(401);
     expect((await request(path+"?call_id="+"a".repeat(201))).status).toBe(422);
   });
+  it("builds a substantial own-call recap from actual words and expressions, without transcript persistence, artificial fillers or grades",async()=>{
+    const byText=(t:string)=>vocabularyCatalog.find(x=>x.domain==="everyday"&&x.text===t)!;
+    const p=plan([byText("hello"),byText("water"),byText("thank you")]);
+    const callId="recap-rich-observed";
+    const prior=await finish("learner-a","recap-unrelated-prior",plan([byText("neighbour")]),2,120000);
+    await prior.exposures("learner-a","recap-unrelated-prior",[byText("neighbour")],"neighbour");
+    await finish("learner-a",callId,p,4);
+    db.sql.prepare("UPDATE sessions SET transcript_json=NULL WHERE student_id=? AND call_id=?").run("learner-a",callId);
+    const turns=[
+      {role:"tutor",text:"Hello. Can I have some water? The food is good."},
+      {role:"learner",text:"Hello, I need water. My family visited us last week. I go home today."},
+      {role:"tutor",text:"Thank you for your help. Let us meet tomorrow. I have an appointment at ten."},
+      {role:"learner",text:"I have an appointment tomorrow. I need help with my schedule."},
+      {role:"tutor",text:"Sorry, I did not hear you."},
+      {role:"learner",text:"My name is PrivateName."},
+      {role:"tutor",text:"מה כתובת המייל?"},
+      {role:"learner",text:"private.name@example.com"},
+    ];
+    await saveRecapLexicalEvidence(env.DB,"learner-a",callId,p,turns);
+    const stored=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson-recap-evidence'").get();
+    expect(String(stored?.body)).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT/);
+    const store=new LearningStore(env.DB);
+    await store.record("learner-a",callId,{activity_id:"practice-1",vocabulary:[{word_id:byText("hello").id,score:100}]});
+    const data=await (await request(path+"?call_id="+callId)).json() as any;
+    const words=data.recap.words.filter((w:any)=>w.status!=="not_assessed");
+    expect(words.length).toBeGreaterThanOrEqual(8);expect(words.length).toBeLessThanOrEqual(12);
+    expect(new Set(words.map((w:any)=>w.text.toLowerCase())).size).toBe(words.length);
+    expect(words.some((w:any)=>w.status==="learner_used"&&!w.observed.assessed)).toBe(true);
+    expect(words.some((w:any)=>w.status==="mentioned"&&w.observed.teacher&&!w.observed.learner)).toBe(true);
+    expect(words.find((w:any)=>w.text==="hello")).toMatchObject({status:"independent",observed:{learner:true,assessed:true}});
+    expect(words.filter((w:any)=>w.usage_en).length).toBeGreaterThanOrEqual(4);
+    expect(words.every((w:any)=>w.meaning_he&&w.exercise_he)).toBe(true);
+    expect(words.map((w:any)=>w.text)).not.toContain("neighbour");
+    expect(JSON.stringify(data)).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT/);
+    expect((await request(path+"?call_id="+callId,tokenB)).status).toBe(404);
+  });
+  it("does not pad a short/silent lesson with unseen catalog words or treat a literal mention as mastery",async()=>{
+    const p=plan(targets.slice(0,1));const callId="recap-short-observed";
+    await finish("learner-a",callId,p,1);
+    const turns=[{role:"learner",text:"Water."},{role:"tutor",text:"מה כתובת המייל?"},{role:"learner",text:"a zero one two at example dot com"}];
+    db.sql.prepare("UPDATE sessions SET transcript_json=? WHERE student_id=? AND call_id=?").run(JSON.stringify(turns),"learner-a",callId);
+    const recap=(await (await request(path+"?call_id="+callId)).json() as any).recap;
+    const meaningful=recap.words.filter((w:any)=>w.status!=="not_assessed");
+    expect(meaningful.map((w:any)=>[w.text,w.status])).toEqual([["water","learner_used"]]);
+    expect(meaningful[0].observed.assessed).toBe(false);
+    expect(recap.evidence.independent).toBe(0);
+  });
   it("uses the last recorded activity, not a past 100, and never claims a skill for a silent call", async () => {
     const p=plan(targets.slice(0,2));const t=p.vocabulary[0];const store=await finish("learner-a","recap-older",p,2,90_000);
     expect(await store.record("learner-a","recap-older",{activity_id:"practice-1",vocabulary:[{word_id:t.id,score:100}]})).toBe(true);
@@ -1761,7 +1809,7 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     expect(await recent.record("learner-a","recap-silent",{activity_id:"practice-1",vocabulary:[{word_id:t.id,score:100}]})).toBe(true);
     await recent.exposures("learner-a","recap-silent",p.vocabulary,t.text);
     const recap=(await (await request(path)).json() as any).recap;
-    expect(recap.lesson.learner_turns).toBe(0);expect(recap.evidence).toEqual({independent:0,assisted:0,review:0,mentioned:1,not_assessed:1});
+    expect(recap.lesson.learner_turns).toBe(0);expect(recap.evidence).toEqual({independent:0,assisted:0,review:0,learner_used:0,mentioned:1,not_assessed:1});
     expect(recap.words.map((w:any)=>w.status)).toEqual(["mentioned","not_assessed"]);
   });
   it("respects current access and selection, and makes review-only fallback explicit for custom material", async () => {
@@ -1868,6 +1916,8 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     vi.spyOn(session,"drainFinalAudio").mockResolvedValue(undefined);
     await session.run(JSON.stringify({type:"start",format:"pcm16;rate=8000;ch=1",token:"router-channel",callId,caller:"0500000001"}),null,true);
     expect(session.artifact.setup_message.setup.tools[0].functionDeclarations.map((t:any)=>t.name)).toContain("confirm_recap_email");
+    const lexical=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson-recap-evidence'").get();
+    expect(JSON.parse(String(lexical?.body)).items.some((x:any)=>x.learner)).toBe(true);
     expect(note.mock.calls.filter(([v])=>String(v).includes("at the next natural pause after meaningful English practice"))).toHaveLength(1);
     expect(next).toHaveBeenCalled();
     expect(send).toHaveBeenCalledOnce();
@@ -2974,6 +3024,24 @@ describe("real learner portal", () => {
     const events = JSON.stringify(db.sql.prepare("SELECT details_json FROM latency_events UNION ALL SELECT details_json FROM diagnostic_events").all());
     expect(events).not.toContain(env.GEMINI_API_KEY);
     expect(events).not.toContain(env.GEMINI_PAID_TEACHER_API_KEY);
+  });
+  it.each([false,true])("saves actual text-turn lexical recap with transcript opt-in=%s without storing raw text when disabled",async enabled=>{
+    await request("/v1/portal/preferences",tokenA,{store_transcripts:enabled});
+    vi.spyOn(GeminiLive.prototype,"connect").mockResolvedValue(undefined);
+    vi.spyOn(GeminiLive.prototype,"startGreeting").mockImplementation(()=>{});
+    vi.spyOn(GeminiLive.prototype,"close").mockImplementation(()=>{});
+    vi.spyOn(GeminiLive.prototype,"next").mockResolvedValueOnce({type:"transcript",role:"tutor",text:"Thank you. Can I have some water?"})
+      .mockResolvedValueOnce({type:"audio",pcm24k:new Uint8Array(960)}).mockResolvedValueOnce({type:"turn_complete"});
+    const text="I need water. My family is home.";
+    const response=await request("/v1/bots/student/turn",tokenA,{text});
+    expect(response.status).toBe(200);
+    const {call_id}=await response.json() as any;
+    const record=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson-recap-evidence'").get();
+    expect(String(record?.body)).not.toContain(text);
+    const session=db.sql.prepare("SELECT transcript_json FROM sessions WHERE call_id=?").get(call_id);
+    expect(String(session?.transcript_json).includes(text)).toBe(enabled);
+    const recap=(await (await request("/v1/portal/learning/recap?call_id="+call_id)).json() as any).recap;
+    expect(recap.words.find((w:any)=>w.text==="water")).toMatchObject({status:"learner_used",observed:{learner:true,teacher:true,assessed:false}});
   });
   it.each([false, true])("honors text transcript opt-in=%s in prompt traces as well as turns", async (enabled) => {
     await request("/v1/portal/preferences", tokenA, { store_transcripts: enabled });
