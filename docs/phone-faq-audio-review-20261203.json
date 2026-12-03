@@ -19,7 +19,8 @@
     "asr_text": "לפרטים נוספים על החבילות והתנאים הקישו שבע.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": true
+    "ivr_static_map_candidate": true,
+    "voice_session_map_candidate": false
   },
   "faq-menu": {
     "source_sample_rate": 24000,
@@ -42,7 +43,8 @@
     "asr_exact_words": true,
     "asr_validation_note": "Exact original asset reviewed by owner; before-padding independent ASR matched all words. Zero-padding variant removed to preserve reviewed artifact identity.",
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": true
+    "ivr_static_map_candidate": true,
+    "voice_session_map_candidate": false
   },
   "faq-return": {
     "source_sample_rate": 24000,
@@ -64,7 +66,8 @@
     "asr_text": "לחזרה לתפריט המידע, הקישו אפס. לשירות לקוחות, הקישו תשע.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": true
+    "ivr_static_map_candidate": true,
+    "voice_session_map_candidate": false
   },
   "faq-renewal": {
     "source_sample_rate": 24000,
@@ -86,7 +89,8 @@
     "asr_text": "מנוי חודשי מתחדש אוטומטית בכל חודש, באשראי, וניתן לבטל בכל עת. מסלול שמשולם מראש אינו מנוי חודשי מתחדש. בעת ההצטרפות יושמעו המחיר המדויק והתנאים לאישורכם לפני תשלום מאובטח.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": true
+    "ivr_static_map_candidate": true,
+    "voice_session_map_candidate": true
   },
   "faq-service": {
     "source_sample_rate": 24000,
@@ -108,7 +112,8 @@
     "asr_text": "לבירור או לבקשת ביטול מנוי, אפשר לפנות לשירות הלקוחות. שמיעת המידע אינה מבטלת מנוי או מבצעת תשלום.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": true
+    "ivr_static_map_candidate": true,
+    "voice_session_map_candidate": true
   },
   "faq-service-single": {
     "source_sample_rate": 24000,
@@ -130,7 +135,8 @@
     "asr_text": "לבירור או לבקשת ביטול מנוי, אפשר לפנות לשירות הלקוחות. בתפריט החבילות הראשוני ניתן גם להקיש שמונה ואז שלוש לביטול, ולשמוע את פרטי הביטול לפני אישור מפורש. שמיעת המידע אינה מבטלת מנוי או מבצעת תשלום.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": true
+    "ivr_static_map_candidate": true,
+    "voice_session_map_candidate": true
   },
   "faq-voice-prompt": {
     "source_sample_rate": 24000,
@@ -152,7 +158,8 @@
     "asr_text": "לשאלה בקול עם נציג המידע הממוחשב, הקישו ארבע.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": true
+    "ivr_static_map_candidate": true,
+    "voice_session_map_candidate": false
   },
   "faq-voice-intro": {
     "source_sample_rate": 24000,
@@ -174,7 +181,8 @@
     "asr_text": "שלום, כאן נציג המידע של ספיקול. אפשר לשאול אותי בקול על המנויים, המחיר, דקות השיחה והתשלום. אם רוצים לחזור לתפריט החבילות, פשוט אומרים חזרה לתפריט.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": false
+    "ivr_static_map_candidate": false,
+    "voice_session_map_candidate": true
   },
   "service-menu": {
     "source_sample_rate": 24000,
@@ -196,7 +204,8 @@
     "asr_text": "להשארת הודעה קולית רגילה, הקישו אחת. לשאלה בקול או להשארת בקשת שירות לנציג המידע הממוחשב, הקישו שתיים. לחזרה לתפריט הראשי, הקישו אפס.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": true
+    "ivr_static_map_candidate": true,
+    "voice_session_map_candidate": false
   },
   "service-voice-intro": {
     "source_sample_rate": 24000,
@@ -218,7 +227,8 @@
     "asr_text": "שלום, כאן נציג המידע הממוחשב של ספיקול. אפשר לשאול שאלה או להשאיר בקשת שירות, תלונה או בקשת ביטול. בקשה שנקלטה תועבר לטיפול, היא לא אישור לביטול. לחזרה לתפריט, אמרו חזרה לתפריט.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": false
+    "ivr_static_map_candidate": false,
+    "voice_session_map_candidate": true
   },
   "service-cancel-receipt": {
     "source_sample_rate": 24000,
@@ -240,7 +250,8 @@
     "asr_text": "בקשת הביטול נקלטה לטיפול. המנוי עדיין לא בוטל. אם תרצו אפשר לספר לי את הסיבה, או לומר לא.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": false
+    "ivr_static_map_candidate": false,
+    "voice_session_map_candidate": true
   },
   "service-callback-receipt": {
     "source_sample_rate": 24000,
@@ -268,7 +279,8 @@
     },
     "asr_variance_note": "Primary transcript wrote the Hebrew homophone מעומת; secondary transcription exactly matched מאומת.",
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": false
+    "ivr_static_map_candidate": false,
+    "voice_session_map_candidate": true
   },
   "service-complaint-receipt": {
     "source_sample_rate": 24000,
@@ -290,7 +302,8 @@
     "asr_text": "התלונה נקלטה לטיפול. אפשר לספר לי בקצרה מה קרה או לומר שאין צורך.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": false
+    "ivr_static_map_candidate": false,
+    "voice_session_map_candidate": true
   },
   "service-request-receipt": {
     "source_sample_rate": 24000,
@@ -312,6 +325,7 @@
     "asr_text": "בקשת השירות נקלטה לטיפול. אפשר לפרט מה נדרש או לומר שאין צורך.",
     "asr_exact_words": true,
     "asr_verified_exact": true,
-    "ivr_static_map_candidate": false
+    "ivr_static_map_candidate": false,
+    "voice_session_map_candidate": true
   }
 }
