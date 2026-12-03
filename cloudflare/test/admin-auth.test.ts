@@ -300,10 +300,30 @@ describe("Google telephone menu draft recordings", () => {
     expect((await request(root)).status).toBe(401);
     const response = await request(root, "GET", undefined, undefined, secret);
     const { scripts } = await response.json<any>();
-    expect(scripts).toHaveLength(8);
+    expect(scripts).toHaveLength(16);
     expect(scripts[0].text_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect((await request(root + "/arbitrary", "POST", {}, undefined, secret)).status).toBe(404);
     expect((await request(root + "/main", "GET", undefined, undefined, secret)).status).toBe(405);
+  });
+
+  it("identifies the exact alternate Google voice in the cached response after a Gemini provider failure", async () => {
+    const { BasicTranslator } = await import("../src/basic");
+    const speech = vi.spyOn(BasicTranslator.prototype, "speak").mockResolvedValue(new Uint8Array(4800).fill(12));
+    const gemini = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", gemini);
+    env.GEMINI_API_KEY = "test-google-key";
+    env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON = "test-account";
+    env.GEMINI_BUDGET = {getByName:() => ({fetch:()=>Response.json({})})} as unknown as DurableObjectNamespace;
+    try {
+      for (let i=0;i<2;i++) {
+        const result = await request(root + "/main", "POST", undefined, undefined, secret);
+        expect(result.status).toBe(200);
+        expect(result.headers.get("X-Voice-Model")).toBe("Google Cloud Chirp 3 HD");
+        expect(result.headers.get("X-Voice-Name")).toBe("he-IL-Chirp3-HD-Charon");
+      }
+      expect(speech).toHaveBeenCalledTimes(1);
+      expect(gemini).toHaveBeenCalledTimes(1);
+    } finally { speech.mockRestore(); vi.unstubAllGlobals(); }
   });
 
   it("renders only an explicitly queued matching script, stores one private WAV, and reuses it", async () => {
