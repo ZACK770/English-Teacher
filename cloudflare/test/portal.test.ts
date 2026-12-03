@@ -2580,8 +2580,12 @@ describe("real learner portal", () => {
     const tutor = new TutorSession({ send, close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
     const basicListen = vi.spyOn(tutor, "basicListen").mockResolvedValue(undefined);
     for (const task of ["pbxToAi", "aiToOutput", "pacedOutput", "watchdog"]) vi.spyOn(tutor, task).mockResolvedValue(undefined);
+    const finalNotice = vi.spyOn(tutor, "playFinalNotice");
     const running = tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "router-channel", callId, caller: "0500000001" }), null, true);
-    if (fault) await vi.advanceTimersByTimeAsync(6000);
+    if (fault) {
+      await vi.waitFor(() => expect(finalNotice).toHaveBeenCalled(), { timeout: 3000 });
+      await vi.advanceTimersByTimeAsync(6000);
+    }
     await running;
     expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
     expect(cascade).toHaveBeenCalledTimes(primary && (config === "saved" || config==="tiered") ? 1 : 0);
