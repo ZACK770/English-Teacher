@@ -10,7 +10,7 @@ const MAX_TURNS=480;
 const MAX_TEXT=2400;
 // Structural words and classroom chatter do not fill a vocabulary review.
 // A real assigned target or multi-word expression remains eligible.
-const filler=new Set("i you he she it we they me my your his her our their the a an this that these those to in at on with and or of was were is are am be has have had can could would will do does did not there what who where when how why for from if because but yes no ok okay right good great nice very some any many much more most one two three four five six seven eight nine ten please say said repeat lesson english word words teacher student correct answer question practice example try again listen speak call".split(" "));
+const filler=new Set("i you he she it we they me us him them my your his her our their mine yours ours theirs myself yourself themselves the a an this that these those to in at on with and or of was were is are am be has have had can could would will do does did not there what who where when how why for from if because but yes no ok okay right good great nice very some any many much more most one two three four five six seven eight nine ten please say said repeat lesson english word words teacher student correct answer question practice example try again listen speak call".split(" "));
 const tokenPattern=/[\p{L}\p{N}]+(?:'[\p{L}]+)?/gu;
 const english=(s:string)=>/^[a-z]+(?:'[a-z]+)?$/.test(s);
 const normalize=(s:string)=>s.normalize("NFKC").replace(/[’‘]/g,"'").toLowerCase();

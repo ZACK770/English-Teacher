@@ -1799,6 +1799,7 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     }
     expect(mail.text+" "+mail.html).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT|neighbour/);
     expect(mail.text).toContain(recapStatusLabels.learner_used);
+    expect(words.map((w:any)=>w.text)).not.toContain("us");
     expect(JSON.stringify(data)).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT/);
     expect((await request(path+"?call_id="+callId,tokenB)).status).toBe(404);
   });
