@@ -1,3 +1,4 @@
+import { RECAP_OFFER, RECAP_EMAIL_SEND_TIMEOUT_MS, queueRecapEmail, flushRecapEmail, recapEmailMessage, readRecapEmailStatus } from "../src/lesson-recap-email";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
 import { DatabaseSync } from "node:sqlite";
@@ -7,7 +8,7 @@ import { AccessPolicySchema, BusinessStore } from "../src/business";
 import { BasicTranslator } from "../src/basic";
 import { buildSystemInstruction, controlsFromSettings } from "../src/controls";
 import { type Env, settings } from "../src/env";
-import { applyLearnerControls, materialsKind, saveIntake, TeacherSchema, teachersKind } from "../src/learner";
+import { ownedLessonRecap, applyLearnerControls, materialsKind, saveIntake, TeacherSchema, teachersKind } from "../src/learner";
 import { ProgressStore } from "../src/progress";
 import { handleCallback, markQuickIntro, quickOpening, runtimeContext, startSchool } from "../src/pbx";
 import { adCampaignReport, matchesEmailReadBack, recordSalesTool, startAdEntry, wordsEmail } from "../src/ad-entry";
@@ -1664,6 +1665,176 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     const p=plan(targets.slice(0,2));await finish("learner-a","recap-exhausted",p);
     const result=(await (await request(path)).json() as any).recap;
     expect(result.prep.kind).toBe("review_fallback");expect(result.prep.items.map((t:any)=>t.id)).toEqual(p.vocabulary.map(t=>t.id));
+  });
+  it.each([
+    {label:"accepted",approve:"כן",readback:"a012@example.com",answer:"כן",expected:true},
+    {label:"declined",approve:"לא",readback:"a012@example.com",answer:"כן",expected:false},
+    {label:"unheard offer",approve:"כן",readback:"a012@example.com",answer:"כן",silentOffer:true,expected:false},
+    {label:"wrong readback",approve:"כן",readback:"a12@example.com",answer:"כן",expected:false},
+    {label:"ambiguous readback answer",approve:"כן",readback:"a012@example.com",answer:"כן אבל לא זה",expected:false},
+    {label:"mismatched send",approve:"כן",readback:"a012@example.com",answer:"כן",sendTo:"a12@example.com",expected:false},
+    {label:"direct request",approve:"שלח לי סיכום השיעור במייל",readback:"a012@example.com",answer:"כן",silentOffer:true,expected:true},
+  ])("normal lesson recap email requires valid consent and readback: $label",async ({approve,readback,answer,expected,silentOffer,sendTo})=>{
+    const mail={send:vi.fn(async()=>({messageId:"test-acceptance"}))} as unknown as SendEmail;
+    env.PORTAL_EMAIL=mail;
+    const session=new TutorSession({send:vi.fn(),close:vi.fn()} as unknown as WebSocket,env,settings(env),"owner",null) as any;
+    session.profileId="student";session.customerId="learner-a";session.callId="recap-mail-lesson";
+    session.controls={...controlsFromSettings(false),lesson:plan(),recap_email:true};
+    await new LearningStore(env.DB).begin("learner-a",session.callId,session.controls.lesson);
+    const tool=(name:string,email="a012@example.com"):GeminiEvent=>({type:"tool_call",calls:[{name,args:{email}}]});
+    const tutor=(text:string):GeminiEvent=>({type:"transcript",role:"tutor",text});
+    const learner=(text:string):GeminiEvent=>({type:"transcript",role:"learner",text,finished:true});
+    const audio:GeminiEvent={type:"audio",pcm24k:new Uint8Array(960)};
+    const end:GeminiEvent={type:"turn_complete"};
+    const events:GeminiEvent[]=[
+      tool("prepare_recap_email"), // no consent
+      tutor(RECAP_OFFER),...(!silentOffer?[audio]:[]),end,
+      learner(approve),tutor("מה כתובת המייל?"),audio,end,
+      learner("a zero one two at example dot com"),tool("prepare_recap_email"),end,
+      tutor("הכתובת היא "+readback+". הכתובת נכונה?"),audio,end,
+      learner(answer),tool("confirm_recap_email",sendTo),tool("confirm_recap_email")
+    ];
+    const submit=vi.fn();
+    session.ai={submitToolResult:submit,next:async()=>{if(!events.length)session.abort.abort();return events.shift();}};
+    await session.aiToOutput();
+    expect(submit.mock.calls[0][1]).toBe(false);
+    expect(submit.mock.calls[2][2]).toMatchObject({queued:expected,sent:false});
+    expect(submit.mock.calls[3][1]).toBe(false);
+    expect(mail.send).not.toHaveBeenCalled();
+    expect(await flushRecapEmail(env.DB,mail,"learner-b",session.callId,()=>ownedLessonRecap(env.DB,"learner-b",session.callId))).toBe("none");
+    if(!expected)return;
+    expect(await flushRecapEmail(env.DB,mail,"learner-a",session.callId,()=>ownedLessonRecap(env.DB,"learner-a",session.callId))).toBe("unavailable");
+    const p=plan();const store=await finish("learner-a",session.callId,p);
+    await store.record("learner-a",session.callId,{activity_id:"practice-1",vocabulary:[{word_id:p.vocabulary[0].id,score:100}]});
+    const {recap} = await (await request(path+"?call_id="+session.callId)).json() as any;
+    expect(recap.words[0].status).toBe("independent");
+    expect(await flushRecapEmail(env.DB,mail,"learner-a",session.callId,()=>ownedLessonRecap(env.DB,"learner-a",session.callId))).toBe("sent");
+    expect(mail.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({to:"a012@example.com",...recapEmailMessage(recap)}));
+    expect(await flushRecapEmail(env.DB,mail,"learner-a",session.callId,()=>ownedLessonRecap(env.DB,"learner-a",session.callId))).toBe("none");
+    expect((await b.loadContext("preferences:learner-a")).email).toBeUndefined();
+  });
+  it.each([{engine:"cascade",mode:"free"},{engine:"cascade",mode:"paid"},{engine:"gemini",mode:"free"},{engine:"gemini",mode:"paid"}])(
+    "actual normal voice session queues and delivers shared portal recap after ending: $engine/$mode",async({engine,mode})=>{
+    const callId="normal-recap-"+engine+"-"+mode;
+    env.TLIVR_ROUTER_CHANNEL="router-channel";
+    await b.identifyCall("0500000001",callId,"ivr");
+    await b.saveContext(callId,{selected_bot:"student",quick_entry:"school",primary_teacher_entry:engine==="cascade"});
+    if(engine==="cascade")env.SCHOOL_VOICE_SETTINGS={fetch:async()=>Response.json({sonioxKey:"mock",openrouterKey:"mock",inworldKey:"mock",model:"google/gemini-2.5-flash",voice:"Amos"})} as unknown as Fetcher;
+    vi.spyOn(BusinessStore.prototype,"reserveCall").mockResolvedValue({seconds:240,mode});
+    const proto=engine==="cascade"?CascadeLive.prototype:GeminiLive.prototype;
+    vi.spyOn(proto,"connect").mockResolvedValue(undefined);
+    vi.spyOn(proto,"startGreeting").mockImplementation(()=>{});
+    const note=vi.spyOn(proto,"addContext").mockImplementation(()=>{});
+    vi.spyOn(proto,"close").mockImplementation(()=>{});
+    vi.spyOn(proto,"submitToolResult").mockImplementation(()=>{});
+    const audio:GeminiEvent={type:"audio",pcm24k:new Uint8Array(960)};
+    const end:GeminiEvent={type:"turn_complete"};
+    const tutor=(text:string):GeminiEvent=>({type:"transcript",role:"tutor",text});
+    const learner=(text:string):GeminiEvent=>({type:"transcript",role:"learner",text,finished:true});
+    const tool=(name:string,args:any):GeminiEvent=>({type:"tool_call",calls:[{name,args}]});
+    const events:GeminiEvent[]=[
+      tutor("How are you?"),audio,end,learner("I am fine"),tutor("What do you drink?"),audio,end,
+      learner("I drink water"),tutor("Good. You said water."),audio,end,
+      learner("I like tea"),tutor(RECAP_OFFER),audio,end,learner("כן"),tutor("מה כתובת המייל?"),audio,end,
+      learner("a zero one two at example dot com"),tool("prepare_recap_email",{email:"a012@example.com"}),end,
+      tutor("הכתובת היא a zero one two at example dot com. הכתובת נכונה?"),audio,end,
+      learner("כן"),tool("confirm_recap_email",{email:"a012@example.com"}),tutor("הכתובת אושרה."),audio,end,
+      learner("אני רוצה לסיים"),tool("end_session",{reason:"caller_requested"})
+    ];
+    const next=vi.spyOn(proto,"next").mockImplementation(async()=>events.shift()!);
+    const send=vi.fn(async()=>{
+      expect(db.sql.prepare("SELECT call_id FROM sessions WHERE student_id=? AND call_id=?").get("learner-a",session.callId)).toBeTruthy();
+      return {messageId:"test"};
+    });
+    env.PORTAL_EMAIL={send} as unknown as SendEmail;
+    const session=new TutorSession({send:vi.fn(),close:vi.fn()} as unknown as WebSocket,env,settings(env),"owner") as any;
+    vi.spyOn(session,"drainFinalAudio").mockResolvedValue(undefined);
+    await session.run(JSON.stringify({type:"start",format:"pcm16;rate=8000;ch=1",token:"router-channel",callId,caller:"0500000001"}),null,true);
+    expect(session.artifact.setup_message.setup.tools[0].functionDeclarations.map((t:any)=>t.name)).toContain("confirm_recap_email");
+    expect(note.mock.calls.filter(([v])=>String(v).includes("at the next natural pause after meaningful English practice"))).toHaveLength(1);
+    expect(next).toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    const recap=(await (await request(path+"?call_id="+encodeURIComponent(session.callId))).json() as any).recap;
+    expect(recap).toBeTruthy();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({to:"a012@example.com",...recapEmailMessage(recap)}));
+    const delivery=await readRecapEmailStatus(env.DB,"learner-a",session.callId);
+    expect(delivery).toMatchObject({status:"sent"});
+    expect(delivery?.attempt_started_at).toBeTruthy();
+    expect(delivery?.resolved_at).toBeTruthy();
+  });
+  it("atomically deduplicates a provider error and does not retry uncertain delivery or retain recipient",async()=>{
+    const p=plan();await finish("learner-a","recap-failed",p);
+    expect(await queueRecapEmail(env.DB,"learner-a","recap-failed","a012@example.com")).toBe(true);
+    expect(await queueRecapEmail(env.DB,"learner-a","recap-failed","a012@example.com")).toBe(false);
+    const mail={send:vi.fn(async()=>{throw Error("provider failure");})} as unknown as SendEmail;
+    const flush=()=>flushRecapEmail(env.DB,mail,"learner-a","recap-failed",()=>ownedLessonRecap(env.DB,"learner-a","recap-failed"));
+    expect((await Promise.all([flush(),flush()])).sort()).toEqual(["none","unknown"]);
+    expect(await flush()).toBe("none");expect(mail.send).toHaveBeenCalledOnce();
+    const row=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson_recap_email'").get();
+    expect(JSON.parse(String(row?.body))).toMatchObject({status:"unknown"});
+    expect(String(row?.body)).not.toContain("example.com");
+  });
+  it("bounds a hanging real binding promise while keeping portal available; no retry or late status rewrite",async()=>{
+    await finish("learner-a","recap-hung",plan());
+    const cid="learner-a", callId="recap-hung";
+    await queueRecapEmail(env.DB,cid,callId,"a012@example.com");
+    const load=()=>ownedLessonRecap(env.DB,cid,callId);
+    let start!:()=>void, accept!:(value:{messageId:string})=>void;
+    const started=new Promise<void>(resolve=>{start=resolve;});
+    const hanging=new Promise<{messageId:string}>(resolve=>{accept=resolve;});
+    const send=vi.fn(()=>{start();return hanging;});
+    const mail={send} as unknown as SendEmail;
+    const pending=await readRecapEmailStatus(env.DB,cid,callId);
+    expect(pending).toMatchObject({status:"pending"});
+    const api=()=>request(path+"?call_id="+callId);
+    vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
+    const flushing=flushRecapEmail(env.DB,mail,cid,callId,load);
+    await started;
+    const within=await api();
+    expect(within.status).toBe(200);
+    const data=await within.json() as any;
+    expect(data.recap).toBeTruthy();
+    const delivery=data.email_delivery;
+    expect(delivery.status).toBe("sending");
+    expect(Date.parse(delivery.attempt_deadline_at)-Date.parse(delivery.attempt_started_at)).toBe(RECAP_EMAIL_SEND_TIMEOUT_MS);
+    expect(JSON.stringify(data)).not.toContain("a012@example.com");
+    expect((await request(path+"?call_id="+callId,tokenB)).status).toBe(404);
+    expect(await flushRecapEmail(env.DB,mail,cid,callId,load)).toBe("none");
+    await vi.advanceTimersByTimeAsync(RECAP_EMAIL_SEND_TIMEOUT_MS);
+    expect(await flushing).toBe("unknown");
+    const after=await (await api()).json() as any;
+    expect(after.recap).toEqual(data.recap);
+    expect(after.email_delivery).toMatchObject({status:"unknown",attempt_started_at:delivery.attempt_started_at,attempt_deadline_at:delivery.attempt_deadline_at,resolved_at:delivery.attempt_deadline_at});
+    const saved=JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson_recap_email'").get()?.body));
+    expect(saved).toMatchObject({status:"unknown",reason:"timeout"});
+    expect(saved.email).toBeUndefined();
+    accept({messageId:"late-acceptance"});await Promise.resolve();
+    expect(await flushRecapEmail(env.DB,mail,cid,callId,load)).toBe("none");
+    expect((await readRecapEmailStatus(env.DB,cid,callId))?.status).toBe("unknown");
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it("projects an interrupted stale sending claim as uncertain without rewriting or resending",async()=>{
+    await finish("learner-a","recap-stale",plan());
+    const cid="learner-a",callId="recap-stale";
+    await queueRecapEmail(env.DB,cid,callId,"a012@example.com");
+    const row=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson_recap_email'").get();
+    const original=JSON.parse(String(row?.body));
+    const stale={customer_id:cid,call_id:callId,confirmed_at:original.confirmed_at,status:"sending",
+      attempt_started_at:new Date(Date.now()-9000).toISOString(),attempt_deadline_at:new Date(Date.now()-1000).toISOString()};
+    db.sql.prepare("UPDATE console_records SET body=? WHERE kind='lesson_recap_email'").run(JSON.stringify(stale));
+    const result=await (await request(path+"?call_id="+callId)).json() as any;
+    expect(result.email_delivery).toMatchObject({status:"unknown",attempt_deadline_at:stale.attempt_deadline_at});
+    const send=vi.fn();
+    expect(await flushRecapEmail(env.DB,{send} as unknown as SendEmail,cid,callId,()=>ownedLessonRecap(env.DB,cid,callId))).toBe("none");
+    expect(send).not.toHaveBeenCalled();
+    expect(JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson_recap_email'").get()?.body))).toEqual(stale);
+  });
+  it("cancels a queued educational recap before delivery if consent withdrawn",async()=>{
+    await finish("learner-a","recap-cancel",plan());
+    await queueRecapEmail(env.DB,"learner-a","recap-cancel","a012@example.com");
+    const mail={send:vi.fn(async()=>({messageId:"test"}))} as unknown as SendEmail;
+    expect(await flushRecapEmail(env.DB,mail,"learner-a","recap-cancel",()=>ownedLessonRecap(env.DB,"learner-a","recap-cancel"),true)).toBe("canceled");
+    expect(mail.send).not.toHaveBeenCalled();
   });
   it("does not use retired navigation sessions or another learner for the latest recap", async () => {
     const p=plan(targets.slice(0,2));await finish("learner-a","real-lesson",p,2,90_000);await finish("learner-a","retired-nav",p);await b.registerWebCall("retired-nav","learner-a","voice-navigator-live");

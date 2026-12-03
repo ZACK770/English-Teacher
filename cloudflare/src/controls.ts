@@ -70,7 +70,7 @@ export const TutorControlsSchema = z
   })
   .refine((c) => c.context_target_tokens < c.context_trigger_tokens, "context target must be smaller than trigger");
 
-export type TutorControls = z.output<typeof TutorControlsSchema> & { lesson?: LessonPlan; phone_lesson?: boolean; trial_phone?: boolean; intake_pending?: boolean; sales?: boolean; summary_callback?: boolean; teacher_name?: string; teacher_female?: boolean; learner_instructions?: string };
+export type TutorControls = z.output<typeof TutorControlsSchema> & { lesson?: LessonPlan; phone_lesson?: boolean; trial_phone?: boolean; intake_pending?: boolean; sales?: boolean; recap_email?: boolean; summary_callback?: boolean; teacher_name?: string; teacher_female?: boolean; learner_instructions?: string };
 
 export function controlsFromSettings(storeTranscripts: boolean): TutorControls {
   return TutorControlsSchema.parse({ store_transcripts: storeTranscripts });
