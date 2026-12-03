@@ -39,7 +39,7 @@ function monthlyAllowance(plan: FaqPlan): number { return plan.monthly_minutes |
 export function verifiedStartIntro(faq: SchoolFaq): string | undefined {
   const start = faq.plans.find(p => p.id === "school-step");
   if (!faq.startIntroAvailable || !start || start.billing !== "monthly" || start.price_ils !== 59 || monthlyAllowance(start) !== 180) return;
-  return "למצטרפים לראשונה, בכפוף לזכאות אישית ולמקום פנוי במבצע של עד 50 מצטרפים: חודש ראשון ב-25 שקלים, ולאחריו 59 שקלים מדי חודש, כולל מס ערך מוסף. עד 180 דקות בכל חודש. הזכאות והמקום נבדקים בעת ההצטרפות.";
+  return "במימוש ראשון של המבצע, כל עוד יש מקום מתוך 50 המקומות: חודש ראשון ב-25 שקלים, ולאחריו 59 שקלים מדי חודש, כולל מס ערך מוסף. עד 180 דקות בכל חודש. מחיר ההצטרפות המדויק יימסר לפני אישור התשלום.";
 }
 
 export function schoolFaqMonthlyDetails(faq: SchoolFaq): string {

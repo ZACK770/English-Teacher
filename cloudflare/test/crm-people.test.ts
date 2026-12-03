@@ -138,8 +138,10 @@ describe("test caller full reset from IVR and CRM", () => {
     expect(fresh.name).toBe("isaacOptions");
     expect(await new BusinessStore(env.DB).record("customers", target)).toMatchObject({ phone, name: "לקוח מהטלפון" });
     const sales = { PBXcallId: "next-sales-call", PBXextensionPath: "/3" };
-    expect(await call({ ...sales, isaacPackage: "1" }, phone, "sales")).toMatchObject({ name: "isaacPayConfirm" });
-    expect(await call({ ...sales, isaacPayConfirm: "1" }, phone, "sales")).toMatchObject({ type: "creditCard", paymentsMode: "kevaMonthly" });
+    expect(await call(sales, phone, "sales")).toMatchObject({ name: "isaacBuyerPackage" });
+    const quote = await call({ ...sales, isaacBuyerPackage: "1" }, phone, "sales");
+    expect(quote).toMatchObject({name:expect.stringMatching(/^isaacBuyerQuote[a-f0-9]{16}$/),enabledKeys:"0,1"});
+    expect(await call({ ...sales, [quote.name]: "1" }, phone, "sales")).toMatchObject({ type: "creditCard", paymentsMode: "kevaMonthly" });
     expect(sql.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
