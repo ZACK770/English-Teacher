@@ -1,7 +1,7 @@
 import { boundMissingMenuKey, callbackKeyProfile } from "./ivr-missing-key";
 import { buyerSalesResponse } from "./buyer-sales";
 import { PRIMARY_MAIN_PROMPT, PERSONAL_OPTIONS_PROMPT, PERSONAL_LEARNING_PARAMS } from "./personal-phone-copy";
-import { personalLearningResponse } from "./personal-phone-preferences";
+import { personalLearningResponse, type NativePersonalStep } from "./personal-phone-preferences";
 import { withPublicSalesGoogleAudio,salesAudioLogResult } from "./sales-menu-audio";
 import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
 import { salesFaqResponse } from "./ivr-sales-faq";
@@ -441,8 +441,19 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   const translatorAvailable=route==="languages" && p.PBXcallStatus!=="HANGUP" &&
     (await progress.listBots()).some(bot=>bot.enabled&&bot.phone_enabled&&bot.role==="translator");
   if (translatorAvailable && Object.hasOwn(languages, p.isaacLanguage)) values.language = languages[p.isaacLanguage];
-  const personalLearning=route==="mode"&&path===extensionPath(s.projectPath,"/2/2");
-  const modeKey = personalLearning ? undefined : ({ basic: "isaacBasicMode", advanced: "isaacAdvancedMode", mode: "isaacMode" } as Record<string, string>)[route];
+  const nativePersonalPaths:Record<string,NativePersonalStep> = {
+    [extensionPath(s.projectPath,"/2/2")]:"root",
+    [extensionPath(s.projectPath,"/2/2/1")]:"level",
+    [extensionPath(s.projectPath,"/2/2/2")]:"topic",
+    [extensionPath(s.projectPath,"/2/2/3")]:"more",
+  };
+  const nativeCandidate=route==="mode"?nativePersonalPaths[path]:undefined;
+  const nativeEnabled=s.systemPhone===SPEAKCALL_PHONE&&(env.PERSONAL_PREF_NATIVE_STEPS==="on"||
+    env.PERSONAL_PREF_NATIVE_STEPS==="owner-qa"&&(isCh14Owner(p.PBXphone)||visiblePhone(p.PBXphone??"")===TEST_RESET_PHONE));
+  const nativeStep=nativeEnabled?nativeCandidate:undefined;
+  const privateNativeChild=!!nativeCandidate&&nativeCandidate!=="root"&&!nativeEnabled;
+  const personalLearning=!!nativeCandidate&&(nativeCandidate==="root"||nativeEnabled);
+  const modeKey = personalLearning || privateNativeChild ? undefined : ({ basic: "isaacBasicMode", advanced: "isaacAdvancedMode", mode: "isaacMode" } as Record<string, string>)[route];
   const phoneTeachers=new Set(modeKey && p.PBXcallStatus!=="HANGUP"
     ? (await progress.listBots()).filter(bot=>bot.enabled&&bot.phone_enabled&&bot.role==="teacher").map(bot=>bot.id):[]);
   const courseAvailable=!!phoneTeachers.size && !!await enrolledPhoneCourse(b,customerId,phoneTeachers);
@@ -529,10 +540,11 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     result = pirsumfonWelcome();
   }
   else if (route === "ad" && p.isaacTeacher !== undefined && p.isaacTeacher !== "1") result = ivrResponse("school", p, copy, s.projectPath);
+  else if(privateNativeChild) result={type:"goTo",goTo:extensionPath(s.projectPath,"/2/2"),removeParams:PERSONAL_LEARNING_PARAMS};
   else if(personalLearning) {
     const available=(await progress.listBots()).some(bot=>bot.enabled&&bot.phone_enabled&&bot.role==="teacher");
     result=await personalLearningResponse(b,customerId,callId,p,s.projectPath,available,
-      ()=>startSchool(b,progress,s,callId,customerId));
+      ()=>startSchool(b,progress,s,callId,customerId),nativeStep);
   }
   else if(route==="bots"&&[extensionPath(s.projectPath,"/2/6"),extensionPath(s.projectPath,"/6")].includes(path)) {
     result={type:"goTo",goTo:extensionPath(s.projectPath,"/2"),removeParams:REMOVE};

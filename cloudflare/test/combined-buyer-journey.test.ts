@@ -123,12 +123,15 @@ function enableNewJourney() {
     SALES_SINGLE_AUDIO_URL:"https://example.test/retired-owner-single.wav",SALES_SINGLE_AUDIO_VERSION:"retired",
     SALES_OFFER_OUTBOUND_MODE:"off",PHONE_PROMOTIONS:"off"});
 }
-function journey(callId="buyer",phone="0500000001") {
+function journey(callId="buyer",phone="0500000001",post=false) {
  let chain:Record<string,string>={};
  let previous:Record<string,any>|undefined;
  const send=async(route="sales",path="/3",params:Record<string,string>={})=>{
   const q=new URLSearchParams({key:"cb",PBXnum:"0765673575",PBXextensionPath:path,PBXphone:phone,PBXcallId:callId,...chain,...params});
-  const res=await handleCallback(new Request("https://example.test/v1/technoline/ivr/"+route+"?"+q),env,settings(env),route);
+  const url="https://example.test/v1/technoline/ivr/"+route;
+  if(post){env.TLIVR_CALLBACK_BODY_SECRET="cb-body";q.delete("key");q.set("callback_key","cb-body");}
+  const req=post?new Request(url,{method:"POST",body:q}):new Request(url+"?"+q);
+  const res=await handleCallback(req,env,settings(env),route);
   for(const name of res.removeParams??[])delete chain[name];
   previous=res;
   return res;
@@ -427,6 +430,51 @@ describe("independent cross-branch help and audio guards",()=>{
    const event=(await b.list("ivr-events")).find(e=>e.call_id==="profile-synthetic");
    expect(event?.request_key_profile).toEqual({query:{known:["PBXextensionPath","PBXnum"],other_count:1},form:{known:["PBXcallId","PBXcallStatus","PBXphone","isaacUnused"],other_count:1}});
    expect(JSON.stringify(event?.request_key_profile)).not.toContain("secret");expect(JSON.stringify(event?.request_key_profile)).not.toContain("0500000001");
+ });
+ it("uses new first-module native POST steps for level and topic, with no stale first-arrival selection",async()=>{
+   enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="on";
+   await new ProgressStore(env.DB).createBot({id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true},controlsFromSettings(false));
+   const j=journey("native-pref","0500000001",true);
+   expect(await j.send("mode","/2/2")).toMatchObject({name:"isaacLearningPref",enabledKeys:"0,1,2,3"});
+   expect(await j.key("1","mode","/2/2")).toMatchObject({type:"goTo",goTo:"/2/2/1"});
+   const first=await j.send("mode","/2/2/1",{isaacLearningLevel:"2"});
+   expect(first).toMatchObject({name:"isaacLearningLevel",enabledKeys:"0,1,2"});
+   expect(first).not.toHaveProperty("removeParams");
+   expect((await b.loadContext("preferences:c1")).level).toBeUndefined();
+   expect(await j.key("2","mode","/2/2/1")).toMatchObject({type:"goTo",goTo:"/2/2"});
+   const after=await j.send("mode","/2/2");
+   expect(after.name).toBe("isaacLearningPref");expect(audioText(after)).toContain("הרמה");
+   expect((await b.loadContext("preferences:c1")).level).toBe("intermediate");
+   expect(await j.key("2","mode","/2/2")).toMatchObject({type:"goTo",goTo:"/2/2/2"});
+   const topic=await j.send("mode","/2/2/2");expect(topic.name).toBe("isaacLearningTopic");expect(topic).not.toHaveProperty("removeParams");
+   expect(await j.key("1","mode","/2/2/2")).toMatchObject({type:"goTo",goTo:"/2/2"});
+   expect((await j.send("mode","/2/2")).name).toBe("isaacLearningPref");
+   expect((await b.loadContext("preferences:c1")).topic).toBe("recommended");
+   expect(await j.key("0","mode","/2/2")).toMatchObject({goTo:"/2"});assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("keeps paid topic pagination in different native steps and rechecks entitlements at selection",async()=>{
+   enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="on";
+   await new ProgressStore(env.DB).createBot({id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true},controlsFromSettings(false));
+   db.sql.exec("INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at) VALUES ('native-paid','c1','school-pace','school','native-paid',119,0,200,'2999-01-01','2020-01-01')");
+   const j=journey("native-paid","0500000001",true);await j.send("mode","/2/2");
+   await j.key("1","mode","/2/2");expect(await j.send("mode","/2/2/1")).toMatchObject({enabledKeys:"0,1,2,3"});
+   await j.key("3","mode","/2/2/1");await j.send("mode","/2/2");await j.key("2","mode","/2/2");
+   const first=await j.send("mode","/2/2/2");expect(first.enabledKeys).toContain("9");
+   expect(await j.key("9","mode","/2/2/2")).toMatchObject({goTo:"/2/2/3"});
+   expect(await j.send("mode","/2/2/3")).toMatchObject({name:"isaacLearningTopic",enabledKeys:"0,1,2,3,9"});
+   db.sql.exec("DELETE FROM sales_receipts WHERE id='native-paid'");
+   expect(await j.key("1","mode","/2/2/3")).toMatchObject({goTo:"/2/2/2"});
+   const renewed=await j.send("mode","/2/2/2");expect(renewed.enabledKeys).not.toContain("9");
+   expect((await b.loadContext("preferences:c1")).topic).toBeUndefined();
+   assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("declines direct native child or unauthorized gate, and preserves original bounded flow for ordinary callers",async()=>{
+   enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="owner-qa";
+   const j=journey("direct-gate","0500000001",true);
+   expect(await j.send("mode","/2/2/1",{isaacLearningLevel:"3"})).toMatchObject({goTo:"/2/2"});
+   env.PERSONAL_PREF_NATIVE_STEPS="on";j.reset();
+   expect(await j.send("mode","/2/2/2",{isaacLearningTopic:"1"})).toMatchObject({goTo:"/2/2"});
+   expect((await b.loadContext("preferences:c1")).topic).toBeUndefined();expect(fetch).not.toHaveBeenCalled();
  });
  it("denies nonowner private alias before identifying or saving a customer",async()=>{
    enableNewJourney();

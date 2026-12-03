@@ -17,7 +17,7 @@ export function callbackKeyProfile(query: URLSearchParams, form: URLSearchParams
 
 function guardedName(path: string, base: string, name: string): boolean {
   if (path === extensionPath(base, "/2")) return name === "isaacOptions";
-  if (path === extensionPath(base, "/2/2")) return ["isaacLearningPref", "isaacLearningLevel", "isaacLearningTopic"].includes(name);
+  if (["/2/2", "/2/2/1", "/2/2/2", "/2/2/3"].some(x => path===extensionPath(base,x))) return ["isaacLearningPref", "isaacLearningLevel", "isaacLearningTopic"].includes(name);
   if (path === extensionPath(base, "/88")) return name === "isaacQuota";
   if (path === extensionPath(base, "/4")) return name === "isaacServiceMode";
   if (path === extensionPath(base, "/3")) return /^isaacBuyer(?:Package|Accounting|Faq|FaqBack|Quote[a-f0-9]{16})$/.test(name);
@@ -41,11 +41,14 @@ export async function boundMissingMenuKey(
   }
   const now = Date.now();
   const same = prev?.customerId === customerId && prev.path === path && prev.name === name && prev.expires > now;
-  const blank = p[name] === undefined || p[name] === "";
+  // A stale, explicitly returned parameter may identify a delayed callback from
+  // an earlier screen, not a missing-input provider failure. The normal
+  // per-stage validation handles it and fresh quote consent remains possible.
+  const blank = !Object.keys(p).some(k => k.startsWith("isaac") && p[k] !== "");
   const misses = same && blank ? prev.misses + 1 : 0;
   if (misses >= 2) {
     const service = path === extensionPath(base, "/4");
-    await b.saveContext(callId, { missing_menu_key: null, ...(path === extensionPath(base, "/2/2") ? { personal_learning_menu: null } : {}) });
+    await b.saveContext(callId, { missing_menu_key: null, ...(["/2/2", "/2/2/1", "/2/2/2", "/2/2/3"].some(x=>path===extensionPath(base,x)) ? { personal_learning_menu: null } : {}) });
     return { type: "goTo", goTo: extensionPath(base, service ? "/4/1" : "/4"),
       removeParams: [...new Set([...navigationRemovals, name])] };
   }
