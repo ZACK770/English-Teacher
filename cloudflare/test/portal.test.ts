@@ -2192,7 +2192,13 @@ describe("real learner portal", () => {
     }));
     expect(await recordSalesTool(b, customerId, "ad-1", "schedule_next_lesson", { day: "tomorrow", part_of_day: "evening" })).toBe(true);
     expect(await recordSalesTool(b, customerId, "ad-1", "request_payment_link", { plan_id: "trial-29", channel: "sms" })).toBe(false);
+    await b.save("packages", {...PRICING_PACKAGES.find(p=>p.id==="school-pace")!,active:false}, "school-pace");
+    expect(await recordSalesTool(b, customerId, "ad-1", "request_payment_link", { plan_id: "school-pace", channel: "email" }, mail)).toBe(false);
+    await b.save("packages", {...PRICING_PACKAGES.find(p=>p.id==="school-pace")!,price_ils:127}, "school-pace");
+    await b.save("packages", PRICING_PACKAGES.find(p=>p.id==="school-step")!, "school-step");
     expect(await recordSalesTool(b, customerId, "ad-1", "request_payment_link", { plan_id: "school-pace", channel: "email" }, mail)).toBe(true);
+    expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({text:expect.stringContaining('סמול טוק (127 ש"ח לחודש)')}));
+
     expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({ to: "learner001@example42.com", text: expect.stringContaining("https://speakool.net/learn?plan=school-pace&src=ad-radio-news") }));
     expect(await recordSalesTool(b, customerId, "ad-1", "request_payment_link", { plan_id: "school-step", channel: "sms" }, mail)).toBe(true);
     expect(mail.send).toHaveBeenCalledTimes(2);

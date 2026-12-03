@@ -1,3 +1,4 @@
+import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 import { fluentDeliverySystem, repeatedSchoolGreeting } from "./english-delivery";
 import { spokenHebrewText } from "./spoken-hebrew";
 import { explicitLearnerStop, lessonSpeechPrefix, stripSpokenLessonScore, confusedLearner, LESSON_SPOKEN_CONTRACT, CONFUSION_GUIDANCE } from "./lesson-speech-guard";
@@ -177,6 +178,7 @@ export class CascadeLive {
     private readonly semantic?: { model: string; mode: "shadow" | "active" },
     private readonly fallback?: CascadeFallback,
     private readonly schoolScope?: { level: LessonPlan["level"] },
+    private readonly schoolFaq?: SchoolFaq,
   ) {
     this.setup = setup.setup ?? {};
     this.tuning = resolveTurnTuning(config.tuning);
@@ -489,8 +491,9 @@ export class CascadeLive {
     const mixedStop = restricted && schoolScopeEndRequest(text);
     if (mixedStop) text = "Please end the call now.";
     const scopeTopic = mixedStop ? undefined : restricted;
-    if (scopeTopic) this.coach?.tutorInterrupted();
-    if (learner && this.coach && !scopeTopic) {
+    const faq = learner && !scopeTopic && !mixedStop && !explicitLearnerStop(text) && this.schoolFaq ? schoolFaqReply(text, this.schoolFaq) : undefined;
+    if (scopeTopic || faq) this.coach?.tutorInterrupted();
+    if (learner && this.coach && !scopeTopic && !faq) {
       const started = performance.now();
       try {
         if (!this.tutorPlaybackDrained()) this.coach.tutorInterrupted();
@@ -509,8 +512,8 @@ export class CascadeLive {
     this.generation = generation;
     // An optional, separately configured assessor gets only the ambiguous final turn.
     // Shadow never waits; active is bounded and must be separately validated.
-    const semanticInput = this.coach?.takeSemanticCandidate();
-    void this.answerWithCoach(text, generation.signal, decision, semanticInput, scopeTopic, learner).catch(error => {
+    const semanticInput = faq ? undefined : this.coach?.takeSemanticCandidate();
+    void this.answerWithCoach(text, generation.signal, decision, semanticInput, scopeTopic, learner, faq).catch(error => {
       if (!generation.signal.aborted) {
         const message = error instanceof Error ? error.message : "";
         const cause = /^(?:openrouter_(?:\d{3}|stream)|inworld_(?:\d{3}|stream)|google_tts_(?:\d{3}|empty|invalid_audio))$/.test(message) ? message : "cascade_response_failed";
@@ -522,7 +525,7 @@ export class CascadeLive {
     });
   }
 
-  private async answerWithCoach(text: string, signal: AbortSignal, decision?: CoachDecision, input?: SemanticInput, scopeTopic?: ReturnType<typeof restrictedSchoolTopic>, learner = false) {
+  private async answerWithCoach(text: string, signal: AbortSignal, decision?: CoachDecision, input?: SemanticInput, scopeTopic?: ReturnType<typeof restrictedSchoolTopic>, learner = false, faq?: string) {
     const toolNames = (this.setup.tools ?? []).flatMap(group => group.functionDeclarations ?? []).map(tool => tool.name);
     if (learner && toolNames.includes("record_lesson_summary") && toolNames.includes("end_session") && explicitLearnerStop(text) && !signal.aborted) {
       // Do not generate another exercise or a fabricated recap after a clear
@@ -550,6 +553,17 @@ export class CascadeLive {
       if (signal.aborted) return;
       this.history.push({role:"assistant",content:reply});
       this.coach?.tutorCompleted(reply);
+      this.events.push({type:"transcript",role:"tutor",text:"",finished:true});
+      this.events.push({type:"turn_complete"});
+      return;
+    }
+    if (faq && !signal.aborted) {
+      // A verified service FAQ must never trigger tools or count as practice.
+      this.history.push({role:"user",content:text});
+      this.events.push({type:"transcript",role:"tutor",text:faq,rawText:faq});
+      await this.speak(faq,signal);
+      if (signal.aborted) return;
+      this.history.push({role:"assistant",content:faq});
       this.events.push({type:"transcript",role:"tutor",text:"",finished:true});
       this.events.push({type:"turn_complete"});
       return;

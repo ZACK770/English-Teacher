@@ -1,3 +1,4 @@
+import { schoolFaqCatalog, schoolFaqPrompt, type SchoolFaq } from "./school-faq";
 import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
 import { explicitLearnerStop } from "./lesson-speech-guard";
 import { loadPilotTeacherControls } from "./pilot-teacher-controls";
@@ -103,6 +104,7 @@ export class TutorSession {
   private reminderSpeech = "";
   private learnerNameTurns: Parameters<typeof saveLearnerName>[3] = [];
   private schoolCascade = false;
+  private schoolFaq?: SchoolFaq;
   private conversationEvidence = new ConversationEvidence();
   private salesWindowOpen = false;
   private practiceStarted: { at: number; failureGapMs: number } | null = null;
@@ -500,7 +502,13 @@ export class TutorSession {
         this.directVoiceTest = await directVoiceMode(this.env,this.customerId,visiblePhone(this.callerPhone)??"",qaPhoneTrial,shared && !!callContext.primary_teacher_entry).catch(()=>null);
         if(this.directVoiceTest) this.controls.custom_instructions += "\n" + DIRECT_VOICE_GUIDANCE;
       }
-      const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial);
+      if (shared && !testChannel && !cascadePilot && !this.portal && !this.pilotBrowser && !this.offerCall &&
+          !!phoneLesson && (phoneLesson.language ?? "en") === "en" && bot.role === "teacher" &&
+          callContext.quick_entry === "school") {
+        this.schoolFaq = schoolFaqCatalog(await this.b.list("packages").catch(() => []), paymentsConfigured(this.env));
+        this.controls.custom_instructions += "\nReal SpeakCall service questions only: quote only verified public prices, never a promotion or discount not bound to this caller. For price questions: " + schoolFaqPrompt(this.schoolFaq) + ". Monthly plans renew monthly and can be cancelled at any time; fixed-term plans are total prices, not monthly subscriptions. Do not confuse fictional English roleplay payments with the service itself. Never request payment-card details. Do not proactively quote prices.";
+      }
+      const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial, this.schoolFaq);
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
       this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain, directVoiceTest: !!this.directVoiceTest });
       if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stopForBudget(reason), { paid });
@@ -1037,7 +1045,7 @@ export class TutorSession {
       },
     };
     return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback,
-      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level} : undefined);
+      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level} : undefined, this.schoolFaq);
   }
 
   private async reconnectGemini(preservePlayback = false) {

@@ -1,3 +1,4 @@
+import type { SchoolFaq } from "./school-faq";
 import { PAYMENT_FAILED_MESSAGE } from "../../src/paymentCopy";
 import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
 import { adOpening, adRuntimeContext, PHONE_TUTOR_PITCH, registerPirsumfonEntry, startAdEntry } from "./ad-entry";
@@ -187,7 +188,7 @@ async function adLearnerNameKnown(b: BusinessStore, customerId: string | null, s
   return !!learnerDisplayName(preferences.learner_name, preferences.learner_name ? undefined : (await b.record("customers", customerId))?.name);
 }
 
-export async function runtimeContext(b: BusinessStore, callId: string, sceneLeads = false, trial = false): Promise<string> {
+export async function runtimeContext(b: BusinessStore, callId: string, sceneLeads = false, trial = false, faq?: SchoolFaq): Promise<string> {
   const v = await b.loadContext(callId);
   const lines: string[] = [];
   if (v.quick_entry) {
@@ -199,7 +200,7 @@ export async function runtimeContext(b: BusinessStore, callId: string, sceneLead
   if (v.language) lines.push(`Translation target selected in IVR: ${v.language}.`);
   if (v.mode === "free") lines.push("Routing mode: no assigned course selected. Follow the active personal lesson conversation_mode, correction policy and curriculum targets; this routing flag does not select a free-conversation teaching style.");
   if (v.mode === "course") lines.push("Caller chose a structured lesson; follow the assigned course if present, otherwise start with a useful lesson at the learner's level.");
-  const ad = adRuntimeContext(v, sceneLeads, v.entry === "ad" && !trial && await adLearnerNameKnown(b, await b.customerForCall(callId)), trial);
+  const ad = adRuntimeContext(v, sceneLeads, v.entry === "ad" && !trial && await adLearnerNameKnown(b, await b.customerForCall(callId)), trial, faq);
   if (ad) lines.push(ad);
   else if (v.quick_entry === "school" && !trial) lines.push(PHONE_TUTOR_PITCH);
   return lines.join("\n");

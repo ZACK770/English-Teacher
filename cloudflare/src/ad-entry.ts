@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { schoolFaqCatalog, schoolFaqPrompt, schoolPlanPrice, type SchoolFaq } from "./school-faq";
 import { BusinessStore } from "./business";
 import { type Env, nowIso, randomHex, sha256Hex, type Settings } from "./env";
 import { enqueueLessonCallback, followupLessonTime, SPEAKCALL_PHONE, tomorrowAt } from "./callbacks";
@@ -14,11 +15,11 @@ export const SALES_SITE = "https://speakool.net";
 export const SALES_SENDER = "noreply@speakcall.app";
 
 export const SALES_PLANS = {
-  "school-step": { name: "צעד", price: "59 ש\"ח לחודש" },
-  "school-pace": { name: "בקצב", price: "119 ש\"ח לחודש" },
-  "school-fluent": { name: "שוטף", price: "199 ש\"ח לחודש" },
-  "school-foundations": { name: "יסודות", price: "690 ש\"ח" },
-  "school-mastery": { name: "שליטה מלאה", price: "1,490 ש\"ח" },
+  "school-step": { name: "סטארט", price: "59 ש\"ח לחודש" },
+  "school-pace": { name: "סמול טוק", price: "119 ש\"ח לחודש" },
+  "school-fluent": { name: "פרו", price: "199 ש\"ח לחודש" },
+  "school-foundations": { name: "מקס", price: "690 ש\"ח" },
+  "school-mastery": { name: "מאסטר", price: "1,490 ש\"ח" },
 } as const;
 type PlanId = keyof typeof SALES_PLANS;
 const PLAN_IDS = Object.keys(SALES_PLANS) as [PlanId, ...PlanId[]];
@@ -89,9 +90,9 @@ export function hasEligibleSummaryCallResponse(speech: string) {
 
 const AD_EMAIL_GUIDANCE = '- Do not offer to email the lesson summary or collect an email address unprompted. Only on explicit email-delivery request, accept letters/digits, preserving all digits and leading zeros; clarify only ambiguous characters. Call prepare_email with the full address, then say only "הכתובת היא [address]. הכתובת נכונה?", digits/symbols in English (zero, one, at, dot). Await explicit yes; corrections require preparing/reading back again. Failed confirmation: retry read-back once or say email was not sent. On accepted read-back, call save_email with the identical address, practised English words and one Hebrew summary sentence before continuing. Only its saved=true permits claiming saved/sent; prepare_email does neither.';
 
-export function adRuntimeContext(context: Record<string, any>, sceneLeads = false, nameKnown = false, trial = false): string {
+export function adRuntimeContext(context: Record<string, any>, sceneLeads = false, nameKnown = false, trial = false, faq?: SchoolFaq): string {
   if (context.entry !== "ad") return "";
-  const plans = (Object.entries(SALES_PLANS) as [PlanId, { name: string; price: string }][]).map(([id, p]) => `${p.name} (${id}): ${p.price}`).join("; ");
+  const plans = faq ? schoolFaqPrompt(faq) : (Object.entries(SALES_PLANS) as [PlanId, { name: string; price: string }][]).map(([id, p]) => `${p.name} (${id}): ${p.price}`).join("; ");
   if (trial) return [
     "Ad trial flow: start practice immediately with one achievable exchange. Never ask for name, level or other intake details. Adapt the difficulty from real answers; save level only if volunteered or explicitly changed (goal other unless volunteered).",
     "- Call start_ad_practice once after the first actual English-practice response, never during intake.",
@@ -113,7 +114,7 @@ export function adRuntimeContext(context: Record<string, any>, sceneLeads = fals
     AD_EMAIL_GUIDANCE,
     PHONE_TUTOR_PITCH,
     `- If asked about pricing, answer briefly and recommend at most one relevant plan with its price and one reason to subscribe: ${plans}. All plans are at speakool.net. Do not announce a session length or assume free minutes remain.`,
-    "- At the end, you may recommend one plan (price and one reason tied to what the caller just practised or their stated goal). A concise invitation to continue progress is better than another drill or a long sales monologue. Only if the learner asks for a payment link by email or SMS, call request_payment_link for that channel. Never claim an SMS was already sent.",
+    "- At the end, you may invite them to keep practising (one reason tied to what the caller just practised or their stated goal). Never quote a price unless asked. A concise invitation to continue progress is better than another drill or a long sales monologue. Only if the learner asks for a payment link by email or SMS, call request_payment_link for that channel. Never claim an SMS was already sent.",
     "- Never offer a discounted first month, a 29 shekel price, a free trial that requires a credit card, or any price or benefit not listed here. Do not pressure; one offer is enough.",
     "- Say goodbye once and call end_session.",
   ].join("\n");
@@ -303,8 +304,10 @@ export async function recordSalesTool(b: BusinessStore, customerId: string, call
     const email = (await b.loadContext("preferences:" + customerId)).email;
     if (parsed.data.channel === "email" && !email) return false;
     const link = paymentLink(parsed.data.plan_id, campaign);
-    const plan = SALES_PLANS[parsed.data.plan_id];
-    const sent = parsed.data.channel === "email" && await sendMail(mail, email, `קישור להצטרפות למסלול ${plan.name} בספיקול`, ["שלום מספיקול,", `זה הקישור שביקשו מאיתנו לשלוח להצטרפות למסלול ${plan.name} (${plan.price}):`, link, "אם יש שאלה, אפשר פשוט לענות למייל או להתקשר."]);
+    const record = await b.record("packages", parsed.data.plan_id);
+    const plan = schoolFaqCatalog(record ? [{...record, id: parsed.data.plan_id}] : [], false).plans[0];
+    if (!plan) return false;
+    const sent = parsed.data.channel === "email" && await sendMail(mail, email, `קישור להצטרפות למסלול ${plan.name} בספיקול`, ["שלום מספיקול,", `זה הקישור שביקשו מאיתנו לשלוח להצטרפות למסלול ${plan.name} (${schoolPlanPrice(plan)}):`, link, "אם יש שאלה, אפשר פשוט לענות למייל או להתקשר."]);
     await b.save(SALES_FOLLOWUPS, { ...base, type: "payment_link", ...parsed.data, ...(parsed.data.channel === "email" ? { email } : {}), link, status: sent ? "sent" : "pending" });
     return true;
   }
