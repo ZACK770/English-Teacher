@@ -1,4 +1,5 @@
 import type { BusinessStore } from "./business";
+import { CONTACT_OPTOUT_PROMPT } from "./contact-suppression";
 import { type Env, nowIso } from "./env";
 import { visiblePhone } from "./phone";
 import { HANUKKAH_PACKAGE } from "./phone-promotion-copy";
@@ -11,14 +12,15 @@ export const offerMenu = (text: string, name = "isaacOffer", keys = "1") => ({
 });
 
 export async function recordedOfferMenu(env: Env) {
-  const menu = offerMenu(SALES_OFFER_TEXT);
+  const menu = offerMenu(SALES_OFFER_TEXT, "isaacOffer", "1,9");
+  menu.files.push({ text: CONTACT_OPTOUT_PROMPT });
   if (!env.PUBLIC_BASE_URL || !env.ASSETS) return menu;
   try {
     const url = new URL(env.PUBLIC_BASE_URL.replace(/\/$/, "") + "/brand/phone/" + SALES_OFFER_RECORDING);
     if (!["https:", "http:"].includes(url.protocol)) return menu;
     const audio = await env.ASSETS.fetch(new Request(url, { method: "HEAD" }));
     if (audio.ok && /^audio\/(?:x-)?wav(?:e)?(?:;|$)/i.test(audio.headers.get("Content-Type") ?? "")) {
-      return { ...menu, files: [{ fileLink: url.toString(), fileName: SALES_OFFER_RECORDING.replace(/\.wav$/, "") }] };
+      return { ...menu, files: [{ fileLink: url.toString(), fileName: SALES_OFFER_RECORDING.replace(/\.wav$/, "") }, { text: CONTACT_OPTOUT_PROMPT }] };
     }
   } catch {}
   return menu;

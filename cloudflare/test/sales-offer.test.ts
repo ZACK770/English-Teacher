@@ -11,6 +11,7 @@ import { TutorSession } from "../src/session";
 import { ExistingMonthlyEnrollmentError, PaymentStore, paymentResponse } from "../src/payments";
 import { SubscriptionStore } from "../src/subscriptions";
 import { handleCallback } from "../src/pbx";
+import { CONTACT_OPTOUT_PROMPT, CONTACT_OPTOUT_CONFIRMATION, CONTACT_SUPPRESSED } from "../src/contact-suppression";
 import { customerBought, enterSalesOffer, offerGift, offerSchedule, queueTestSalesOffer, salesOfferAllowed, salesOfferDialError, salesOfferResponse, selectSalesOffers, SALES_OFFER_TEXT, SALES_OFFER_RECORDING } from "../src/sales-offer";
 
 let sql: DatabaseSync, b: BusinessStore, env: Env;
@@ -557,10 +558,10 @@ describe("sales offers", () => {
     const assets = vi.fn(async () => new Response(null, { headers: { "Content-Type": "audio/wav" } }));
     env.ASSETS = { fetch: assets } as unknown as Fetcher;
     expect(await salesOfferResponse(b, env, "/", { PBXcallId: "call" }, "learner")).toMatchObject({
-      name: "isaacOffer", enabledKeys: "1", files: [{
+      name: "isaacOffer", enabledKeys: "1,9", files: [{
         fileLink: "https://example.test/brand/phone/" + SALES_OFFER_RECORDING,
         fileName: SALES_OFFER_RECORDING.replace(/\.wav$/, ""),
-      }],
+      }, { text: CONTACT_OPTOUT_PROMPT }],
     });
     expect(assets.mock.calls).toHaveLength(1);
     const request = (assets.mock.calls[0] as unknown as [Request])[0];
@@ -581,7 +582,7 @@ describe("sales offers", () => {
     });
     if (reason !== "no-binding") env.ASSETS = { fetch: assets } as unknown as Fetcher;
     expect(await salesOfferResponse(b, env, "/", { PBXcallId: "call" }, "learner"))
-      .toMatchObject({ name: "isaacOffer", files: [{ text: SALES_OFFER_TEXT }] });
+      .toMatchObject({ name: "isaacOffer", files: [{ text: SALES_OFFER_TEXT }, { text: CONTACT_OPTOUT_PROMPT }] });
   });
   it("fails closed and normalizes the allowlist", async () => {
     env.SALES_OFFER_MODE = "off";
@@ -724,16 +725,40 @@ describe("sales offers", () => {
     await enterSalesOffer(b, env, "stale-call", "learner");
     expect(await b.loadContext("stale-call")).toEqual({});
   });
-  it.each(["0", "ERROR", "2", "9"])("hangs up on unsupported offer key or timeout %s", async choice => {
+  it.each(["0", "ERROR", "2"])("hangs up on unsupported offer key or timeout %s", async choice => {
     await answered();
     const response = await salesOfferResponse(b, env, "/", { PBXcallId: "call", isaacOffer: choice }, "learner");
     expect(response).toEqual({ type: "hangup" });
     expect(await b.record("sales-offers", offerId)).toMatchObject({ status: "declined" });
   });
+  it("honors key 9 on a bound marketing offer even when the offer is disabled or expires", async () => {
+    await answered();
+    expect(await salesOfferResponse(b, env, "/", { PBXcallId: "call" }, "learner"))
+      .toMatchObject({ name: "isaacOffer", enabledKeys: "1,9" });
+    env.SALES_OFFER_MODE = "off";
+    vi.setSystemTime(new Date(+now + 7 * 86400000));
+    const request = { PBXcallId: "call", PBXphone: "+972501111111", isaacOffer: "9" };
+    for (let i = 0; i < 2; i++) {
+      expect(await salesOfferResponse(b, env, "/", request, "learner")).toEqual([
+        { type: "simpleMessage", files: [{ text: CONTACT_OPTOUT_CONFIRMATION }] },
+        { type: "hangup" },
+      ]);
+    }
+    expect(sql.prepare("SELECT kind,subject,actor FROM contact_suppressions ORDER BY kind").all()).toEqual([
+      { kind: "customer", subject: "learner", actor: "ivr-opt-out" },
+      { kind: "phone", subject: "0501111111", actor: "ivr-opt-out" },
+    ]);
+  });
+  it("does not interpret a different caller or a hangup as the marketing opt-out choice", async () => {
+    await answered();
+    await salesOfferResponse(b, env, "/", { PBXcallId: "call", isaacOffer: "9", PBXcallStatus: "HANGUP" }, "learner");
+    await salesOfferResponse(b, env, "/", { PBXcallId: "call", isaacOffer: "9", PBXphone: "0502222222" }, "learner");
+    expect(sql.prepare("SELECT * FROM contact_suppressions").all()).toHaveLength(0);
+  });
   it("shows the month offer only in its bound call and handles unavailable package", async () => {
     await answered();
     expect(await salesOfferResponse(b, env, "/", { PBXcallId: "other" }, "learner")).toBeNull();
-    expect(await salesOfferResponse(b, env, "/", { PBXcallId: "call" }, "learner")).toMatchObject({ name: "isaacOffer", enabledKeys: "1" });
+    expect(await salesOfferResponse(b, env, "/", { PBXcallId: "call" }, "learner")).toMatchObject({ name: "isaacOffer", enabledKeys: "1,9" });
     const create = vi.spyOn(PaymentStore.prototype, "create");
     sql.prepare("DELETE FROM console_records WHERE kind='packages' AND id='school-offer-week'").run();
     expect(await salesOfferResponse(b, env, "/", { PBXcallId: "call", isaacOffer: "1" }, "learner")).toMatchObject({ name: "isaacOfferUnavailable" });
@@ -825,7 +850,7 @@ describe("sales offers", () => {
     const store = new PaymentStore(b);
     const order = await store.orderForCall("call");
     expect(await paymentResponse(store, env, "/", { PBXcallId: "call", isaacPayConfirm: key }, "learner", ["school-offer-week"]))
-      .toMatchObject({ name: "isaacOffer", enabledKeys: "1", files: [{ fileLink: "https://example.test/brand/phone/" + SALES_OFFER_RECORDING }], removeParams: ["isaacPayConfirm", "isaacOffer"] });
+      .toMatchObject({ name: "isaacOffer", enabledKeys: "1,9", files: [{ fileLink: "https://example.test/brand/phone/" + SALES_OFFER_RECORDING }, { text: CONTACT_OPTOUT_PROMPT }], removeParams: ["isaacPayConfirm", "isaacOffer"] });
     expect(await store.orderForCall("call")).toMatchObject({ state: "cancelled" });
     expect(await b.record("sales-offers", offerId)).toMatchObject({ status: "offered" });
     expect(await salesOfferResponse(b, env, "/", { PBXcallId: "call", isaacOffer: "1" }, "learner")).toMatchObject({ name: "isaacPayConfirm" });
@@ -840,7 +865,7 @@ describe("sales offers", () => {
     expect(terms).toMatchObject({ name: "isaacPayConfirm", enabledKeys: "0,1" });
     expect(terms?.files[0].text).toBe("החודש הראשון רק 20 שקלים. לאחר מכן המנוי מתחדש אוטומטית במחיר 59 שקלים לחודש באשראי. אפשר לבטל בשלוחה 3 בתוך שלושים הימים הראשונים כדי שלא להתחייב לחודש נוסף. לאישור והמשך לתשלום הקישו 1. לחזרה הקישו 0.");
     expect(await salesOfferResponse(b, env, "/", { PBXcallId: "call", isaacOffer: "1", isaacPayConfirm: "0" }, "learner"))
-      .toMatchObject({ name: "isaacOffer", enabledKeys: "1", removeParams: ["isaacPayConfirm", "isaacOffer"] });
+      .toMatchObject({ name: "isaacOffer", enabledKeys: "1,9", removeParams: ["isaacPayConfirm", "isaacOffer"] });
     expect(await salesOfferResponse(b, env, "/", { PBXcallId: "call", isaacOffer: "1" }, "learner"))
       .toMatchObject({ name: "isaacPayConfirm" });
   });
@@ -886,7 +911,7 @@ describe("sales offers", () => {
     Object.assign(env, { SALES_OFFER_SKIP_PRACTICE: "1", TLIVR_CALLBACK_SECRET: "cb", TLIVR_PROJECT_ENABLED: "true", TLIVR_PROJECT_PATH: "/", TLIVR_SYSTEM_PHONE: "0765673575" });
     const request = new Request("https://example.test/v1/technoline/ivr/main?key=cb&PBXnum=0765673575&PBXextensionPath=/&PBXphone=0501111111&PBXcallId=call");
     expect(await handleCallback(request, env, settings(env), "main"))
-      .toMatchObject({ name: "isaacOffer", enabledKeys: "1" });
+      .toMatchObject({ name: "isaacOffer", enabledKeys: "1,9" });
     expect(sql.prepare("SELECT COUNT(*) AS n FROM usage_allocations").get()!.n).toBe(0);
     const ordinary = new Request("https://example.test/v1/technoline/ivr/main?key=cb&PBXnum=0765673575&PBXextensionPath=/&PBXphone=0502222222&PBXcallId=ordinary");
     expect(await handleCallback(ordinary, env, settings(env), "main"))
@@ -925,5 +950,44 @@ describe("engaged learner campaign audience", () => {
     await selectSalesOffers(env);
     expect(await b.record("sales-offers",offerId)).toMatchObject({status:"queued"});
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("dedicated phone marketing opt-out callback", () => {
+  function callback(phone: string, extra = {}, route = "opt-out", secret = "cb", path = "/90") {
+    const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: secret === "bad" ? "cb" : secret,
+      TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" };
+    const params = new URLSearchParams({ key: secret, PBXcallId: "opt-out-call", PBXnum: "0765673575",
+      PBXextensionPath: path, PBXphone: phone, ...extra });
+    return handleCallback(new Request("https://example.test/v1/technoline/ivr/" + route + "?" + params), pbxEnv, settings(pbxEnv), route);
+  }
+  it("normalizes caller identity and cancels future outreach without modifying unrelated numbers", async () => {
+    await selectSalesOffers(env);
+    expect(sql.prepare("SELECT status FROM callback_requests").all()).toEqual([{status:"queued"}]);
+    const result = await callback("+972501111111");
+    expect(result).toEqual([{ type: "simpleMessage", files: [{ text: CONTACT_OPTOUT_CONFIRMATION }] }, { type: "hangup" }]);
+    expect(sql.prepare("SELECT status,last_error FROM callback_requests").all()).toEqual([{status:"failed",last_error:CONTACT_SUPPRESSED}]);
+    expect(await b.record("sales-offers", offerId)).toMatchObject({ status: "suppressed" });
+    expect(await callback("0501111111")).toEqual(result);
+    expect(sql.prepare("SELECT count(*) n FROM contact_suppressions").get()).toEqual({n:2});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("suppresses a phone without any registered account and does not create an account", async () => {
+    await callback("+972502222222");
+    expect(sql.prepare("SELECT kind,subject FROM contact_suppressions").all()).toEqual([{kind:"phone",subject:"0502222222"}]);
+    expect(sql.prepare("SELECT COUNT(*) n FROM customers").get()).toEqual({n:1});
+  });
+  it("rejects unauthorized callbacks and ignores hangup, hidden callers and ordinary main menu key 9", async () => {
+    await expect(callback("0502222222", {}, "opt-out", "bad")).rejects.toMatchObject({ status: 401 });
+    expect(await callback("0502222222", { PBXcallStatus: "HANGUP" })).toEqual({ type: "hangup" });
+    expect(await callback("private")).toMatchObject({type:"simpleMenu",name:"hiddenCallerEnd"});
+    expect(await callback("0502222222", { isaacMain: "9" }, "main", "cb", "/")).toMatchObject({goTo:"/2"});
+    expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
+  });
+  it("never announces success when the suppression cannot be persisted", async () => {
+    sql.exec("DROP TABLE contact_suppressions");
+    const result = await callback("0502222222");
+    expect(JSON.stringify(result)).not.toContain(CONTACT_OPTOUT_CONFIRMATION);
   });
 });

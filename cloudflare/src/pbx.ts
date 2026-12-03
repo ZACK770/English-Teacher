@@ -3,6 +3,7 @@ import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
 import { adOpening, adRuntimeContext, PHONE_TUTOR_PITCH, registerPirsumfonEntry, startAdEntry } from "./ad-entry";
 import { z } from "zod";
 import { BusinessStore } from "./business";
+import { contactOptOutConfirmation, suppressVerifiedCaller } from "./contact-suppression";
 import { canCallWithLessonSummary, normalizePhone, SPEAKCALL_PHONE } from "./callbacks";
 import { type Env, type Settings, HttpError, extensionPath, nowIso, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
 import { PaymentStore, paymentResponse, canPurchaseByPhone, SCHOOL_SALES_PACKAGE_IDS } from "./payments";
@@ -316,6 +317,17 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
 
 async function authenticatedCallback(p: Record<string, string>, env: Env, s: Settings, route: string, callId: string, path: string, clock: number, method: string, ctx?: ExecutionContext): Promise<IVRResponse> {
   const b = new BusinessStore(env.DB);
+  if (route === "opt-out") {
+    // This callback is reserved for the dedicated campaign unsubscribe extension.
+    // Do not reinterpret a 9 in any ordinary lesson, sales or payment menu.
+    if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+    const { customer } = await suppressVerifiedCaller(env, p.PBXphone);
+    const result = contactOptOutConfirmation();
+    await b.save("ivr-events", { call_id: callId, customer_id: customer, route, extension: path, input: {},
+      output: result, finished: false, latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
+      .catch(() => console.warn("Technoline IVR opt-out event could not be saved"));
+    return result;
+  }
   const progress = new ProgressStore(env.DB);
   const customerId = await b.identifyCall(p.PBXphone ?? "private", callId, "ivr");
   if (route === "service" && path === extensionPath(s.projectPath, "/4") && p.FILEID_isaacMessage) {

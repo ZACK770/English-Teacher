@@ -374,7 +374,7 @@ describe("bound monthly sales offer billing", () => {
       body: new URLSearchParams({ callback_key: "cb", PBXnum: "0765673575", PBXextensionPath: "/", PBXphone: "0500000001", PBXcallId: callId, ...params }),
     });
     expect(await handleCallback(request({}), env, settings(env), "main")).toMatchObject({
-      name: "isaacOffer", enabledKeys: "1", files: [{ text: SALES_OFFER_TEXT }],
+      name: "isaacOffer", enabledKeys: "1,9", files: [{ text: SALES_OFFER_TEXT }, { text: expect.stringContaining("הקישו 9") }],
     });
     expect(await handleCallback(request({ isaacOffer: "1" }), env, settings(env), "main"))
       .toMatchObject({ name: "isaacPayConfirm", files: [{ text: SALES_OFFER_TERMS_TEXT }] });

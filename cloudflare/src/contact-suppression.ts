@@ -44,14 +44,15 @@ export async function customerContactSuppressed(db: D1Database, customer: string
   return !!await db.prepare("SELECT 1 FROM contact_suppressions WHERE kind='customer' AND subject=?").bind(customer).first();
 }
 
-/** No automatic opt-in or outbound confirmation. This is a manual recorded
- * request; incoming service/lessons and payment notices remain available. */
-export async function suppressCustomerContact(env: Env, customer: string, actor: string) {
-  const phones = await customerPhones(env.DB, customer);
+/** No automatic opt-in or outbound confirmation. Both staff and caller
+ * opt-out preserve incoming service/lessons and transactional payment notices. */
+async function persistSuppression(env: Env, customer: string | null, phones: string[], actor: string) {
   const at = nowIso();
   await env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO contact_suppressions(kind,subject,requested_at,actor) VALUES ('customer',?,?,?)").bind(customer, at, actor),
-    env.DB.prepare("UPDATE practice_reminders SET active=0,updated_at=? WHERE customer_id=? AND active=1").bind(at, customer),
+    ...(customer ? [
+      env.DB.prepare("INSERT OR IGNORE INTO contact_suppressions(kind,subject,requested_at,actor) VALUES ('customer',?,?,?)").bind(customer, at, actor),
+      env.DB.prepare("UPDATE practice_reminders SET active=0,updated_at=? WHERE customer_id=? AND active=1").bind(at, customer),
+    ] : []),
     ...phones.map(phone => env.DB.prepare("INSERT OR IGNORE INTO contact_suppressions(kind,subject,requested_at,actor) VALUES ('phone',?,?,?)").bind(phone, at, actor)),
     env.DB.prepare(`UPDATE callback_requests SET status='failed',last_error=?,next_attempt_at=NULL,updated_at=?
       WHERE status='queued' AND ${suppressedContactSql("callback_requests.phone")}`).bind(CONTACT_SUPPRESSED, at),
@@ -60,3 +61,27 @@ export async function suppressCustomerContact(env: Env, customer: string, actor:
   ]);
   return { suppressed: true };
 }
+
+
+export async function suppressCustomerContact(env: Env, customer: string, actor: string) {
+  return persistSuppression(env, customer, await customerPhones(env.DB, customer), actor);
+}
+
+/** Provider-authenticated, visible caller only; an unregistered number is sufficient.
+ * Resolve ownership from the phone rather than trusting a previous call/customer ID. */
+export async function suppressVerifiedCaller(env: Env, caller: string) {
+  const phone = visiblePhone(caller);
+  if (!phone) throw new Error("Visible caller required");
+  const owner = await env.DB.prepare(contactOwnerSql("?1")).bind(phone).first<{id: string}>();
+  const customer = owner?.id ?? null;
+  const aliases = customer ? await customerPhones(env.DB, customer) : [];
+  await persistSuppression(env, customer, [...new Set([phone, ...aliases])], "ivr-opt-out");
+  return { customer };
+}
+
+export const CONTACT_OPTOUT_PROMPT = "להסרה משיחות וצינתוקים שיווקיים, הקישו 9.";
+export const CONTACT_OPTOUT_CONFIRMATION = "המספר שלכם הוסר משיחות וצינתוקים שיווקיים. תודה ולהתראות.";
+export const contactOptOutConfirmation = () => [
+  { type: "simpleMessage", files: [{ text: CONTACT_OPTOUT_CONFIRMATION }] },
+  { type: "hangup" },
+];
