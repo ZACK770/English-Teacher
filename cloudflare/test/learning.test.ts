@@ -765,3 +765,80 @@ describe("phone continuity across lessons", () => {
     expect((await b.loadContext("preferences:alice"))).toMatchObject({ learner_name: "תמר", pace: "slow" });
   });
 });
+
+describe("durable next actual teacher lesson", () => {
+  const bot = {id:"isaac-basic",role:"teacher"} as const;
+  const normal=async (customerId="alice",mode:"consume"|"plan"="consume",course=false)=>applyLearnerControls(b,customerId,bot,controlsFromSettings(false),undefined,"phone",false,undefined,{mode,course});
+  const finish=async (id:string,lesson:LessonPlan,turns=3,customerId="alice")=>{
+    await store.begin(customerId,id,lesson);
+    await b.registerWebCall(id,customerId,bot.id);
+    // Actual completed session including the assigned structured lesson, not a
+    // synthetic GET-only recap or a plan generated without an actual source.
+    await new ProgressStore(db as unknown as D1Database).saveSession({
+      student_id:customerId,call_id:id,started_at:new Date(Date.now()-120_000),learner_turns:turns,tutor_turns:3,observations:[],
+      transcript:null,summary:{summary_he:"",success_he:"",next_step_he:"",points:0},
+      usage:{input_text_tokens:0,input_audio_tokens:0,output_text_tokens:0,output_audio_tokens:0,thoughts_tokens:0,estimated_cost_usd:0,cost_basis:"test"},model:"test",
+    });
+  };
+  it("persists and consumes the exact next teacher's plan, twice; learner controls can override",async()=>{
+    const {persistNextPreparation,recapPreparation}=await import("../src/next-lesson-prep");
+    await b.savePreference("alice",{topic:"business",level:"intermediate",learning_load:"light",trial_setup:"selected"});
+    const first=await normal(); expect(first.lesson?.prepared_from).toBeUndefined();
+    await finish("first",first.lesson!);
+    const prep=(await normal("alice","plan")).lesson!.next_preparation!;
+    expect(prep.theme_he).toBeTruthy();expect(prep.target_ids.length).toBeGreaterThanOrEqual(3);expect(prep.topic).toBe("business");
+    expect(await persistNextPreparation(db as unknown as D1Database,"alice","first",prep)).toBe(true);
+    expect(await persistNextPreparation(db as unknown as D1Database,"alice","first",prep)).toBe(false);
+    const stored=JSON.parse(String(db.sql.prepare("SELECT plan_json FROM learning_lessons WHERE call_id='first'").get()!.plan_json));
+    const recap=recapPreparation(stored)!;
+    expect(recap.kind).toBe("planned");expect(recap.items.map(x=>x.id)).toEqual(prep.target_ids.slice(0,3));
+    const second=await normal();
+    expect(second.lesson?.prepared_from?.source_call_id).toBe("first");
+    expect(second.lesson?.vocabulary.map(t=>t.id)).toEqual(prep.target_ids);
+    expect(second.learner_instructions).toContain(prep.theme_he);
+    expect(second.opening_message).toContain("Begin"); // actual scene opener consumes prepared targets
+    expect(second.lesson?.topic).toBe(prep.topic);
+    // Same account cannot receive the other learner's plan.
+    expect((await normal("dana")).lesson?.prepared_from).toBeUndefined();
+    await finish("second",second.lesson!);
+    const prep2=(await normal("alice","plan")).lesson!.next_preparation!;
+    expect(await persistNextPreparation(db as unknown as D1Database,"alice","second",prep2)).toBe(true);
+    const third=await normal();expect(third.lesson?.prepared_from?.source_call_id).toBe("second");
+    expect(third.lesson?.vocabulary.map(t=>t.id)).toEqual(prep2.target_ids);
+    await b.savePreference("alice",{topic:"travel"});
+    const changed=await normal();expect(changed.lesson?.prepared_from).toBeUndefined();expect(changed.lesson?.topic).toBe("travel");
+  });
+  it("does not promise legacy/no-practice or older stale plans",async()=>{
+    const {persistNextPreparation,recapPreparation}=await import("../src/next-lesson-prep");
+    await b.savePreference("alice",{topic:"everyday",level:"beginner",trial_setup:"selected"});
+    const first=await normal();
+    expect(recapPreparation(first.lesson!)).toBeUndefined();
+    await finish("quiet",first.lesson!,0);
+    const prep=(await normal("alice","plan")).lesson!.next_preparation!;
+    expect(await persistNextPreparation(db as unknown as D1Database,"alice","quiet",prep)).toBe(false);
+    expect((await normal()).lesson?.prepared_from).toBeUndefined();
+    await finish("old",first.lesson!);
+    expect(await persistNextPreparation(db as unknown as D1Database,"alice","old",prep)).toBe(true);
+    await finish("legacy-next",first.lesson!);
+    expect((await normal()).lesson?.prepared_from).toBeUndefined();
+  });
+  it("uses actual enrolled course topic, not invented lexicon, and respects changing course",async()=>{
+    const {persistNextPreparation,recapPreparation}=await import("../src/next-lesson-prep");
+    await b.savePreference("alice",{topic:"everyday",level:"intermediate",trial_setup:"selected"});
+    // Existing administrator course/enrollment records; exact selected lesson title.
+    const course={id:"course",name:"Course",active:true,bot_id:bot.id,level:"intermediate",lessons:[{title:"Asking for a train ticket",goal:"Ask for a train ticket",instructions:"Practice a train ticket dialogue",passing_score:3},{title:"Asking about a hotel",goal:"Ask about a hotel",instructions:"Practice a hotel exchange",passing_score:3}]};
+    db.sql.prepare("INSERT INTO console_records(kind,id,body,created_at,updated_at) VALUES ('courses','course',?,?,?)").run(JSON.stringify(course),new Date().toISOString(),new Date().toISOString());
+    const enrollment={id:"enroll",customer_id:"alice",course_id:"course",status:"active",lesson_index:0};
+    db.sql.prepare("INSERT INTO console_records(kind,id,body,created_at,updated_at) VALUES ('enrollments','enroll',?,?,?)").run(JSON.stringify(enrollment),new Date().toISOString(),new Date().toISOString());
+    const first=await normal("alice","consume",true);await finish("course-source",first.lesson!);
+    const prep=(await normal("alice","plan",true)).lesson!.next_preparation!;
+    expect(prep.course_title).toBe("Asking for a train ticket");expect(prep.target_ids).toEqual([]);
+    expect(await persistNextPreparation(db as unknown as D1Database,"alice","course-source",prep)).toBe(true);
+    expect(recapPreparation({...first.lesson!,next_preparation:prep})?.items).toEqual([]);
+    const next=await normal("alice","consume",true);
+    expect(next.lesson?.prepared_from?.course_title).toBe(prep.course_title);
+    expect(next.opening_message).toContain(prep.course_title);
+    db.sql.prepare("UPDATE console_records SET body=? WHERE kind='enrollments' AND id='enroll'").run(JSON.stringify({...enrollment,lesson_index:1}));
+    expect((await normal("alice","consume",true)).lesson?.prepared_from).toBeUndefined();
+  });
+});
