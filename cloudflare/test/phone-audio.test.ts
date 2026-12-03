@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { URL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { FAQ_DRAFT_RECORDINGS_ENABLED, faqDraftRecordingForText, withRecordedAudio } from "../src/phone-audio";
+import { FAQ_DRAFT_RECORDINGS_ENABLED, approvedServiceVoiceRecording, faqDraftRecordingForText, serviceVoiceDraftRecordingForText, withRecordedAudio } from "../src/phone-audio";
 import { HIDDEN_CALLER_MESSAGE } from "../src/phone";
 import { wavToPcm } from "../src/audio";
 import { noticeFile, noticePcm, type PhoneNotice } from "../src/phone-notice";
@@ -63,12 +63,17 @@ describe("options menu prompt", () => {
 
 
 describe("FAQ draft recording approval boundary", () => {
-  const review = JSON.parse(readFileSync(new URL("../../docs/phone-faq-audio-review-20261203.json", import.meta.url), "utf8")) as Record<string, { text: string; sha256: string; text_sha256: string; asr_verified_exact: boolean; ivr_static_map_candidate: boolean; status: string }>;
+  const review = JSON.parse(readFileSync(new URL("../../docs/phone-faq-audio-review-20261203.json", import.meta.url), "utf8")) as Record<string, { text: string; sha256: string; text_sha256: string; asr_verified_exact: boolean; ivr_static_map_candidate: boolean; voice_session_map_candidate: boolean; status: string }>;
   it("keeps FAQ audio disabled before the owner approves the exact clips", () => {
     expect(FAQ_DRAFT_RECORDINGS_ENABLED).toBe(false);
     for (const { text } of Object.values(review)) {
       expect(withRecordedAudio({ files: [{ text }] }, "https://example.test/").files).toEqual([{ text }]);
     }
+  });
+  it("does not fetch prerecorded voice-session audio while approval is pending", async () => {
+    const fetch = vi.fn(); const env = { ASSETS: { fetch } } as unknown as Env;
+    for (const { text } of Object.values(review)) expect(await approvedServiceVoiceRecording(text, env)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
   });
   it.each(Object.entries(review))("verifies the owner-review bytes and exact wording of %s", (slug, record) => {
     const bytes = readFileSync(new URL(`../../public/brand/phone/${slug}.wav`, import.meta.url));
@@ -82,5 +87,12 @@ describe("FAQ draft recording approval boundary", () => {
     expect(record.status).toBe("draft_requires_owner_explicit_approval");
     expect(faqDraftRecordingForText(record.text)).toBe(record.ivr_static_map_candidate ? `${slug}.wav` : undefined);
     expect(faqDraftRecordingForText(record.text + " מחיר חדש.")).toBeUndefined();
+    expect(serviceVoiceDraftRecordingForText(record.text)).toEqual(record.voice_session_map_candidate ? { file: `${slug}.wav`, sha256: record.sha256 } : undefined);
+    expect(serviceVoiceDraftRecordingForText(record.text + " מחיר חדש.")).toBeUndefined();
+    if (record.voice_session_map_candidate) {
+      const pcm = wavToPcm(bytes);
+      expect(pcm.length).toBeGreaterThan(0);
+      expect(pcm.length % 2).toBe(0);
+    }
   });
 });
