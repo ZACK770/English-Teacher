@@ -1,3 +1,4 @@
+import { PRIMARY_MAIN_PROMPT, PERSONAL_OPTIONS_PROMPT } from "../src/personal-phone-preferences";
 import { menuRecording } from "./menu-recording-fixture";
 import {beforeEach,afterEach,describe,expect,it,vi} from "vitest";
 import {DatabaseSync} from "node:sqlite";
@@ -53,10 +54,10 @@ describe("dedicated inbound information and service admission",()=>{
   env.NEDARIM_PHONE_ENABLED="false";expect((await callback("sales","offline")).enabledKeys).toBe("0,9,6,7");
   expect(await callback("sales","offline",{isaacPayExit:"6"})).toMatchObject({goTo:"/7"});
  });
- it("preserves configured welcome, replaces obsolete quota recording and announces safe navigation",async()=>{
+ it("replaces stale welcome and personal recordings with exact new text; quota recording stays safe",async()=>{
   await b.putSetting("ivr-copy",{welcome:"ברוכים הבאים לספיקול. פשוט לדבר. לכניסה לשיעור הקישו 1. לאזור האישי הקישו 2.",options:"לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0.",quota:"יתרת השימוש הסתיימה. לרכישת חבילה הקישו 1. ללמידה הקישו 2. לחזרה הקישו 0."});
-  const main=await callback("main","map-main",{PBXextensionPath:"/"});expect(main.enabledKeys).toContain("3");expect(main.files).toEqual([menuRecording("ivr-main", "https://example.test")]);
-  const opts=await callback("options","map-options",{PBXextensionPath:"/2"});expect(opts.enabledKeys).toContain("4");expect(opts.enabledKeys).toContain("9");expect(opts.files).toContainEqual(menuRecording("ivr-options", "https://example.test"));
+  const main=await callback("main","map-main",{PBXextensionPath:"/"});expect(main.enabledKeys).toBe("1,2,3,4");expect(main.files).toEqual([{text:PRIMARY_MAIN_PROMPT}]);
+  const opts=await callback("options","map-options",{PBXextensionPath:"/2"});expect(opts.enabledKeys).toBe("0,1,2,3,4,5");expect(opts.files).toEqual([{text:PERSONAL_OPTIONS_PROMPT}]);
   const quota=await callback("quota","map-quota",{PBXextensionPath:"/88"});expect(quota.enabledKeys).toBe("0,1,4");expect(quota.files).toEqual([menuRecording("ivr-quota-no-lesson", "https://example.test")]);
   expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"4"})).toMatchObject({goTo:"/4"});
   expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"2"})).toMatchObject({type:"simpleMenu",enabledKeys:"0,1,4",removeParams:["isaacQuota"]});
