@@ -15,7 +15,7 @@ import { ProgressStore } from "./progress";
 import { DEFAULT_TEACHER_NAME, learnerDisplayName, PlanSchema, TeacherSchema, teachersKind } from "./learner";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
-import { recordedHangup, withRecordedAudio } from "./phone-audio";
+import { recordedHangup, reviewedMenuRecordingForText, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
 import { dedicatedOfferResponse, enterSalesOffer, salesOfferResponse } from "./sales-offer";
 import { isPhonePromotionPackage } from "./sales-offer-product";
@@ -368,6 +368,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
     const { customer } = await suppressVerifiedCaller(env, p.PBXphone);
     const result = contactOptOutConfirmation();
+    if (optionsOptOut && !(await b.loadContext(callId)).offer_call) withRecordedAudio(result[0], s.publicBaseUrl, true);
     await b.save("ivr-events", { call_id: callId, customer_id: customer, route, extension: path,
       input: optionsOptOut ? { isaacOptions: "9" } : legacyOfferOptOut ? { isaacOffer: "9" } : {}, action: "contact-opt-out", output: result, finished: false, latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
       .catch(() => console.warn("Technoline IVR opt-out event could not be saved"));
@@ -488,6 +489,20 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
       s.systemPhone === SPEAKCALL_PHONE && visiblePhone(p.PBXphone ?? "") === qaPhone) {
     await b.saveContext(callId, { qa_phone_trial_caller: qaPhone });
   }
+  const inboundServiceAudio = !offerContext.offer_call && (
+    route === "service" || route === "sales" && path === extensionPath(s.projectPath, "/3") ||
+    ["main", "options", "quota", "teachers", "mode", "languages", "translator", "start-translation"].includes(route)
+  );
+  const fixedOptions = "לבחירת מורה הקישו אחת. לבחירת סוג השיעור הקישו שתיים. לחבילות ותשלום הקישו שלוש. לשירות הלקוחות הקישו ארבע. לחזרה הקישו אפס.";
+  const fixedThanks = "ההודעה נשמרה, תודה. לחזרה הקישו אפס. לסיום הקישו אחת.";
+  const reviewed = (text: string) => inboundServiceAudio && s.publicBaseUrl && reviewedMenuRecordingForText(text);
+  const defaults = IVRCopySchema.parse({});
+  const hasFixedOptions = route === "options" && result.name === "isaacOptions" &&
+    result.files?.[0]?.text === defaults.options && reviewed(fixedOptions);
+  if (hasFixedOptions) result.files[0] = { text: fixedOptions };
+  if (route === "service" && result.name === "isaacThanks" && result.files?.[0]?.text === defaults.thanks && reviewed(fixedThanks)) {
+    result.files[0] = { text: fixedThanks };
+  }
   let slot = ({ main: "welcome", options: "options", school: "school", translator: "translator", languages: "languages", sales: "sales", quota: "quota", mode: "school_mode", service: "service" } as Record<string, string>)[route];
   if (slot && route !== "sales" && result.files?.length) {
     if (route === "service" && result.name === "isaacThanks") slot = "thanks";
@@ -499,18 +514,20 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     const others = (await progress.listBots()).some((bot) => bot.enabled && bot.phone_enabled && !["teacher", "translator"].includes(bot.role) && (owner || !isCh14Bot(bot.id, s)));
     result.enabledKeys = "0,1,2,3,4" + (owner ? ",5" : "") + (others ? ",6" : "");
     const more = "לשירותים נוספים הקישו 6.";
-    if (others && result.files[0].text) result.files[0] = { text: result.files[0].text + " " + more };
+    if (others && hasFixedOptions) result.files.push({ text: "לשירותים נוספים הקישו שש." });
+    else if (others && result.files[0].text) result.files[0] = { text: result.files[0].text + " " + more };
     else if (others) result.files.push({ text: more });
     if (env.PORTAL_EMAIL && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
       result.enabledKeys += ",7";
       result.files.push({ text: "לאיפוס חשבון הבדיקה הקישו 7." });
     }
-    if(serviceVoiceAvailable(env)&&result.files?.length)result.files.push({text:"לשאלות בקול או לשירות הלקוחות הקישו ארבע, ואז שתיים."});
+    if(!hasFixedOptions && serviceVoiceAvailable(env)&&result.files?.length)result.files.push({text:"לשאלות בקול או לשירות הלקוחות הקישו ארבע, ואז שתיים."});
     if (path === extensionPath(s.projectPath, "/2")) {
       result.enabledKeys += ",9";
       // Append after existing approved narration so custom/default WAVs and
       // all existing options keep their original audio and selection keys.
-      result.files.push({ text: CONTACT_OPTOUT_PROMPT });
+      const spoken = "להסרה משיחות וצינתוקים שיווקיים, הקישו תשע.";
+      result.files.push({ text: reviewed(spoken) ? spoken : CONTACT_OPTOUT_PROMPT });
     }
   }
   // The current saved welcome only mentions 1 and 2. Keep any existing
@@ -525,10 +542,6 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     if (result.type === "simpleMenu" && result.name === "isaacMain") result.files.push({ text: YIDDISH_NOTICE });
     if (p.isaacMain === "5" && result.type === "goTo") result.goTo = "/5";
   }
-  const inboundServiceAudio = !offerContext.offer_call && (
-    route === "service" || route === "sales" && path === extensionPath(s.projectPath, "/3") ||
-    ["main","options","quota"].includes(route)
-  );
   withRecordedAudio(result, s.publicBaseUrl, inboundServiceAudio);
   const inputs = Object.fromEntries(Object.entries(p).filter(([key]) => key.startsWith("isaac") || key === "FILEID_isaacMessage").map(([key, value]) => [key, value.slice(0, 200)]));
   await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, extension: path, input: inputs, output: result, finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
