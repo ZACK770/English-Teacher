@@ -15,3 +15,13 @@ WHERE id='monthly-grant-policy:v1'
 Read back one policy row and its effective time. This is not a payment or customer action. Coordinate with the Start pricing activation (0039) before publishing the updated FAQ. Until activation, the service must not claim the new reset is applied to an account. Never move the effective date backwards.
 
 A conversational cancellation request creates a durable, time-stamped CRM care case with an exact snapshot of the customer's current monthly standing-order candidates. The case is urgent manual work, **not** provider cancellation. The already-existing authenticated cancellation flow may stop the standing order after the customer's explicit scope confirmation and captures the provider acknowledgment. A signed late charge that appears after the request is preserved in an open payment issue for staff reconciliation; automatic renewal is withheld atomically. No new payment, refund or cancellation is initiated by service intake. A human must complete or verify provider cancellation before the next eligible charge: without this workflow, the system cannot guarantee that the provider will not collect. The case must not be described as canceled until provider confirmation and individual scope are verified.
+
+### Coordinating with the Start price
+
+Migration 0039 installs the Start policy disabled, with no cutoff, and leaves the existing package and plan intact. Before activation check the deployed Worker commit, the existing Start catalog price, and the policy records for both migrations. For a reviewed simultaneous cutover, submit the monthly reset update above and the following Start update in one atomic D1 batch:
+
+```sql
+UPDATE start_intro_policy SET enabled=1 WHERE id=1 AND enabled=0;
+```
+
+The activation trigger verifies the regular price, sets the package and plan allowance, exposes the introductory price and records the first activation timestamp in the same database statement. Read back the two effective dates, regular and introductory prices, and both allowance fields. A repeat leaves the original cutoff intact. Verify that already-issued quotes retain their saved amounts and that the recorded customer cohort comprises at most 50 distinct customers. Do not open the audio gate as part of this database operation.
