@@ -1,6 +1,9 @@
 import { yiddishVoices, isYiddishVoice, yiddishPreview } from "./yiddish-channel";
 import type { Env } from "./env";
-import { googleStandardVoices } from "./pbx-pilot-google";
+import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
+import { b64encode, wav } from "./audio";
+import { sonioxVoices, synthesizeSonioxMixed } from "./tts-fallback";
+import { inworldSpeechText } from "./speech-language";
 import { voiceMixInput } from "./voice-mix";
 
 const previewTuning = voiceMixInput.pick({ speed: true, temperature: true, languages: true,
@@ -11,11 +14,14 @@ const models = [
   { id: "openai/gpt-4.1-mini", name: "GPT-4.1 mini" },
   { id: "google/gemini-2.5-flash", name: "Gemini 2.5 Flash" },
   { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash (Preview)" },
+  { id: "google/gemini-3.1-flash-lite", name: "Gemini 3.1 Flash-Lite" },
+  { id: "google/gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite" },
 ];
 const voices = {
   yiddish: yiddishVoices,
   inworld: [{ id: "Amos", name: "Amos" }],
   google: googleStandardVoices,
+  soniox:sonioxVoices.map(id=>({id,name:id})),
 };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -101,6 +107,10 @@ async function preview(request: Request, env: Env, googleKey: () => Promise<stri
     if (!credential) return json({ error: "בשדה מפתח ספק הדבק מפתח Google Cloud קיים שמורשה ל־Text-to-Speech." }, 400);
     const voice = String(body.voice);
     const start = Date.now();
+    if(voice.startsWith("wave-mix-")){
+      const pcm=await synthesizeGoogleStandard(fetch,credential,voice,body.text,signal,speed);
+      return json({audio:b64encode(wav(pcm,24000)),mime:"audio/wav",ms:Date.now()-start,characters:Array.from(body.text).length});
+    }
     const response = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", {
       method: "POST", signal, headers: { "X-Goog-Api-Key": credential, "Content-Type": "application/json" },
       body: JSON.stringify({ input: { text: body.text }, voice: { name: voice, languageCode: voice.slice(0, 5) }, audioConfig: { audioEncoding: "MP3", speakingRate: speed } }),
@@ -109,10 +119,16 @@ async function preview(request: Request, env: Env, googleKey: () => Promise<stri
     const { audioContent } = await response.json<{ audioContent: string }>();
     return json({ audio: audioContent, ms: Date.now() - start, characters: Array.from(body.text).length });
   }
+  if(body.mode==="soniox"&&voices.soniox.some(v=>v.id===body.voice)){
+    const credential=key||env.PBX_PILOT_SONIOX_KEY;
+    if(!credential)return json({error:"חסר חיבור Soniox."},400);
+    const start=Date.now(),pcm=await synthesizeSonioxMixed(fetch,credential,String(body.voice),body.text,signal,speed);
+    return json({audio:b64encode(wav(pcm,24000)),mime:"audio/wav",ms:Date.now()-start,characters:Array.from(body.text).length});
+  }
   if (body.mode === "inworld" && voices.inworld.some(voice => voice.id === body.voice)) {
     const language = body.language ?? "auto";
     const modelId = body.ttsModel ?? "inworld-tts-2-flash";
-    if (!["auto", "ydd", "yi", "he", "en"].includes(String(language)) || typeof language !== "string" ||
+    if (!["auto", "ydd", "yi", "he", "en","mixed"].includes(String(language)) || typeof language !== "string" ||
         !["inworld-tts-2-flash", "inworld-tts-2"].includes(String(modelId)) || typeof modelId !== "string") {
       return json({ error: "בחר שפה ומודל Inworld נתמכים." }, 400);
     }
@@ -121,7 +137,7 @@ async function preview(request: Request, env: Env, googleKey: () => Promise<stri
     const start = Date.now();
     const response = await fetch("https://api.inworld.ai/tts/v1/voice", {
       method: "POST", signal, headers: { Authorization: "Basic " + credential, "Content-Type": "application/json" },
-      body: JSON.stringify({ text: body.text, voiceId: body.voice, modelId, ...(language === "auto" ? {} : { language }), audioConfig: { audioEncoding: "MP3", speakingRate: speed } }),
+      body: JSON.stringify({ text: inworldSpeechText(body.text,modelId,language), voiceId: body.voice, modelId, ...(language === "auto"||language==="mixed" ? {} : { language }), audioConfig: { audioEncoding: "MP3", speakingRate: speed } }),
     });
     if (!response.ok) return json({ error: "Inworld החזיר שגיאה " + response.status }, 502);
     const { audioContent } = await response.json<{ audioContent: string }>();

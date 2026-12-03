@@ -59,8 +59,9 @@ export class CallSession {
             transcription: { provider: "Soniox" },
             model: { provider: "OpenRouter", id: active.model },
             speech: active.speech === "google"
-              ? { provider: "Google Cloud Text-to-Speech", model: "Standard", voice: active.voice }
-              : { provider: "Inworld", model: "inworld-tts-2-flash", voice: active.voice },
+              ? { provider: "Google Cloud Text-to-Speech", model: active.voice.includes("Wavenet")||active.voice.startsWith("wave-mix-")?"WaveNet":"Standard", voice: active.voice }
+              : active.speech==="soniox"?{provider:"Soniox",model:"tts-rt-v2",voice:active.voice}
+              : { provider: "Inworld", model: active.inworldModel??"inworld-tts-2-flash", voice: active.voice },
           },
           voice_mix: resolveVoiceMix(active),
           turn_handling: { interruption: active.interruption, endpoint_ms: endpointMs, tuning: active.tuning },
@@ -84,6 +85,7 @@ export class CallSession {
     if (mode === "fallbacks" || mode === "pilot-fallbacks") {
       const parsed = fallbackVoicesInput.nullable().safeParse(body?.fallbackVoices);
       if (!parsed.success) return Response.json({ error: "רשימת קולות הגיבוי אינה תקינה." }, { status: 400, headers: settingsHeaders });
+      if(mode==="fallbacks"&&parsed.data?.some(v=>v.provider==="google"&&v.voice.startsWith("wave-mix-")))return Response.json({error:"קול דו־לשוני חדש זמין כרגע רק ב־888."},{status:409,headers:settingsHeaders});
       return this.ctx.storage.transaction(async transaction => {
         if (mode === "pilot-fallbacks") {
           const saved = await transaction.get<PilotVersions>(PILOT_SETTINGS_KEY);
@@ -109,6 +111,7 @@ export class CallSession {
           if (!expected.success || JSON.stringify(resolveVoiceMix(expected.data)) !== JSON.stringify(target)) {
             return Response.json({ error: "טענו את התמהיל השמור ובדקו אותו לפני החלה." }, { status: 409, headers: settingsHeaders });
           }
+          if(target.speech==="soniox"||target.voice.startsWith("wave-mix-")||target.inworldModel==="inworld-tts-2"||(target.speechLanguage&&target.speechLanguage!=="auto"))return Response.json({error:"התמהיל הזה מיועד כרגע למעבדת 888. נבדוק אותו לפני פרסום לשלוחה 1."},{status:409,headers:settingsHeaders});
           target.fallbackVoices = undefined;
         } else {
           const previous = await transaction.get<{ mix: VoiceMix | null }>(SCHOOL_PREVIOUS);

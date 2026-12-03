@@ -3,7 +3,8 @@ import { spokenHebrewText } from "./spoken-hebrew";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
 import { b64decode, concat, meanSquare } from "./audio";
 import { synthesizeGoogleStandard } from "./pbx-pilot-google";
-import { estimateSonioxSpeechUsd, synthesizeSoniox, type FallbackVoice } from "./tts-fallback";
+import { estimateSonioxSpeechUsd, synthesizeSoniox, synthesizeSonioxMixed, type FallbackVoice } from "./tts-fallback";
+import { inworldSpeechText } from "./speech-language";
 import type { PilotInterruption } from "./env";
 import { AsyncQueue, sleep } from "./async";
 import type { GeminiEvent, ToolCall } from "./gemini";
@@ -27,6 +28,9 @@ export type CascadeConfig = {
   tuning?: TurnTuning;
   model: string;
   voice: string;
+  speech?: "google"|"inworld"|"soniox";
+  inworldModel?: "inworld-tts-2-flash"|"inworld-tts-2";
+  speechLanguage?: "auto"|"he"|"en"|"mixed";
   speed?: number;
   temperature?: number;
   languages?: string[];
@@ -87,13 +91,17 @@ async function* lines(response: Response): AsyncGenerator<string> {
 /** A fixed notice spoken independently of the failed conversation model/STT. */
 export async function synthesizeCascadeNotice(config: CascadeConfig, text: string, request: typeof fetch = fetch): Promise<{ pcm24k: Uint8Array; cost: number }> {
   const signal = AbortSignal.timeout(7000);
+  if(config.speech==="soniox"){
+    const pcm24k=await synthesizeSonioxMixed(request,config.sonioxKey,config.voice,text,signal,config.speed);
+    return {pcm24k,cost:estimateSonioxSpeechUsd(pcm24k.byteLength)};
+  }
   if (config.googleKey) {
-    const pcm24k = await synthesizeGoogleStandard(request, config.googleKey, "he-IL-Standard-B", text, signal);
+    const pcm24k = await synthesizeGoogleStandard(request, config.googleKey, config.speech==="google"&&(config.voice.startsWith("he-")||config.voice.startsWith("wave-mix-"))?config.voice:"he-IL-Standard-B", text, signal);
     return { pcm24k, cost: Array.from(text).length * 4 / 1_000_000 };
   }
   const response = await request(SPEECH_URL, {
     method: "POST", signal, headers: { Authorization: "Basic " + config.inworldKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ text, voiceId: config.voice, modelId: "inworld-tts-2-flash", audioConfig: { audioEncoding: "PCM", sampleRateHertz: 24000 } }),
+    body: JSON.stringify({ text:inworldSpeechText(text,config.inworldModel??"inworld-tts-2-flash",config.speechLanguage), voiceId: config.voice, modelId: config.inworldModel??"inworld-tts-2-flash", ...(config.speechLanguage==="he"||config.speechLanguage==="en"?{language:config.speechLanguage}:{}), audioConfig: { audioEncoding: "PCM", sampleRateHertz: 24000 } }),
   });
   if (!response.ok) throw new Error("notice_tts_failed");
   const parts: Uint8Array[] = [];
@@ -105,7 +113,7 @@ export async function synthesizeCascadeNotice(config: CascadeConfig, text: strin
   }
   const pcm24k = concat(parts);
   if (!pcm24k.length || pcm24k.byteLength % 2) throw new Error("notice_tts_empty");
-  return { pcm24k, cost: Array.from(text).length * 15 / 1_000_000 };
+  return { pcm24k, cost: Array.from(text).length * (config.inworldModel==="inworld-tts-2"?25:15) / 1_000_000 };
 }
 
 export class CascadeLive {
@@ -788,9 +796,23 @@ export class CascadeLive {
       this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     };
     const configured = this.config.fallbackVoices;
-    const voices = configured?.filter(v => !this.config.googleKey || v.provider !== "google" || v.voice !== this.config.voice);
+    const voices = configured?.filter(v => (this.config.speech==="soniox"?v.provider!=="soniox"||v.voice!==this.config.voice:!this.config.googleKey||v.provider!=="google"||v.voice!==this.config.voice));
     const legacy = configured === undefined && !this.config.googleKey ? this.fallback?.speak : undefined;
     const canFallback = !!(voices?.length || legacy);
+    if(this.speechFallbackIndex===null&&this.config.speech==="soniox"){
+      try{
+        const pcm24k=await synthesizeSonioxMixed(this.request,this.config.sonioxKey,this.config.voice,text,
+          AbortSignal.any([signal,AbortSignal.timeout(12000)]),this.config.speed);
+        if(signal.aborted)return;
+        this.events.push({type:"usage",usage:{cascade_tts_usd:estimateSonioxSpeechUsd(pcm24k.byteLength)}});
+        emitAudio(pcm24k);return;
+      }catch(error){
+        if(signal.aborted)return;
+        if(!canFallback)throw error;
+        this.speechFallbackIndex=-1;
+        this.fallback?.report("soniox","soniox_tts_primary_failed");
+      }
+    }
     if (this.speechFallbackIndex === null && this.config.googleKey) {
       try {
         const pcm24k = await synthesizeGoogleStandard(
@@ -819,7 +841,8 @@ export class CascadeLive {
           const response = await this.request(SPEECH_URL, {
             method: "POST", signal: requestSignal, headers: { Authorization: "Basic " + this.config.inworldKey, "Content-Type": "application/json" },
             body: JSON.stringify({
-              text, voiceId: this.config.voice, modelId: "inworld-tts-2-flash",
+              text:inworldSpeechText(text,this.config.inworldModel??"inworld-tts-2-flash",this.config.speechLanguage), voiceId: this.config.voice, modelId: this.config.inworldModel??"inworld-tts-2-flash",
+              ...(this.config.speechLanguage==="he"||this.config.speechLanguage==="en"?{language:this.config.speechLanguage}:{}),
               audioConfig: { audioEncoding: "PCM", sampleRateHertz: 24000, speakingRate: this.config.speed },
             }),
           });
@@ -830,7 +853,7 @@ export class CascadeLive {
             void response.body?.cancel().catch(() => {});
             throw new Error("inworld_" + response.status);
           }
-          this.events.push({ type: "usage", usage: { cascade_tts_usd: text.length * 15 / 1_000_000 } });
+          this.events.push({ type: "usage", usage: { cascade_tts_usd: text.length * (this.config.inworldModel==="inworld-tts-2"?25:15) / 1_000_000 } });
           for await (const line of lines(response)) {
             if (signal.aborted) return;
             if (!line) continue;
