@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
-import { checkLiveDeployment, main } from "../../scripts/deploy-worker.mjs";
+import { checkLiveDeployment, main, pilotQASecretFlags } from "../../scripts/deploy-worker.mjs";
 
 vi.mock("node:child_process", () => ({ spawnSync: vi.fn() }));
 
@@ -74,4 +76,29 @@ test("checks the separate pilot Worker and never bootstraps an untagged pilot", 
     return Response.json({ success: true, result });
   });
   await expect(check({}, { worker: "english-teacher-pilot-888", bootstrapVersion: first, fetchApi })).rejects.toThrow("has no Git SHA");
+});
+
+test("allows a single private QA secret only on a real pilot deploy",async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),"pilot-qa-deploy-"));
+  const path=resolve(dir,"secrets.json");
+  const token="a".repeat(64);
+  const flags=()=>pilotQASecretFlags({pilot:true,dryRun:false,path});
+  try {
+    writeFileSync(path,JSON.stringify({PBX_PILOT_QA_TOKEN:token}),{mode:0o600});
+    expect(flags()).toEqual(["--secrets-file",path]);
+    expect(pilotQASecretFlags({pilot:true,dryRun:false,path:""})).toEqual([]);
+    expect(()=>pilotQASecretFlags({pilot:false,dryRun:false,path})).toThrow("only allowed");
+    expect(()=>pilotQASecretFlags({pilot:true,dryRun:true,path})).toThrow("only allowed");
+    expect(()=>pilotQASecretFlags({pilot:true,dryRun:false,path:"relative.json"})).toThrow("absolute");
+    chmodSync(path,0o644);
+    expect(flags).toThrow("private");
+    chmodSync(path,0o600);
+    writeFileSync(path,JSON.stringify({PBX_PILOT_QA_TOKEN:token,ADMIN_BEARER_SECRET:"secret"}));
+    expect(flags).toThrow("only a 64-hex PBX_PILOT_QA_TOKEN");
+    writeFileSync(path,"PBX_PILOT_QA_TOKEN="+token);
+    expect(flags).toThrow("JSON");
+    writeFileSync(path,JSON.stringify({PBX_PILOT_QA_TOKEN:token}));
+    const link=resolve(dir,"link.json");symlinkSync(path,link);
+    expect(()=>pilotQASecretFlags({pilot:true,dryRun:false,path:link})).toThrow("private");
+  } finally { rmSync(dir,{recursive:true,force:true}); }
 });

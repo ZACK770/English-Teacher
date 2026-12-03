@@ -22,6 +22,7 @@ export interface Env {
   PROVIDER_BALANCE_ALERT_TO?: string;
   PBX_PILOT_INWORLD_KEY?: string;
   PBX_PILOT_ADMIN_TOKEN?: string;
+  PBX_PILOT_QA_TOKEN?: string; // Isolated machine-only synthetic trial credential
   PBX_PILOT_MODEL?: string;
   PBX_PILOT_VOICE?: string;
   PBX_PILOT_CAPTURE?: string;

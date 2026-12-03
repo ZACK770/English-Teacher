@@ -4,6 +4,7 @@ import { type Env } from "./env";
 import { pilotSettingsPage } from "./pbx-pilot-settings-page";
 import { pilotLab } from "./pbx-pilot-lab";
 import { pilotLog } from "./pbx-pilot-log";
+import { qaAuthorized, QA_CALL_ID, QA_ORIGIN, QA_PATH } from "./voice-qa";
 export { CallSession } from "./call";
 
 export default {
@@ -16,6 +17,29 @@ export default {
       if (!transportConfigured) return Response.json({ ok: true, configured: false });
       const call = env.CALLS.get(env.CALLS.idFromName("extension-888"), { locationHint: "weur" });
       return call.fetch(new Request(new URL("/v1/internal/pilot-ready", url)));
+    }
+    // QA bearer is accepted only by these two routes on this isolated pilot Worker.
+    if (path === QA_PATH || path.startsWith(QA_PATH + "/")) {
+      if (url.origin !== QA_ORIGIN || !qaAuthorized(request, env)) return new Response("Unauthorized", { status: 401 });
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+      if (path === QA_PATH + "/trial") {
+        if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });
+        return env.CALLS.get(env.CALLS.idFromName("extension-888"), { locationHint:"weur" }).fetch(
+          new Request(new URL("/v1/internal/voice-qa-trial", url), {
+            headers:{Upgrade:"websocket", Authorization:"Bearer "+env.PBX_PILOT_QA_TOKEN},
+          }),
+        );
+      }
+      if (path === QA_PATH + "/calls") {
+        const id = url.searchParams.get("id");
+        if (!id || !QA_CALL_ID.test(id)) return new Response("Invalid QA call ID", { status: 400 });
+        const internal = new URL("/v1/internal/voice-qa-calls",url);
+        internal.search = url.search;
+        return env.CALLS.get(env.CALLS.idFromName("extension-888"), {locationHint:"weur"}).fetch(
+          new Request(internal,{headers:{Authorization:"Bearer "+env.PBX_PILOT_QA_TOKEN}}),
+        );
+      }
+      return new Response("Not found",{status:404});
     }
     const dashboardPath = "/dashboard/pilot-888";
     if (path === "/pilot-settings" && request.method === "GET") {

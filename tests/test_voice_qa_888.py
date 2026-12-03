@@ -2,6 +2,8 @@
 
 import asyncio
 import importlib.util
+import io
+import json
 import sys
 import tempfile
 import unittest
@@ -116,6 +118,42 @@ class VoiceQA(unittest.TestCase):
         )
         with self.assertRaises(qa.QAError):
             qa.LabAPI("a" * 64).read_call("customer-phone-1")
+
+    def test_machine_api_never_lists_calls_or_uses_owner_cookie(self):
+        machine_id = "lab-web-qa-" + "a" * 24
+        api = qa.LabAPI("b" * 64, machine=True)
+        with self.assertRaises(qa.QAError):
+            api.list_calls()
+        with self.assertRaises(qa.QAError):
+            api.read_call("lab-web-" + "a" * 24)
+        self.assertEqual(api.completed(set()), (None, {}))
+        with patch.object(api.opener, "open", return_value=io.BytesIO(b'{"summary":{}}')) as req:
+            api.read_call(machine_id)
+            request = req.call_args.args[0]
+            self.assertIn("/qa/calls?id=" + machine_id, request.full_url)
+            self.assertIsNone(request.get_header("Cookie"))
+            self.assertTrue(request.get_header("Authorization").startswith("Bearer "))
+
+    def test_independent_openrouter_audio_schema_and_offline_conversion(self):
+        audio = qa.OpenRouterASR("test-key")
+        response = b'{"choices":[{"message":{"content":"Hello"}}]}'
+        with patch.object(audio.opener, "open", return_value=io.BytesIO(response)) as opener:
+            self.assertEqual(audio.transcribe(qa.tone()), "Hello")
+        payload = json.loads(opener.call_args.args[0].data)
+        self.assertEqual(payload["model"], "google/gemini-3.1-flash-lite")
+        self.assertEqual(payload["messages"][0]["content"][1]["type"], "input_audio")
+        self.assertEqual(payload["messages"][0]["content"][1]["input_audio"]["format"], "wav")
+        self.assertNotIn("test-key", json.dumps(payload))
+        with self.assertRaises(qa.QAError):
+            qa.flite_speak("arbitrary input")
+        with self.assertRaises(qa.QAError):
+            qa.flite_speak("לא הבנתי")
+        with patch("shutil.which", return_value="/bin/ffmpeg"), patch(
+            "subprocess.run", return_value=SimpleNamespace(stdout=qa.tone())
+        ) as run:
+            self.assertEqual(qa.flite_speak("Hello"), qa.tone())
+            self.assertNotIn("shell", run.call_args.kwargs)
+            self.assertIn("8000", run.call_args.args[0])
 
     def test_token_file_is_explicit_and_private(self):
         with tempfile.TemporaryDirectory() as d:

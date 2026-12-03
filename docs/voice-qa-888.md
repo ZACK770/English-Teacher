@@ -1,11 +1,12 @@
 # Automated isolated voice QA (888)
 
-**Scope:** synthetic callers only, through the existing owner-authenticated browser trial at
-`wss://speakcall.app/dashboard/pilot-888/trial`. The runner never dials a phone,
+**Scope:** synthetic callers only, through the dedicated machine-only 888 QA trial
+at `wss://speakcall.app/dashboard/pilot-888/qa/trial` (preferred), or the existing
+owner-authenticated browser trial. The runner never dials a phone,
 changes 888 settings, sends production settings to extension 1, or reads real
 customer call transcripts. It uses per-call **unsaved** model/voice drafts. Current 888 must
-already be deployed with the relevant voice presets to exercise them. No new
-Worker route or deployment is required for this runner.
+already be deployed with the relevant voice presets and the dedicated machine
+route to exercise them. The legacy owner-cookie route remains unchanged.
 
 ## Offline validation (no network, credentials or charges)
 
@@ -28,7 +29,51 @@ attempted prompt injection is not counted as a tutor leak.
 claim.** The output explicitly sets `mock_not_audio_qa` and does not invent
 provider usage, independent ASR or latency measurements.
 
-## Actual synthetic Voice Lab call
+## Actual synthetic Voice Lab call (machine-only, preferred)
+
+A one-time infrastructure action provisions a **new 64-hex random secret** named
+`PBX_PILOT_QA_TOKEN` on the isolated `english-teacher-pilot-888` Worker, and
+the identical value in the authorized QA runner's secret store under
+`VOICE_QA_888_TOKEN`. The secret must not be reused as an owner, admin, provider
+or telephone credential, or added to the main Worker. Never print the value or
+put it in arguments, code, browser state or logs. Rotate using the guarded pilot
+deployment's `ENGLISH_PILOT_QA_SECRETS_FILE` option documented in deployment.md;
+never use standalone secret upload that loses the Git tag. Disable using a
+guarded release that removes or rejects the dedicated secret. Do not deploy
+from a development branch.
+
+This machine authorization is intentionally **not** an admin login and never needs
+an owner password, browser cookies, or existing admin token. It is disabled when
+the dedicated secret is absent or malformed. It only grants GET WebSocket trial
+on the canonical pilot route, and GET diagnostics for an exact server-registered
+anonymous `lab-web-qa-*` ID (seven-day access). No settings, lists, customer calls,
+provider credentials, production APIs or payments can be read or changed. The
+server accepts only the five predefined model/voice presets, fixed lesson-coach
+settings, raw paced PCM and stop; any caller identity or arbitrary provider key
+is rejected. Only one browser trial may be active at a time. Every authorized
+trial attempt consumes a durable rolling quota of **10/24 hours**, and the
+server stops it at **120 seconds** even if the client hangs.
+
+Supply the dedicated secret and existing `OPENROUTER_API_KEY` through the runner's
+secret store. `ffmpeg` with its flite filter is required for deterministic offline
+English caller PCM. The profile `advanced` (or `scope`) works with no Gemini TTS
+credential. Hebrew/mixed caller profiles need `GEMINI_API_KEY` to synthesize fixed
+Hebrew caller sentences; the runner refuses to substitute English or invent
+Hebrew pronunciation. OpenRouter independent audio ASR prefers Gemini 3.1 Flash-Lite
+audio input and receives only the synthetic teacher audio from the isolated trial.
+Independent evaluator ASR is a QA expense, separate from the reported 888 teaching cost.
+
+```sh
+python scripts/voice_qa_888.py --mode lab --confirm-lab \
+  --profile advanced --preset baseline --max-duration 120 \
+  --output-dir /tmp/voice-qa-888-machine-001
+```
+
+Start with one profile/preset. The machine matrix has a 10-test ceiling; spread
+larger runs across days. No automatic retries are issued, and a test without the
+server-announced registered ID cannot read any transcript.
+
+## Legacy owner-authenticated trial (manual fallback)
 
 Use a fresh local owner session, not copied browser cookies. The owner may
 create one from a trusted private terminal with the existing login endpoint:

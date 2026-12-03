@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const productionBranch = "cloudflare-engine";
@@ -11,6 +11,7 @@ const shaPattern = /^[0-9a-f]{40}$/;
 const versionPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const bootstrapVariable = "ENGLISH_ENGINE_BOOTSTRAP_VERSION";
 const wrapperVariable = "ENGLISH_ENGINE_WRANGLER_WRAPPER";
+const pilotQASecretsVariable = "ENGLISH_PILOT_QA_SECRETS_FILE";
 
 async function readCloudflare(path, token, fetchApi, worker) {
   const response = await fetchApi(workerUrl + worker + path, {
@@ -80,6 +81,37 @@ function isAncestor(sha) {
   return contains();
 }
 
+// Use Wrangler's additive upload flag on the same Git-tagged pilot version.
+export function pilotQASecretFlags({ pilot, dryRun, path = process.env[pilotQASecretsVariable] }) {
+  if (!path) return [];
+  if (!pilot || dryRun) throw new Error(pilotQASecretsVariable + " is only allowed for a real --pilot deploy.");
+  if (!isAbsolute(path)) throw new Error("Pilot QA secrets file requires a private absolute path outside the repository.");
+  try {
+    const file = realpathSync(path);
+    const repo = realpathSync(resolve(import.meta.dirname,".."));
+    const rel = relative(repo,file);
+    if (!rel || (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel))) {
+      throw new Error("repository path");
+    }
+    const st = lstatSync(path);
+    if (!st.isFile() || (st.mode & 0o077) || st.size > 512 ||
+        (typeof process.getuid === "function" && st.uid !== process.getuid())) {
+      throw new Error("not private");
+    }
+    // JSON only; dotenv expansions and any other secret names are rejected.
+    const value = JSON.parse(readFileSync(file,"utf8"));
+    if (!value || Array.isArray(value) || typeof value !== "object" ||
+        Object.keys(value).length !== 1 || !Object.hasOwn(value,"PBX_PILOT_QA_TOKEN") ||
+        typeof value.PBX_PILOT_QA_TOKEN !== "string" || !/^[a-fA-F0-9]{64}$/.test(value.PBX_PILOT_QA_TOKEN)) {
+      throw new Error("invalid schema");
+    }
+    return ["--secrets-file",file];
+  } catch {
+    // Never include file contents, value, or parse exception in logs.
+    throw new Error("Pilot QA secrets file must be private outside the repository, JSON with only a 64-hex PBX_PILOT_QA_TOKEN.");
+  }
+}
+
 export async function main(args) {
   const [mode] = args;
   if (mode === "--require-wrapper") {
@@ -92,6 +124,7 @@ export async function main(args) {
   const pilot = mode === "--pilot" || mode === "--pilot-dry-run";
   const dryRun = mode === "--dry-run" || mode === "--pilot-dry-run" || buildCheck;
   if (args.length && (args.length !== 1 || (!dryRun && !pilot))) throw new Error("Usage: npm run deploy [-- --dry-run|--pilot|--pilot-dry-run]");
+  const qaSecretFlags = pilotQASecretFlags({pilot,dryRun});
   if (!dryRun && !process.env.CLOUDFLARE_API_TOKEN?.trim()) {
     throw new Error("Set CLOUDFLARE_API_TOKEN with access to english-engine before deploying.");
   }
@@ -108,7 +141,7 @@ export async function main(args) {
     if (build.error) throw build.error;
     if (build.status !== 0) throw new Error("Frontend build failed.");
   }
-  if (pilot) flags.push("--config", "cloudflare/wrangler.pbx-pilot.toml");
+  if (pilot) flags.push("--config", "cloudflare/wrangler.pbx-pilot.toml",...qaSecretFlags);
   if (!dryRun) await checkLiveDeployment({
     token: process.env.CLOUDFLARE_API_TOKEN,
     bootstrapVersion: process.env[bootstrapVariable],

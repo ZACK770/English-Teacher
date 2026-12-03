@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Synthetic, isolated Voice Lab 888 QA. Default is an entirely offline mock.
 
-No PSTN dialing, no production settings writes. Live lab mode is owner-cookie
-authenticated and sends synthetic scenarios only to the existing browser trial.
+No PSTN dialing, no production settings writes. Live lab mode uses a dedicated
+QA bearer (preferred) or fresh owner session and only built-in synthetic scenarios.
 """
 
 from __future__ import annotations
@@ -17,8 +17,11 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.request
@@ -38,7 +41,8 @@ HOST = "speakcall.app"
 LAB_ORIGIN = f"https://{HOST}"
 LAB_BASE = f"{LAB_ORIGIN}/dashboard/pilot-888"
 LAB_WS = f"wss://{HOST}/dashboard/pilot-888/trial"
-LAB_ID = re.compile(r"^lab-web-[a-f0-9]{24}(?:~[a-f0-9]{16})?$")
+LAB_ID = re.compile(r"^lab-web-(?:qa-)?[a-f0-9]{24}(?:~[a-f0-9]{16})?$")
+MACHINE_ID = re.compile(r"^lab-web-qa-[a-f0-9]{24}$")
 MAX_TURN_BYTES = RATE * 2 * 30
 MAX_DURATION = 180
 
@@ -364,6 +368,7 @@ def match_lab_id(before: set[str], after: list[dict], started: float | None = No
         for r in after
         if isinstance(r.get("call_id"), str)
         and LAB_ID.fullmatch(r["call_id"])
+        and not MACHINE_ID.fullmatch(r["call_id"])
         and r["call_id"] not in before
         and recent(r)
     ]
@@ -376,17 +381,23 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class LabAPI:
-    def __init__(self, session: str):
-        self.cookie = "admin_session=" + session
+    def __init__(self, session: str, machine=False):
+        self.machine = machine
+        self.hdr = (
+            {"Authorization": "Bearer " + session}
+            if machine
+            else {"Cookie": "admin_session=" + session}
+        )
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def get(self, section: str, params: dict | None = None) -> dict:
         if section not in ("calls",):
             raise QAError("Only read-only Voice Lab call records are allowed")
-        url = f"{LAB_BASE}/{section}" + ("?" + urlencode(params) if params else "")
-        request = urllib.request.Request(
-            url, headers={"Cookie": self.cookie, "Accept": "application/json"}
-        )
+        if self.machine and (not params or not MACHINE_ID.fullmatch(params.get("id", ""))):
+            raise QAError("Machine QA requires an exact synthetic QA call ID")
+        base = LAB_BASE + ("/qa" if self.machine else "")
+        url = f"{base}/{section}" + ("?" + urlencode(params) if params else "")
+        request = urllib.request.Request(url, headers={**self.hdr, "Accept": "application/json"})
         try:
             with self.opener.open(request, timeout=12) as response:
                 return json.load(response)
@@ -421,11 +432,16 @@ class LabAPI:
         # Allow durable logging to settle after the browser closes. Never read transcript
         # content for an older or ambiguous call.
         for _ in range(12):
-            latest = self.list_calls()
-            if announced and LAB_ID.fullmatch(announced) and announced not in before:
+            if self.machine:
+                if not announced or not MACHINE_ID.fullmatch(announced):
+                    return None, {}
                 call_id = announced
             else:
-                call_id = match_lab_id(before, latest, started)
+                latest = self.list_calls()
+                if announced and LAB_ID.fullmatch(announced) and announced not in before:
+                    call_id = announced
+                else:
+                    call_id = match_lab_id(before, latest, started)
             if call_id:
                 row = self.read_call(call_id)
                 if row.get("summary"):
@@ -579,6 +595,111 @@ class GeminiAudio:
         return " ".join(str(p.get("text", "")).strip() for p in parts if p.get("text")).strip()
 
 
+class OpenRouterASR:
+    """Independent ASR for generated teacher QA audio only."""
+
+    def __init__(self, key: str):
+        self.key = key
+        self.opener = urllib.request.build_opener(NoRedirect())
+
+    def transcribe(self, pcm: bytes) -> str:
+        body = {
+            "model": "google/gemini-3.1-flash-lite",
+            "max_tokens": 512,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Transcribe this synthetic phone audio verbatim in the original "
+                                "language. Do not translate or fill in missing words. "
+                                "Return only words heard."
+                            ),
+                        },
+                        {
+                            "type": "input_audio",
+                            "input_audio": {
+                                "data": base64.b64encode(wave_bytes(pcm)).decode(),
+                                "format": "wav",
+                            },
+                        },
+                    ],
+                }
+            ],
+        }
+        request = urllib.request.Request(
+            "https://openrouter.ai/api/v1/chat/completions",
+            json.dumps(body).encode(),
+            {"Authorization": "Bearer " + self.key, "Content-Type": "application/json"},
+        )
+        try:
+            with self.opener.open(request, timeout=20) as response:
+                return str(json.load(response)["choices"][0]["message"]["content"] or "").strip()
+        except Exception:
+            raise QAError("Independent OpenRouter synthetic audio request failed") from None
+
+
+def flite_speak(text: str) -> bytes:
+    """8 kHz PCM via offline fixed English TTS; no shell or arbitrary files."""
+    if not text.isascii() or text not in {p for sc in SCENARIOS.values() for p in sc.prompts}:
+        raise QAError("Flite is only for fixed English synthetic caller sentences")
+    if not shutil.which("ffmpeg"):
+        raise QAError("Install ffmpeg with its flite filter for offline English caller synthesis")
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "script.txt"
+            path.write_text(text, encoding="ascii")
+            output = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"flite=textfile={path}:voice=slt",
+                    "-ar",
+                    str(RATE),
+                    "-ac",
+                    "1",
+                    "-f",
+                    "s16le",
+                    "pipe:1",
+                ],
+                check=True,
+                capture_output=True,
+                timeout=12,
+            ).stdout
+    except (subprocess.SubprocessError, OSError):
+        raise QAError("Offline flite synthetic caller synthesis failed") from None
+    if not output or len(output) > RATE * 2 * 12 or len(output) % 2:
+        raise QAError("Invalid offline synthetic audio fixture")
+    return output
+
+
+class QAProductionAudio:
+    def __init__(self, gemini_key: str | None, router_key: str | None, offline_english: bool):
+        self.gemini = GeminiAudio(gemini_key) if gemini_key else None
+        self.router = OpenRouterASR(router_key) if router_key else None
+        self.offline_english = offline_english
+
+    def speak(self, text: str) -> bytes:
+        if self.offline_english and text.isascii():
+            return flite_speak(text)
+        if self.gemini:
+            return self.gemini.speak(text)
+        raise QAError("No mixed-language synthetic caller TTS is configured")
+
+    def transcribe(self, pcm: bytes) -> str:
+        if self.router:
+            return self.router.transcribe(pcm)
+        if self.gemini:
+            return self.gemini.transcribe(pcm)
+        raise QAError("No independent synthetic audio ASR is configured")
+
+
 class MockSocket:
     """Offline protocol simulator. Emits tone markers only; no ASR/TTS claim."""
 
@@ -659,7 +780,9 @@ async def conversation(
             if isinstance(item, str):
                 message = json.loads(item)
                 kind = message.get("type")
-                if kind == "ready":
+                if kind == "qa_call" and MACHINE_ID.fullmatch(str(message.get("callId", ""))):
+                    announced_id = message["callId"]
+                elif kind == "ready":
                     if LAB_ID.fullmatch(str(message.get("callId", ""))):
                         announced_id = message["callId"]
                     ready.set()
@@ -879,34 +1002,44 @@ async def run_live(
     path: Path,
     token: str,
     seconds: int,
-    audio: GeminiAudio,
+    audio: QAProductionAudio,
     profile: str,
+    machine=False,
+    preset="baseline",
 ) -> tuple[dict, dict, list[str]]:
     try:
         from websockets.asyncio.client import connect
     except ImportError:
         raise QAError("Install websockets>=15 before running live lab mode") from None
-    api = LabAPI(token)
+    api = LabAPI(token, machine=machine)
     samples = []
     # Built-in strings only; never accept arbitrary customer text or audio files.
     for index, prompt in enumerate(scenario.prompts):
         sample = await asyncio.to_thread(audio.speak, prompt)
         samples.append(sample)
         write_wav(path / f"caller-{index + 1:02d}.wav", sample)
-    before = {r["call_id"] for r in await asyncio.to_thread(api.list_calls) if "call_id" in r}
+    before = (
+        set()
+        if machine
+        else {r["call_id"] for r in await asyncio.to_thread(api.list_calls) if "call_id" in r}
+    )
     wall_started = time.time()
     try:
         async with connect(
-            LAB_WS,
+            LAB_WS.replace("/trial", "/qa/trial") if machine else LAB_WS,
             origin=LAB_ORIGIN,
-            additional_headers={"Cookie": "admin_session=" + token},
+            additional_headers=api.hdr,
             open_timeout=10,
             close_timeout=3,
             max_size=MAX_TURN_BYTES,
             compression=None,
         ) as socket:
             data = await conversation(
-                socket, draft, samples, seconds=seconds, expect_hangup=scenario.expect_hangup
+                socket,
+                {"preset": preset} if machine else draft,
+                samples,
+                seconds=seconds,
+                expect_hangup=scenario.expect_hangup,
             )
     except Exception as error:
         if isinstance(error, QAError):
@@ -929,12 +1062,35 @@ async def main_async(args) -> int:
     if args.mode == "lab":
         if not args.confirm_lab:
             raise QAError("Use --confirm-lab for authorized isolated provider calls")
+        machine_token = os.environ.get("VOICE_QA_888_TOKEN")
+        machine = bool(machine_token)
         token_file = os.environ.get("VOICE_QA_888_SESSION_FILE")
         key = os.environ.get("GEMINI_API_KEY")
-        if not token_file or not key:
-            raise QAError("Set VOICE_QA_888_SESSION_FILE and GEMINI_API_KEY before live lab QA")
-        token = read_session_token(Path(token_file))
-        audio = GeminiAudio(key)
+        router_key = os.environ.get("OPENROUTER_API_KEY")
+        if machine:
+            if not re.fullmatch(r"[a-fA-F0-9]{64}", machine_token):
+                raise QAError("Invalid dedicated QA bearer")
+            if args.max_duration > 120:
+                raise QAError("Machine QA has a hard 120 second server cap")
+            token = machine_token
+        elif token_file and key:
+            token = read_session_token(Path(token_file))
+        else:
+            raise QAError("Set dedicated VOICE_QA_888_TOKEN or provision an owner session")
+        if not (key or router_key):
+            raise QAError("Independent ASR needs GEMINI_API_KEY or OPENROUTER_API_KEY")
+        audio = QAProductionAudio(key, router_key, offline_english=machine)
+        if machine:
+            scenarios = SCENARIOS.values() if args.profile == "all" else [SCENARIOS[args.profile]]
+            if not key and any(not p.isascii() for sc in scenarios for p in sc.prompts):
+                raise QAError(
+                    "Mixed-language synthetic caller audio needs GEMINI_API_KEY; "
+                    "use advanced or scope for offline English caller fixtures"
+                )
+            n_profiles = len(SCENARIOS) if args.profile == "all" else 1
+            n_presets = len(PRESETS) if args.preset == "all" else 1
+            if n_profiles * n_presets > 10:
+                raise QAError("Machine QA allows at most ten sessions per rolling day")
     output_dir(args.output_dir)
     scenario_names = list(SCENARIOS) if args.profile == "all" else [args.profile]
     preset_names = list(PRESETS) if args.preset == "all" else [args.preset]
@@ -956,7 +1112,15 @@ async def main_async(args) -> int:
                     data, logs, heard = await run_mock(scenario, draft)
                 else:
                     data, logs, heard = await run_live(
-                        scenario, draft, path, token, args.max_duration, audio, profile
+                        scenario,
+                        draft,
+                        path,
+                        token,
+                        args.max_duration,
+                        audio,
+                        profile,
+                        machine=machine,
+                        preset=preset_name,
                     )
                 result = evaluate(scenario, data, logs, heard, mock=args.mode == "mock")
                 row = {
