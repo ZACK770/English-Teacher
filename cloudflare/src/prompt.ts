@@ -1,3 +1,4 @@
+import { RECAP_EMAIL_TOOLS } from "./lesson-recap-email";
 import { DIRECT_VOICE_TOOL } from "./direct-voice-payment";
 import { SALES_TOOLS, SUMMARY_CALLBACK_TOOL } from "./ad-entry";
 import type { Settings } from "./env";
@@ -47,10 +48,10 @@ export function buildSetupPayload(c: TutorControls, systemInstruction: string, p
   if (c.transcription_language_codes.length) inputTranscription.languageCodes = c.transcription_language_codes;
   if (c.custom_vocabulary.length) inputTranscription.customVocabulary = c.custom_vocabulary;
   // Anonymous customers cannot persist sales actions; keep the in-call practice timer.
-  const salesTools = c.sales ? SALES_TOOLS.filter(t => !call.customerId?.startsWith("anonymous-") || t.name === "start_ad_practice") : [];
+  const salesTools = c.sales ? SALES_TOOLS.filter(t => (c.recap_email === undefined || !["prepare_email","save_email"].includes(t.name)) && (!call.customerId?.startsWith("anonymous-") || t.name === "start_ad_practice")) : [];
   // Intake also handles direction changes later in the same connection.
   const tools: Record<string, unknown>[] = c.lesson
-    ? [...(c.lesson.vocabulary.length + c.lesson.grammar.length ? [learningTool(c.lesson)] : []), LESSON_SUMMARY_TOOL, END_SESSION_TOOL, c.phone_lesson ? PHONE_INTAKE_TOOL : INTAKE_TOOL, ...salesTools, ...(c.summary_callback ? [SUMMARY_CALLBACK_TOOL] : []), ...(call.practiceReminders && call.customerId && !call.customerId.startsWith("anonymous-") ? [PRACTICE_REMINDER_TOOL] : [])]
+    ? [...(c.lesson.vocabulary.length + c.lesson.grammar.length ? [learningTool(c.lesson)] : []), LESSON_SUMMARY_TOOL, END_SESSION_TOOL, c.phone_lesson ? PHONE_INTAKE_TOOL : INTAKE_TOOL, ...salesTools, ...(c.recap_email && call.customerId && !call.customerId.startsWith("anonymous-") ? RECAP_EMAIL_TOOLS : []), ...(c.summary_callback ? [SUMMARY_CALLBACK_TOOL] : []), ...(call.practiceReminders && call.customerId && !call.customerId.startsWith("anonymous-") ? [PRACTICE_REMINDER_TOOL] : [])]
     : [OBSERVATION_TOOL, LESSON_SUMMARY_TOOL, END_SESSION_TOOL, TRANSLATION_LANGUAGE_TOOL];
   if (c.lesson && c.phone_lesson && call.directVoiceTest) tools.push(DIRECT_VOICE_TOOL);
   if (c.lesson && c.phone_lesson && call.customerId && !call.customerId.startsWith("anonymous-")) tools.push(SAVE_LEARNER_NAME_TOOL);
