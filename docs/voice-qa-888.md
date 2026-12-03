@@ -36,8 +36,11 @@ A one-time infrastructure action provisions a **new 64-hex random secret** named
 the identical value in the authorized QA runner's secret store under
 `VOICE_QA_888_TOKEN`. The secret must not be reused as an owner, admin, provider
 or telephone credential, or added to the main Worker. Never print the value or
-put it in arguments, code, browser state or logs. Disable by removing the Worker
-secret; rotate by updating both stores. Do not deploy from a development branch.
+put it in arguments, code, browser state or logs. Rotate using the guarded pilot
+deployment's `ENGLISH_PILOT_QA_SECRETS_FILE` option documented in deployment.md;
+never use standalone secret upload that loses the Git tag. Disable using a
+guarded release that removes or rejects the dedicated secret. Do not deploy
+from a development branch.
 
 This machine authorization is intentionally **not** an admin login and never needs
 an owner password, browser cookies, or existing admin token. It is disabled when

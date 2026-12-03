@@ -23,6 +23,25 @@ From the merged `cloudflare-engine` tip only, use `npm run deploy -- --pilot`
 (`--pilot-dry-run` for validation). The same live ancestry guard checks the pilot
 Worker rather than the English production Worker. Never bootstrap an untagged pilot.
 
+For first-time autonomous 888 QA credential provisioning (or rotation), use the
+optional `ENGLISH_PILOT_QA_SECRETS_FILE` on the **same tagged pilot deployment**.
+It accepts an absolute, private (mode 0600), regular JSON file outside the Git
+checkout with exactly one key, `PBX_PILOT_QA_TOKEN`, whose value is a fresh random
+64-hex secret. Use the protected secret store to materialize the file, never
+commit it, print it, or pass the value as an argument.
+
+```sh
+ENGLISH_PILOT_QA_SECRETS_FILE=/tmp/private-pilot-qa-secrets.json npm run deploy -- --pilot
+```
+
+The guarded wrapper validates the schema and adds Wrangler's additive
+`--secrets-file` option **after** all standard branch/ancestry checks, retaining
+the Git tag/message on the new live version and preserving existing secrets.
+The environment variable is rejected for production or dry-run modes. Remove
+the private file securely after deployment and keep the matching credential in
+the QA runner's secret store. Do not use standalone `wrangler secret put` for
+this pilot provisioning, because it would create an untracked live version.
+
 ## מגבלות Gemini ב־SpeakCall (Cloudflare)
 
 Worker secrets: `GEMINI_API_KEY` is the default Gemini key. Optionally set
