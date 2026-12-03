@@ -1,4 +1,5 @@
 import { schoolFaqCatalog, schoolFaqPrompt, type SchoolFaq } from "./school-faq";
+import { startIntroAvailability } from "./start-intro";
 import { TrialPlanInvite, priorTrialConversations, claimTrialInvite } from "./trial-plan-invite";
 import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
 import { explicitLearnerStop } from "./lesson-speech-guard";
@@ -520,8 +521,9 @@ export class TutorSession {
       }
       if (shared && !testChannel && !cascadePilot && !this.portal && !this.pilotBrowser && !this.offerCall &&
           !!phoneLesson && (phoneLesson.language ?? "en") === "en" && bot.role === "teacher" &&
-          callContext.quick_entry === "school") {
-        this.schoolFaq = schoolFaqCatalog(await this.b.list("packages").catch(() => []), paymentsConfigured(this.env));
+          (callContext.quick_entry === "school" || callContext.primary_teacher_entry)) {
+        const intro = await startIntroAvailability(this.b.db, this.customerId).catch(() => ({available:false,remaining:0}));
+        this.schoolFaq = schoolFaqCatalog(await this.b.list("packages").catch(() => []), paymentsConfigured(this.env), intro.available);
         this.controls.custom_instructions += "\nReal SpeakCall service questions only: quote only verified public prices, never a promotion or discount not bound to this caller. For price questions: " + schoolFaqPrompt(this.schoolFaq) + ". Monthly plans renew monthly and can be cancelled at any time; fixed-term plans are total prices, not monthly subscriptions. Do not confuse fictional English roleplay payments with the service itself. Never request payment-card details. Do not proactively quote prices.";
       }
       const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial, this.schoolFaq);
