@@ -4,7 +4,7 @@ import { analyticsInput, conversion } from "./analytics";
 import { BusinessStore } from "./business";
 import { type Env, HttpError, nowIso, randomHex, settings, sha256Hex } from "./env";
 import { visiblePhone } from "./phone";
-import { rollingOfferDispatch, salesOfferDialError } from "./sales-offer";
+import { rollingOfferDispatch, salesOfferDialError, salesOfferOutboundEnabled } from "./sales-offer";
 import { campaignExternalId } from "./technoline-campaign";
 import { isQaPhone } from "./qa-customers";
 import { CONTACT_SUPPRESSED, isContactSuppressed } from "./contact-suppression";
@@ -346,6 +346,9 @@ function dialerConfigured(env: Env): boolean {
 }
 
 async function dialCallbackRow(env: Env, item: { id: string; phone: string; attempts: number; timing: string; source: string }, now: Date, immediateForm = false): Promise<"dialing" | "dialed" | "queued" | "failed"> {
+  // Defense in depth: leave a paused marketing row untouched, including if a
+  // future dispatch path selects it. Never claim an attempt or call a provider.
+  if (item.source === "sales_offer" && !salesOfferOutboundEnabled(env)) return "queued";
   if (await isQaPhone(env.DB, item.phone)) {
     await env.DB.prepare("UPDATE callback_requests SET status='failed',last_error='QA test customer excluded',next_attempt_at=NULL,updated_at=? WHERE id=? AND status='queued'")
       .bind(now.toISOString(), item.id).run();
@@ -450,16 +453,19 @@ async function dialCallbackRow(env: Env, item: { id: string; phone: string; atte
 export async function dispatchCallbacks(env: Env): Promise<Record<string, unknown>> {
   if (!dialerConfigured(env)) return { skipped: "dialer not configured" };
   const now = new Date();
-  await env.DB.prepare("UPDATE callback_requests SET status='queued',next_attempt_at=?,updated_at=? WHERE status='dialing' AND source!='lesson_summary' AND updated_at<?")
+  // Keep all pre-existing sales-offer rows unchanged while paused (even stale
+  // claims and expired schedules), and do not let them occupy dispatch slots.
+  const salesGate = salesOfferOutboundEnabled(env) ? "" : " AND source!='sales_offer'";
+  await env.DB.prepare("UPDATE callback_requests SET status='queued',next_attempt_at=?,updated_at=? WHERE status='dialing' AND source!='lesson_summary' AND updated_at<?" + salesGate)
     .bind(now.toISOString(), now.toISOString(), new Date(now.getTime() - 15 * 60000).toISOString()).run();
   const slot = nextCallingSlot(now);
   if (slot.getTime() !== now.getTime()) {
-    await env.DB.prepare("UPDATE callback_requests SET next_attempt_at=?,updated_at=? WHERE status='queued' AND next_attempt_at<=?")
+    await env.DB.prepare("UPDATE callback_requests SET next_attempt_at=?,updated_at=? WHERE status='queued' AND next_attempt_at<=?" + salesGate)
       .bind(slot.toISOString(), now.toISOString(), now.toISOString()).run();
     return { skipped: "outside calling hours" };
   }
   const { results } = await env.DB.prepare(
-    "SELECT id,phone,attempts,timing,source FROM callback_requests WHERE status='queued' AND source!='lesson_summary' AND next_attempt_at<=? ORDER BY next_attempt_at LIMIT 20",
+    "SELECT id,phone,attempts,timing,source FROM callback_requests WHERE status='queued' AND source!='lesson_summary' AND next_attempt_at<=?" + salesGate + " ORDER BY next_attempt_at LIMIT 20",
   ).bind(now.toISOString()).all<{ id: string; phone: string; attempts: number; timing: string; source: string }>();
   let sent = 0;
   for (const item of results) {

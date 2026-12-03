@@ -34,6 +34,8 @@ export interface Env {
   PBX_PILOT_SPEECH?: "inworld" | "google";
   PBX_PILOT_GOOGLE_TTS_KEY?: string;
   SALES_OFFER_MODE?: "off" | "allowlist" | "on";
+  /** Separate release gate for outbound marketing; never applies to inbound fulfillment. */
+  SALES_OFFER_OUTBOUND_MODE?: "off" | "on";
   SALES_OFFER_EXTENSION_ID?: string;
   PHONE_PROMOTIONS?: "on" | "off";
   PHONE_YIDDISH_NOTICE?: "on" | "off";
