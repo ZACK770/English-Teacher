@@ -25,7 +25,7 @@ export const TERMS_STEP_TEXT = "המשך התהליך מהווה הסכמה לת
 export const TERMS_TEXT = `תקנון המנוי, בקצרה.
 המנויים החודשיים, סטארט, סמול טוק ופרו, מתחדשים מדי חודש בהוראת קבע באשראי, ואפשר לבטל בכל עת, בלי התחייבות.
 מסלול מקס לחצי שנה ומסלול מאסטר לשנה משולמים מראש, בתשלום אחד או בתשלומים.
-כדי לשמור על שיעורים איכותיים וזמינים לכולם, לכל מנוי יש היקף שיחה חודשי: בסטארט עד 180 דקות בחודש, בסמול טוק עד 200, בפרו עד 300, ובמקס ובמאסטר עד 150 דקות בחודש.
+לכל מנוי יש היקף שיחה חודשי לפי המסלול שנבחר.
 התשלום מאובטח ומתבצע דרך נדרים פלוס.
 לשאלות, לעזרה או לביטול, צוות השירות שלנו תמיד כאן בשבילכם.
 `;
@@ -644,7 +644,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     if (order.package_id === START_PACKAGE && await startIntroEnabled(env.DB)) return selectionMenu("isaacPayConfirm", `מנוי סטארט, ${pkg.minutes} דקות בחודש. החודש הראשון ${order.amount_agorot / 100} שקלים, לאחר מכן ${pkg.price_ils} שקלים לחודש בחיוב אוטומטי. אפשר לבטל לפני החידוש. לאישור ולהמשך לתשלום הקישו 1. לביטול הקישו 0.`, "0,1");
     const stepText = single ? SINGLE_TERMS_STEP_TEXT : TERMS_STEP_TEXT;
     const terms = selectionMenu("isaacPayConfirm", stepText, "0,1,2");
-    if (params.isaacPayConfirm === "2") terms.files = [{ text: single ? SINGLE_TERMS_TEXT : TERMS_TEXT }, { text: stepText }];
+    if (params.isaacPayConfirm === "2") terms.files = [{ text: single ? SINGLE_TERMS_TEXT : TERMS_TEXT + `במסלול שנבחר עד ${pkg.monthly_minutes ?? pkg.minutes} דקות בחודש.` }, { text: stepText }];
     return terms;
   }
   let choice = params.isaacPackage ?? "";

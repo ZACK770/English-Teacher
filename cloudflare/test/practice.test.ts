@@ -1,3 +1,4 @@
+import { enableStartIntro } from "./start-intro-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -12,6 +13,7 @@ const now = new Date("2026-06-14T12:00:00Z"); // Sunday
 beforeEach(() => {
   sql = new DatabaseSync(":memory:");
   for (const name of readdirSync(new FileURL("../migrations/", import.meta.url)).filter(n => n.endsWith(".sql")).sort()) sql.exec(readFileSync(new FileURL("../migrations/" + name, import.meta.url), "utf8"));
+  enableStartIntro(sql);
   db = {
     prepare(query: string) {
       let args: any[] = [];

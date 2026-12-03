@@ -765,3 +765,20 @@ it("quotes the regular Start price on phone and web after all introductory place
   expect(calls.slice(0, 2).map(call => [call.PaymentType, call.Amount])).toEqual([["Ragil", "59"], ["HK", "59"]]);
   expect(db.sql.prepare("SELECT count(*) AS n FROM start_intro_quotes WHERE intro = 1").get()).toEqual({ n: 50 });
 });
+
+it("installs the cohort closed and activates the catalog and cutoff together only at a verified regular price", async () => {
+  const { enableStartIntro } = await import("./start-intro-fixture");
+  expect(db.sql.prepare("SELECT enabled,effective_at FROM start_intro_policy").get()).toEqual({enabled:0,effective_at:null});
+  expect((await b.record("packages","school-step"))?.minutes).toBe(60);
+  db.sql.exec("UPDATE plans SET price_agorot=6100 WHERE id='school-step'");
+  expect(() => enableStartIntro(db.sql)).toThrow("catalog requires review");
+  expect(db.sql.prepare("SELECT enabled,effective_at FROM start_intro_policy").get()).toEqual({enabled:0,effective_at:null});
+  expect((await b.record("packages","school-step"))?.minutes).toBe(60);
+  db.sql.exec("UPDATE plans SET price_agorot=5900 WHERE id='school-step'");
+  enableStartIntro(db.sql);
+  const state = db.sql.prepare("SELECT enabled,effective_at FROM start_intro_policy").get();
+  expect(state).toMatchObject({enabled:1,effective_at:expect.any(String)});
+  expect(await b.record("packages","school-step")).toMatchObject({minutes:180,first_month_price_ils:25});
+  enableStartIntro(db.sql);
+  expect(db.sql.prepare("SELECT enabled,effective_at FROM start_intro_policy").get()).toEqual(state);
+});

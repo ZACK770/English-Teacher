@@ -1089,7 +1089,9 @@ describe("approved pricing catalog", () => {
     expect(await b.record("policies", "custom")).toMatchObject({ opening_seconds: 180 });
     expect(await b.record("policies", "translator")).toMatchObject({ opening_seconds: 600 });
   });
-  it("seeds the approved school catalog and mirrors accurate billing types", async () => {
+  it("activates the approved school catalog and mirrors accurate billing types", async () => {
+    const { enableStartIntro } = await import("./start-intro-fixture");
+    enableStartIntro(db.sql);
     for (const pkg of PRICING_PACKAGES.filter(p => p.product === "school")) {
       expect(PackageSchema.parse(await b.record("packages", pkg.id))).toEqual(PackageSchema.parse(pkg));
       const plan = db.sql.prepare("SELECT * FROM plans WHERE id=?").get(pkg.id)!;

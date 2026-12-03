@@ -1432,7 +1432,7 @@ describe("five-package phone sales", () => {
     expect(await respond({ isaacSinglePackage: "8", isaacSalesService: "3" })).toEqual(menu);
     expect(await respond({ isaacPackage: "9" })).toMatchObject({ goTo: "/4" });
     expect((await respond({ isaacPackage: "1" })).files).toEqual([{ text: TERMS_STEP_TEXT }]);
-    expect((await respond({ isaacPayConfirm: "2" })).files).toEqual([{ text: TERMS_TEXT }, { text: TERMS_STEP_TEXT }]);
+    expect((await respond({ isaacPayConfirm: "2" })).files).toEqual([{ text: TERMS_TEXT + "במסלול שנבחר עד 60 דקות בחודש." }, { text: TERMS_STEP_TEXT }]);
   });
 
   it("offers only Start in single mode and uses its existing purchase path by package id", async () => {
@@ -1582,14 +1582,15 @@ describe("five-package phone sales", () => {
     expect(await respond({ isaacPackage: "1" })).toMatchObject({ name: "isaacPayConfirm", enabledKeys: "0,1,2", files: [{ text: TERMS_STEP_TEXT }] });
     Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", PUBLIC_BASE_URL: "https://example.test" });
     const callback = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=phone-hk&isaacPayConfirm=2"), env, settings(env), "sales");
-    expect(callback.files).toEqual([{ text: TERMS_TEXT }, { text: TERMS_STEP_TEXT }]);
+    expect(callback.files).toEqual([{ text: TERMS_TEXT + "במסלול שנבחר עד 60 דקות בחודש." }, { text: TERMS_STEP_TEXT }]);
     for (let i = 0; i < 2; i++) {
-      expect(await respond({ isaacPayConfirm: "2" })).toMatchObject({ type: "simpleMenu", name: "isaacPayConfirm", files: [{ text: TERMS_TEXT }, { text: TERMS_STEP_TEXT }] });
+      expect(await respond({ isaacPayConfirm: "2" })).toMatchObject({ type: "simpleMenu", name: "isaacPayConfirm", files: [{ text: TERMS_TEXT + "במסלול שנבחר עד 60 דקות בחודש." }, { text: TERMS_STEP_TEXT }] });
       expect((await store.orderForCall("phone-hk"))?.state).toBe("selected");
     }
     expect(await respond({ isaacPayConfirm: "1" })).toMatchObject({ type: "creditCard", paymentsMode: "kevaMonthly", payments: 1, sum: 59 });
     expect(JSON.stringify(await respond())).not.toContain("דקות");
-    expect(TERMS_TEXT).toContain("עד 180 דקות בחודש");
+    expect(JSON.stringify(callback.files)).toContain("עד 60 דקות בחודש");
+    expect(JSON.stringify(callback.files)).not.toContain("180 דקות");
     expect(TERMS_TEXT).not.toContain("לא עוברות");
   });
 
@@ -1657,7 +1658,7 @@ describe("five-package phone sales", () => {
     expect(await request()).not.toHaveProperty("first_month_price_ils");
     db.sql.exec("UPDATE start_intro_policy SET enabled=1; UPDATE console_records SET body=json_set(body,'$.monthly_minutes',60) WHERE kind='packages' AND id='school-step';");
     expect(await request()).not.toHaveProperty("first_month_price_ils");
-    enableStartIntro(db.sql);
+    db.sql.exec("UPDATE console_records SET body=json_set(body,'$.monthly_minutes',180) WHERE kind='packages' AND id='school-step'");
     const insertCustomer=db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)");
     const insert=db.sql.prepare("INSERT INTO start_intro_quotes(order_id,customer_id,intro,state,created_at) VALUES (?,?,1,'paid',?)");
     for(let i=0;i<50;i++) {

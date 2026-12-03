@@ -1,3 +1,4 @@
+import { enableStartIntro } from "./start-intro-fixture";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -23,6 +24,7 @@ let sql: DatabaseSync, env: Env;
 beforeEach(() => {
   sql = new DatabaseSync(":memory:");
   for (const file of readdirSync(new FileURL("../migrations/", import.meta.url)).filter(f => f.endsWith(".sql")).sort()) sql.exec(readFileSync(new FileURL("../migrations/" + file, import.meta.url), "utf8"));
+  enableStartIntro(sql);
   const db = {
     prepare(query: string) {
       let args: any[] = [];

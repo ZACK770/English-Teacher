@@ -30,7 +30,7 @@ const pending = `(
 const retained = "EXISTS(SELECT 1 FROM start_intro_quotes WHERE customer_id=?1 AND intro=1 AND state='retained')";
 const used = "(SELECT COUNT(DISTINCT customer_id) FROM start_intro_quotes WHERE intro=1 AND state IN ('paid','reserved','retained'))";
 
-/** Explicit rollback toggle. Normal rollout migration enables the approved cohort. */
+/** Explicit rollback toggle. Schema installation leaves the cohort closed until deliberate activation. */
 export async function startIntroEnabled(db:D1Database) {
   return !!await db.prepare("SELECT 1 FROM start_intro_policy WHERE id=1 AND enabled=1").first();
 }
