@@ -33,7 +33,17 @@ export const SALES_SERVICE_TEXT = "להנהלת חשבונות הקישו 1. ל�
 export const SINGLE_TERMS_STEP_TEXT = "לאישור התקנון ולהמשך לתשלום הקישו 1. לשמיעת התקנון הקישו 2. לביטול הקישו 0.";
 export const SINGLE_TERMS_TEXT = "מנוי חודשי מתחדש באשראי וניתן לביטול בכל עת, ללא התחייבות. מקס לחצי שנה ומאסטר לשנה משולמים מראש, בתשלום אחד או בתשלומים. לכל מנוי מכסת שימוש חודשית הוגנת. התשלום מאובטח דרך נדרים פלוס. לעזרה ולביטול פנו לשירות.";
 
-export class ExistingMonthlyEnrollmentError extends Error {}
+type MonthlyEnrollmentBlock = "active" | "existing" | "pending";
+
+export class ExistingMonthlyEnrollmentError extends Error {
+  constructor(readonly block: MonthlyEnrollmentBlock = "active") { super("Monthly enrollment unavailable"); }
+}
+
+export function monthlyEnrollmentMessage(error: ExistingMonthlyEnrollmentError): string {
+  if (error.block === "pending") return "בקשת רכישה קודמת עדיין ממתינה לבדיקת התשלום. אין לשלם שוב לפני אימות.";
+  if (error.block === "existing") return "כבר קיים מנוי בחשבון. אפשר לפנות לשירות הלקוחות.";
+  return "כבר קיים מנוי פעיל בחשבון.";
+}
 
 export function canPurchaseByPhone(pkg: { product?: string; billing?: string; automated_purchase?: boolean; duration_months?: number }) {
   return canPurchaseAutomatically(pkg) || (pkg.product === "school" && (pkg.billing === "monthly" || !!pkg.duration_months));
@@ -98,8 +108,12 @@ export class PaymentStore {
       AND NOT EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')`)
       .bind(nowIso(), orderId).run();
     if (["", "0", "undefined", "null"].includes(String(data.TransactionId ?? ""))) {
-      await this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='סירוב אומת מול הסולק' WHERE order_id=? AND kind='direct_unknown' AND status='open' AND EXISTS(SELECT 1 FROM payment_orders WHERE id=? AND channel='direct' AND state='failed')")
-        .bind(nowIso(),orderId,orderId).run();
+      await this.db.batch([
+        this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='סירוב אומת מול הסולק' WHERE order_id=? AND kind='direct_unknown' AND status='open' AND EXISTS(SELECT 1 FROM payment_orders WHERE id=? AND channel='direct' AND state='failed')")
+          .bind(nowIso(),orderId,orderId),
+        this.db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='סירוב אומת מול הסולק' WHERE order_id=? AND kind='pbx_abandoned' AND status='open' AND EXISTS(SELECT 1 FROM payment_orders WHERE id=? AND channel='phone' AND state='failed')")
+          .bind(nowIso(),orderId,orderId),
+      ]);
     }
     if (env && ["", "0", "undefined", "null"].includes(String(data.TransactionId ?? ""))) {
       const wrongNumber = /מספר כרטיס אשראי שגוי|מספר כרטיס האשראי שגוי/.test(safeMessage(message));
@@ -199,6 +213,27 @@ export class PaymentStore {
     await this.db.prepare("UPDATE payment_orders SET state='cancelled',updated_at=? WHERE call_id=? AND state='selected'").bind(nowIso(), callId).run();
   }
 
+  /** A hangup after card-module issue is not a decline or approval. Preserve
+   * the financial lock and let verified settlement resolve the ambiguity. */
+  async recordPhoneHangup(callId: string, customerId: string) {
+    const now = nowIso();
+    await this.db.batch([
+      this.db.prepare("UPDATE payment_orders SET state='cancelled',updated_at=? WHERE call_id=? AND customer_id=? AND channel='phone' AND state='selected'").bind(now, callId, customerId),
+      this.db.prepare(`INSERT INTO console_audit(action,entity_id,created_at)
+        SELECT 'payment:pbx_no_result',id,? FROM payment_orders
+        WHERE call_id=? AND customer_id=? AND channel='phone' AND state='issued'
+        AND NOT EXISTS (SELECT 1 FROM console_audit a WHERE a.entity_id=payment_orders.id AND a.action='payment:pbx_no_result')`).bind(now, callId, customerId),
+      // Monthly issued orders already block another enrollment. An open issue
+      // makes the reason visible without creating a new fixed-term lock.
+      this.db.prepare(`INSERT OR IGNORE INTO payment_issues(id,order_id,kind,message,created_at)
+        SELECT 'pbx-abandoned:'||id,id,'pbx_abandoned',?,? FROM payment_orders
+        WHERE call_id=? AND customer_id=? AND channel='phone' AND state='issued'
+        AND json_extract(snapshot,'$.billing')='monthly'`).bind(
+        "השיחה הסתיימה לאחר פתיחת מודול האשראי וללא תוצאת תשלום מאומתת במערכת. אין לחייב שוב לפני אימות מול נדרים פלוס.",
+        now, callId, customerId),
+    ]);
+  }
+
   async overview(env: Env, offset = 0, limit = 50, customerId = "", state = "", search = "") {
     const customers = Object.fromEntries((await this.business.list("customers")).map((c) => [c.id, c]));
     const [ordersR, receiptsR, issuesR, syncR] = await this.db.batch<Record<string, any>>([
@@ -285,7 +320,8 @@ export class PaymentStore {
       if (existing.customer_id !== customerId) throw new Error("Customer mismatch");
       if (existing.state === "cancelled" && existing.package_id === packageId && salesOffer &&
           (JSON.parse(existing.snapshot).promotion_month === true) === dedicatedMonth) {
-        if (await this.hasMonthlyEnrollment(customerId)) throw new ExistingMonthlyEnrollmentError();
+        const block = await this.monthlyEnrollmentBlock(customerId);
+        if (block) throw new ExistingMonthlyEnrollmentError(block);
         await this.db.prepare("UPDATE payment_orders SET state='selected',updated_at=? WHERE id=? AND state='cancelled'")
           .bind(nowIso(), existing.id).run();
         return (await this.orderForCall(callId))!;
@@ -309,7 +345,8 @@ export class PaymentStore {
     const monthly = !allowHidden && pkg.billing === "monthly";
     const phone = monthly ? visiblePhone(customer.phone) : "";
     if (monthly && !phone) throw new Error("A recognized phone is required");
-    if (monthly && await this.hasMonthlyEnrollment(customerId)) throw new ExistingMonthlyEnrollmentError();
+    const block = monthly && await this.monthlyEnrollmentBlock(customerId);
+    if (block) throw new ExistingMonthlyEnrollmentError(block);
     try {
       await this.db.batch([
         ...(packageId === HANUKKAH_PACKAGE ? [this.db.prepare(`UPDATE payment_orders SET state='failed',updated_at=?
@@ -325,20 +362,26 @@ export class PaymentStore {
         ...(monthly ? [this.db.prepare("INSERT INTO phone_keva_enrollments(order_id,phone) VALUES (?,?)").bind(orderId, phone)] : []),
       ]);
     } catch (error) {
-      if (monthly && await this.hasMonthlyEnrollment(customerId)) throw new ExistingMonthlyEnrollmentError();
+      const racedBlock = monthly && await this.monthlyEnrollmentBlock(customerId);
+      if (racedBlock) throw new ExistingMonthlyEnrollmentError(racedBlock);
       throw error;
     }
     return (await this.db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first<Record<string, any>>())!;
   }
 
-  private async hasMonthlyEnrollment(customerId: string) {
-    return this.db.prepare(`SELECT 1 FROM standing_orders WHERE customer_id=? AND state IN ('pending','active','past_due')
-      UNION ALL SELECT 1 FROM subscriptions WHERE customer_id=? AND status IN ('active','paused','past_due')
-      UNION ALL SELECT 1 FROM payment_orders WHERE customer_id=? AND channel='phone' AND json_extract(snapshot,'$.billing')='monthly'
+  private async monthlyEnrollmentBlock(customerId: string): Promise<MonthlyEnrollmentBlock | undefined> {
+    const row = await this.db.prepare(`SELECT block FROM (
+      SELECT CASE state WHEN 'active' THEN 'active' WHEN 'pending' THEN 'pending' ELSE 'existing' END block
+        FROM standing_orders WHERE customer_id=? AND state IN ('pending','active','past_due')
+      UNION ALL SELECT CASE status WHEN 'active' THEN 'active' ELSE 'existing' END block
+        FROM subscriptions WHERE customer_id=? AND status IN ('active','paused','past_due')
+      UNION ALL SELECT 'pending' block FROM payment_orders WHERE customer_id=? AND channel='phone' AND json_extract(snapshot,'$.billing')='monthly'
       AND (state IN ('selected','issued','awaiting_settlement') OR (state='failed' AND (
         EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')
-        OR EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=payment_orders.id AND i.kind='phone_keva_delete_failed' AND i.status='open'))))`)
-      .bind(customerId, customerId, customerId).first();
+        OR EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=payment_orders.id AND i.kind='phone_keva_delete_failed' AND i.status='open'))))
+      ) ORDER BY CASE block WHEN 'active' THEN 0 WHEN 'existing' THEN 1 ELSE 2 END LIMIT 1`)
+      .bind(customerId, customerId, customerId).first<{ block: MonthlyEnrollmentBlock }>();
+    return row?.block;
   }
 
   async issue(callId: string): Promise<boolean> {
@@ -352,8 +395,10 @@ export class PaymentStore {
 
   async recordPbxResult(callId: string, status: string, confirmation: string) {
     await this.db
-      .prepare("UPDATE payment_orders SET state=?,confirmation=?,updated_at=? WHERE call_id=? AND state='issued'")
-      .bind(status === "OK" ? "awaiting_settlement" : "failed", String(confirmation).slice(0, 100), nowIso(), callId)
+      .prepare(`UPDATE payment_orders SET state=?,confirmation=?,updated_at=? WHERE call_id=? AND state='issued'
+        AND NOT (?<>'OK' AND channel='phone' AND json_extract(snapshot,'$.billing')='monthly'
+          AND EXISTS(SELECT 1 FROM console_audit a WHERE a.entity_id=payment_orders.id AND a.action='payment:pbx_no_result'))`)
+      .bind(status === "OK" ? "awaiting_settlement" : "failed", String(confirmation).slice(0, 100), nowIso(), callId, status)
       .run();
     const order = await this.db.prepare("SELECT id FROM payment_orders WHERE call_id=?").bind(callId).first<{ id: string }>();
     if (order && status !== "OK") {
@@ -447,7 +492,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
   const single = env.SALES_MENU_MODE === "single";
   const singleParams = single ? ["isaacSinglePackage", "isaacSalesService"] : [];
   if (params.PBXcallStatus === "HANGUP") {
-    await store.cancelSelection(callId);
+    await store.recordPhoneHangup(callId, customerId);
     return { type: "hangup" };
   }
   if (["0", "9", "ERROR"].includes(params.isaacPayExit)) {
@@ -604,7 +649,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
       await store.create(callId, customerId, packageIds[Number(choice) - 1]);
     } catch (error) {
       return error instanceof ExistingMonthlyEnrollmentError
-        ? selectionMenu("isaacPayExit", "כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0. לשירות הקישו 9.")
+        ? selectionMenu("isaacPayExit", monthlyEnrollmentMessage(error) + " לחזרה הקישו 0. לשירות הקישו 9.")
         : unavailable("החבילה אינה זמינה לרכישה.");
     }
     return paymentResponse(store, env, base, params, customerId, packageIds);

@@ -273,3 +273,20 @@ https://pbx.tlivr.com/apiModuleDocs.html#creditCard.
 ### Web renewal schedule verification (December 2026)
 
 A real web checkout collected the first month normally, then the newly created Keva was charged overnight even though the create request included StartFrom. Keep the existing first-payment and standing-order flows separate. Set the intended first renewal one Israel calendar month after the initial purchase; never schedule before that date (days 29–31 roll forward to day 1 after the next month). For the creation callback and browser confirmation, verify the provider Keva identity, group, amount and NextDate using authenticated GetKevaId; if the date does not match, use the existing documented UpdateKevaNew partial update with NextDate, read back, and mark active only after verification. Record a review issue if this fails or a first renewal actually arrives before the intended date; retain any verified actual receipt rather than hiding the collection. Do not automatically refund or retry. Standalone diagnostic direct charging is disabled while the provider authorization issue is unresolved; existing hosted iframe and phone collection remain enabled.
+
+### Telephone payment interruption and unresolved enrollments (December 2026)
+
+An authenticated PBX HANGUP before the card module still cancels a selected
+order. After the module was issued, HANGUP is **not** proof of a decline or an
+approval. Keep the order state and financial lock unchanged. Record a deduplicated
+`payment:pbx_no_result` console audit for issued orders; for monthly orders, also
+open a deduplicated `pbx_abandoned` review issue. Do not log card details or use
+HANGUP to trigger collection. Fixed-term orders retain their prior lock behavior.
+The instruction for a retry with an unresolved monthly enrollment explicitly says
+payment verification is pending and not to pay again, rather than incorrectly
+announcing an active subscription. A late authenticated history/webhook can
+still settle the original monthly order and resolve that issue; an authoritative
+refusal can resolve the issue when the order reached failed. A delayed PBX-only ERROR after that hangup preserves the unresolved financial
+lock. A delayed PBX-only OK can still cause reconciliation but cannot initiate a
+first charge for the ended call. No automated release of ambiguous
+orders or new card charge is introduced by this change.

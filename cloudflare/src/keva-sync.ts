@@ -136,6 +136,7 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
         db.prepare(`UPDATE payment_orders SET state='paid',transaction_id=?,receipt_id=?,subscription_id=?,entitlement_id=?,updated_at=?,confirmation=COALESCE(?,confirmation)
           WHERE id=? AND state IN ('issued','awaiting_settlement')`).bind(transactionId, receiptId, id, id, now, immediate?.confirmation || null, enrollment.id),
         db.prepare("UPDATE phone_keva_enrollments SET keva_id=? WHERE order_id=?").bind(kevaId, enrollment.id),
+        db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='התשלום אושר מול הסולק' WHERE order_id=? AND kind='pbx_abandoned' AND status='open' AND EXISTS(SELECT 1 FROM payment_orders WHERE id=? AND state='paid')").bind(now, enrollment.id, enrollment.id),
       ] : [db.prepare(`INSERT INTO payment_orders(id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,channel,transaction_id,receipt_id,subscription_id,entitlement_id,created_at,updated_at)
         VALUES (?1,?2,(SELECT p.customer_id FROM customer_phones p WHERE p.phone=?3 AND p.customer_id=?4
           AND NOT EXISTS (SELECT 1 FROM standing_orders s WHERE s.customer_id=p.customer_id AND s.state IN ('pending','active','past_due'))
