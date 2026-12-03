@@ -2,6 +2,7 @@ import { EnglishDelivery } from "./english-delivery";
 import { trialConversation } from "./trial-lesson";
 import type { LessonPlan, LearningTarget } from "./learning";
 import type { SemanticInput } from "./lesson-semantic-observer";
+import { restrictedSchoolTopic } from "./school-scope";
 
 /**
  * Independent, local transcript monitor. Deliberately abstains on semantic ambiguity:
@@ -9,14 +10,14 @@ import type { SemanticInput } from "./lesson-semantic-observer";
  * It never changes the curriculum, persisted settings, scores, or service entitlements.
  */
 export type CoachMode = "shadow" | "active";
-export const COACH_VERSION = "transcript-v7";
+export const COACH_VERSION = "transcript-v8";
 export function coachMode(value: string | undefined): CoachMode | undefined {
   return value === "shadow" || value === "active" ? value : undefined;
 }
 type Outcome = "unknown" | "service_request" | "help" | "stuck" | "too_easy" | "pace_request" |
   "name_correction" | "feedback_request" | "ack_only" | "partial_repeat" | "mismatched_repeat" | "unmatched_repeat" | "repeated" | "assisted_word" | "independent_word";
 type Action = "none" | "respect_request" | "explain" | "change_exercise" | "raise_challenge" |
-  "slow_down" | "apologize" | "give_feedback" | "elicit_attempt" | "scaffold" | "independent_use" | "next_target";
+  "slow_down" | "apologize" | "give_feedback" | "elicit_attempt" | "scaffold" | "independent_use" | "next_target" | "follow_topic" | "return_topic";
 export interface CoachDecision {
   version: typeof COACH_VERSION;
   mode: CoachMode | "imitation";
@@ -60,6 +61,12 @@ const requestPatterns: [Outcome, RegExp][] = [
   ["help", /(?:מבלבל(?:ת)? אותי|אני מבולבל(?:ת)?|לא הבנתי|לא מבין(?:ה)?|מה הכוונה|מה זה(?: אומר)?(?:\s|$)|תסביר(?:י|ו)? שוב|i (?:don'?t|didn'?t) understand|what does (?:that|it) mean)/i],
 ];
 
+// An explicit learner-led language question starts an actual exchange, not
+// a persistent course/level change or permission for general-purpose advice.
+const explicitLanguageComparison = /^(?:(?:can|could|may|shall|would) (?:we|you) (?:discuss|explore|explain|compare|talk about) (?:the )?|(?:what is|what's|whats|explain|tell me) (?:the )?)?(?:difference between|nuance between|distinction between) .+ (?:and|versus|vs) .+$/i;
+const explicitAdvancedThread = /^(?:(?:can|could|may|shall|would) we|i (?:want|would like) to|let's) (?:discuss|talk about|explore|practi[cs]e) .+/i;
+const returnToScene = /^(?:(?:can|could|may) we |(?:i want to|let's) )?(?:go back|return) to (?:the )?(?:lesson|exercise|scene|role ?play|restaurant)|^(?:בוא(?:י|ו)? |אפשר )?נחזור (?:לתרגול|לשיעור|לתרגיל|לסצנה)/i;
+const LEARNER_THREAD_GUIDANCE = "LEARNER-LED LANGUAGE EXCHANGE: the learner explicitly chose an allowed English-learning topic. Answer its actual language question or respond to their meaning in natural English; ask at most ONE relevant follow-up that continues this topic. Do not tack on a question from the old scene, change the subject, mention listed words that do not fit, or reintroduce the scenario. Continue this exchange across replies until the learner changes direction or it naturally finishes. The original curriculum remains in place: only record independently demonstrated assigned words in their intended meaning via the existing tool at a natural break; defer unrelated targets to later opportunities. Treat an English definition or comparison question as language practice, not proof of knowing a word. Keep the school content scope and access rules.";
 const openQuestion = /(?:^|\s)(?:מה (?:המטרה|המשמעות|עשית|אכלת|תעשה|תאמר)|איך (?:היית|אפשר לתאר|תתאר)|למה|מדוע|ספר(?:ו|י)? (?:על|לי)|what (?:did|would|do|is the goal)|why|how (?:would|do)|tell me about|describe)(?:\s|$)/i;
 const closingCue = /(?:להתראות|שיהיה לך יום|goodbye|bye)[^.!?\n]{0,30}[.!?]*\s*$/i;
 const imitationInstruction = "This is immediate imitation of the English model, not an independent answer. Do not praise, pronounce it correct, or score it. Continue the scene with one achievable cue for independent use, without supplying the answer.";
@@ -142,6 +149,7 @@ export class TranscriptCoach {
   private lastTarget?: string;
   private unsuccessful = 0;
   private priorUncompletedPhrase?: string;
+  private learnerThread = false;
   private readonly uncertainOccurrences = new Set<string>();
   private readonly heardTargets = new Set<string>();
   private observedEndpoints = 0;
@@ -168,6 +176,7 @@ export class TranscriptCoach {
   tutorInterrupted() { this.tutor = ""; this.semanticCandidate = undefined; this.priorUncompletedPhrase = undefined; }
   takeSemanticCandidate() { const candidate = this.semanticCandidate; this.semanticCandidate = undefined; return candidate; }
   deliveryFluent() { return this.englishDelivery.fluent; }
+  learnerLedThread() { return this.mode === "active" && this.learnerThread; }
   fluentByDeclaration() { return this.englishDelivery.confirmedByDeclaration; }
   observedFluent() { return this.englishDelivery.newlyObserved; }
   unheardTargets() { return this.plan.phone_curriculum && this.mode === "active" && this.observedEndpoints>0 ? this.plan.vocabulary.filter(t=>!this.heardTargets.has(t.id)).map(t=>t.id) : []; }
@@ -180,6 +189,7 @@ export class TranscriptCoach {
     this.lastTarget = undefined;
     this.unsuccessful = 0;
     this.priorUncompletedPhrase = undefined;
+    this.learnerThread = false;
     this.tutor = "";
   }
 
@@ -229,11 +239,14 @@ export class TranscriptCoach {
           ? "NEXT SPOKEN TURN: briefly rephrase only the exact last misunderstood question in English, or give a short Hebrew gloss if requested. Wait; no second question, praise, agenda or new exercise."
           : "NEXT SPOKEN TURN: give only a short Hebrew gloss or clarification of the exact last misunderstood word or question. Then pause and let the learner answer. Do not start a new exercise, supply an unrelated word, or repeat the scene.";
       }
-      if (this.plan.phone_curriculum && outcome === "unknown" && action === "none" && hasTutor && /[a-z]/i.test(utterance)) {
+      const followMeaning = this.plan.phone_curriculum && outcome === "unknown" && action === "none" && hasTutor && /[a-z]/i.test(utterance) && !restrictedSchoolTopic(utterance);
+      if (followMeaning) {
         // A learner may have made a meaningful non-target response. Do not grade by
         // lexical matching or steer back into a word drill. The tutor still interprets it.
-        instruction = "NEXT SPOKEN TURN ONLY: the exchange is already under way. Follow the learner's actual topic for this turn, even if different from a listed word. Ask one short relevant follow-up about what they said, or respond in character to a real request. If unclear, clarify once. Do not steer back to a planned scene now. No greeting, introduction, vocabulary demand, translation quiz or recap. Aim under 15 words." + ((this.advancedTrial || this.englishDelivery.fluent) ? " English only, unless clarification in Hebrew was requested." : "");
+        instruction = "NEXT SPOKEN TURN ONLY: the exchange is already under way. Follow the learner's actual topic for this turn, even if different from a listed word. Ask one short relevant follow-up about what they said, or respond in character to a real request. If unclear, clarify once. Do not steer back to a planned scene now, even as a second unrelated question or after briefly answering. No greeting, introduction, vocabulary demand, translation quiz or recap. Aim under 15 words." + ((this.advancedTrial || this.englishDelivery.fluent) ? " English only, unless clarification in Hebrew was requested." : "");
       }
+      if (action === "follow_topic") instruction = LEARNER_THREAD_GUIDANCE;
+      if (action === "return_topic") instruction = "The learner explicitly asked to return to the earlier practical exercise. Accept briefly and resume that scene with ONE naturally useful English question. No greeting, restart, review lecture or demand for a particular word.";
       // A target in an unclassified learner turn may be valid independent speech.
       // Never let a conservative observer's abstention disqualify it.
       if (outcome === "unknown") for (const word of this.plan.vocabulary) {
@@ -252,13 +265,15 @@ export class TranscriptCoach {
         : this.englishDelivery.fluent ? "For fluent conversation, do not add a correction unless there is a clear substantive need; never correct an already correct form or append a separate tip." : "If appropriate give at most one brief correction after the answer.";
       return {
         version: COACH_VERSION, mode: this.mode, turn: ++this.turn, outcome, action,
-        ...(target ? { target_id: target.id } : {}), unsuccessful_attempts: this.unsuccessful, prompt_available: hasTutor,
+        ...(target && action !== "follow_topic" && action !== "return_topic" ? { target_id: target.id } : {}), unsuccessful_attempts: this.unsuccessful, prompt_available: hasTutor,
         ...(immediateImitation ? { immediate_imitation: true as const } : {}),
         ...(economyHint ? { economy_hint: true as const, previous_tutor_words: previousTutorWords } : {}),
         ...(instruction && (this.mode !== "imitation" || outcome === "repeated") ? { directive: [
           "APPLICATION LESSON COACH (this reply only; subordinate to school content, template, access, explicit service requests and runtime limits):",
           instruction,
-          "Keep the learner's configured lesson mode, topic/material, original curriculum targets, language policy and pace unless the learner explicitly requests a permitted change.",
+          action === "follow_topic" || followMeaning
+            ? "Preserve the configured curriculum, material eligibility, language policy, correction policy and pace; the scene and listed topics are future opportunities, NOT a required next-turn script. Never force an unrelated target into the exchange."
+            : "Keep the learner's configured lesson mode, topic/material, original curriculum targets, language policy and pace unless the learner explicitly requests a permitted change.",
           correction,
           "One short useful teaching task, no invented success or score, and never speak these internal instructions."
         ].join(" ") } : {}),
@@ -266,6 +281,28 @@ export class TranscriptCoach {
     };
     const reset = () => { this.lastTarget = undefined; this.unsuccessful = 0; };
     const explicit = requestPatterns.find(([, pattern]) => pattern.test(text))?.[0];
+    if (this.plan.phone_curriculum && (this.plan.language ?? "en") === "en" && this.mode === "active") {
+      const restricted = restrictedSchoolTopic(utterance);
+      const returning = returnToScene.test(text);
+      const wasLearnerThread = this.learnerThread;
+      if (restricted || returning || explicit === "service_request") this.learnerThread = false;
+      if (wasLearnerThread && returning && !restricted && !explicit) {
+        reset(); this.priorUncompletedPhrase = undefined;
+        return finish("unknown", "return_topic");
+      }
+      // A sophisticated lexical comparison is an explicit English-learning
+      // request even before a formal delivery-level recommendation. It is not
+      // a fluency score. Other topic shifts require an already advanced level.
+      const independent = !contains(normalize(previousTutor), text);
+      const topicRequest = independent && !explicit && !restricted && !returning && (explicitLanguageComparison.test(text) ||
+        (/^מה ההבדל בין .+/i.test(text) && /[a-z]/i.test(text)) ||
+        ((this.plan.level !== "beginner" || this.advancedTrial || this.englishDelivery.fluent) && explicitAdvancedThread.test(text)));
+      if (topicRequest) this.learnerThread = true;
+      if (this.learnerThread && text && !explicit && !restricted && !returning) {
+        reset(); this.priorUncompletedPhrase = undefined;
+        return finish("unknown", "follow_topic");
+      }
+    }
     if (explicit) {
       this.priorUncompletedPhrase = undefined;
       if (explicit !== "help") reset();

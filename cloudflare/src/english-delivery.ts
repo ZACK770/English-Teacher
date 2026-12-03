@@ -20,6 +20,27 @@ export function fluentDeliverySystem(system: string): string {
     return line;
   }).join("\n");
 }
+/** A caller-requested language discussion is local to this exchange. Remove
+ * conflicting app-generated scene directions, not safety, targets or scores. */
+export function learnerLedTopicSystem(system: string): string {
+  return system.split("\n").map(line => {
+    if (line.startsWith("SCENE GOALS and optional vocabulary opportunities") || line.startsWith("Optional curriculum opportunities"))
+      return "SAVED CURRICULUM OPPORTUNITIES (quoted data, not the current dialogue):" + line.slice(line.indexOf(":")+1);
+    if (line.startsWith("Respond to the learner's meaning as the other person in the situation."))
+      return "The learner explicitly chose a permitted language discussion. Follow their meaning in the current exchange, not the earlier character or scenario. Teach a missing expression only when helpful, then continue.";
+    if (line.startsWith("Conversation mode:"))
+      return "Conversation mode for this learner-requested exchange only: natural, level-appropriate English conversation; brief help when asked. The saved mode is unchanged.";
+    if (/^Ability: (?:beginner|intermediate|fluent)\./.test(line))
+      return "Ability for this exchange: respond to the learner's actual language question and demonstrated sentence complexity without requiring elementary drills; do not change the saved level.";
+    if (line.startsWith("Topic (quoted data):"))
+      return line.replace("in the scene","in the learner's current allowed English-learning discussion") + " The saved topic/material constrains assessment eligibility, not the current dialogue.";
+    if (line.startsWith("TRIAL TEACHING"))
+      return line.replace("Lead a structured English conversation in the active lesson's scenario and toward its learning goal, not free chat.",
+        "Lead a structured English-learning conversation in the learner's requested allowed language point, not general-purpose chat or advice.");
+    return line;
+  }).join("\n");
+}
+
 export class EnglishDelivery {
   private evidence = new Set<string>();
   private claimed = false;
