@@ -140,6 +140,23 @@ async function renderPreview(env: Env, settings: Settings, slug: keyof typeof me
   }
 }
 
+/** Exact public quote text enters only through the separately authorized
+ * buyer-media renderer. No arbitrary scripts are exposed to a public route. */
+export async function renderBuyerQuoteGemini(env:Env, settings:Settings, text:string):Promise<Uint8Array> {
+  if(!settings.geminiKey)throw new Error("unconfigured");
+  const abort=new AbortController();
+  let estimatedCost=0;
+  const release=await acquireGeminiBudget(env,()=>estimatedCost,()=>abort.abort());
+  const timer=setTimeout(()=>abort.abort(),60_000);
+  try{
+    const pcm=await geminiSpeech(settings,model,text,abort.signal);
+    const pcm8=downsample24kTo8k(pcm)[0];
+    estimatedCost+=pcm8.byteLength/16000/60*settings.pricing.outputAudioMinute;
+    if(abort.signal.aborted||pcm8.length<1600||pcm8.length>720000||pcm8.length%2||!pcm8.some(byte=>byte))throw new Error("invalid_pcm");
+    return pcm8;
+  }finally{clearTimeout(timer);await release();}
+}
+
 class PreviewProviderFailure extends HttpError {
   constructor(readonly codes: string) { super(502, "No usable speech from Google: " + codes); }
 }
