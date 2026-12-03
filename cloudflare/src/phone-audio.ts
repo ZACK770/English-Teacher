@@ -67,8 +67,8 @@ export function withRecordedAudio(result: IVRResponse, publicBaseUrl?: string, i
   if (!publicBaseUrl || !Array.isArray(result.files)) return result;
   const base = publicBaseUrl.replace(/\/$/, "");
   result.files = result.files.map((file: { text?: string }) => {
-    const name = file.text && (recordings.get(file.text.trim()) ??
-      (inboundService ? reviewedMenuRecordingForText(file.text) : undefined));
+    const name = file.text && ((inboundService ? reviewedMenuRecordingForText(file.text) : undefined) ??
+      recordings.get(file.text.trim()));
     return name ? { fileLink: `${base}/brand/phone/${name}`, fileName: name.replace(/\.wav$/, "") } : file;
   });
   return result;
