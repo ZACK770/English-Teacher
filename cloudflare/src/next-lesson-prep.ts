@@ -10,6 +10,8 @@ type Level=LessonPlan["level"];
 export type NextLessonPreparation = {
   version:1; selector:string; topic:string; level:Level;
   target_ids:string[]; review_ids:string[];
+  /** Explicit coherent preview subset. Legacy snapshots keep their original advertised first three. */
+  focus_ids?:string[];
   theme_he:string; exercise_he?:string; course_title?:string;
 };
 export type AppliedNextPreparation = Pick<NextLessonPreparation,"theme_he"|"exercise_he"|"course_title"> & {source_call_id:string};
@@ -52,11 +54,22 @@ export function prepareNextLesson(plan:LessonPlan, selector:string, course:{titl
   if (!targets.length) return;
   const unit=successUnits(targets,[],!!plan.phone_curriculum)[0];
   const opening=unit?.targetIds.map(id=>targets.find(t=>t.id===id)).filter((t):t is LearningTarget=>!!t)??[];
-  const focus=[...opening,...targets.filter(t=>!opening.some(x=>x.id===t.id))].slice(0,3);
-  const theme=themes[unit?.goal??""]??"תרגול שימוש בביטוי "+focus[0].text;
-  return {version:1,selector,topic:plan.topic,level:plan.level,target_ids:[...opening,...targets.filter(t=>!opening.some(x=>x.id===t.id))].map(t=>t.id),
+  // A success unit may carry polite filler or structural pronouns. Do not
+  // advertise those as new scene lexicon if they are unrelated to the concrete
+  // action. Keep the *entire* planned vocabulary in the real next lesson.
+  const goal=unit?.goal??"";
+  const unknownScene=goal==="use this assigned expression in one safe, natural everyday exchange";
+  const sameScene=unknownScene?opening.slice(0,1):opening.filter(t=>successUnits([t],[],false)[0]?.goal===goal);
+  const politeAction=["order a drink politely","order or describe a meal","ask about a purchase","ask for help at a hotel"].includes(goal);
+  const naturalSupport=politeAction?opening.filter(t=>/^(please|thank you)$/i.test(t.text)&&!sameScene.some(x=>x.id===t.id)):[];
+  const everydayFallback=goal==="have a short everyday conversation about people, places or a practical choice";
+  const focus=(sameScene.length?[...sameScene,...naturalSupport]:everydayFallback?opening:opening.slice(0,1)).slice(0,3);
+  if(!focus.length)focus.push(targets[0]);
+  const theme=themes[goal]??"תרגול שימוש בביטוי "+focus[0].text;
+  const ordered=[...focus,...opening.filter(t=>!focus.some(x=>x.id===t.id)),...targets.filter(t=>!opening.some(x=>x.id===t.id)&&!focus.some(x=>x.id===t.id))];
+  return {version:1,selector,topic:plan.topic,level:plan.level,target_ids:ordered.map(t=>t.id),focus_ids:focus.map(t=>t.id),
     review_ids:(plan.review_vocabulary_ids??[]).filter(id=>targets.some(t=>t.id===id)),theme_he:theme,
-    exercise_he:"נסו לומר משפט קצר באנגלית בעזרת "+focus.map(t=>t.text).join(", ")+". בשיעור נתרגל זאת בשיחה."};
+    exercise_he:"נסו להשתמש במילים "+focus.map(t=>t.text).join(", ")+" במשפטים קצרים באנגלית המתאימים לנושא. בשיעור נתרגל אותן בשיחה."};
 }
 
 function validPrep(v:unknown):NextLessonPreparation|undefined {
@@ -66,6 +79,7 @@ function validPrep(v:unknown):NextLessonPreparation|undefined {
     !Array.isArray(p.target_ids)||p.target_ids.length>12||new Set(p.target_ids).size!==p.target_ids.length||
     !p.target_ids.every(id=>typeof id==="string"&&catalog.has(id)&&allowedSchoolTarget(catalog.get(id)!))||
     !Array.isArray(p.review_ids)||!p.review_ids.every(id=>p.target_ids.includes(id)))return;
+  if(p.focus_ids!==undefined&&(!Array.isArray(p.focus_ids)||!p.focus_ids.length||p.focus_ids.length>3||p.focus_ids.some((id,i)=>p.target_ids[i]!==id)))return;
   if (p.course_title!==undefined) {
     if(!safeTitle(p.course_title)||p.course_title!==p.theme_he||p.target_ids.length)return;
   } else if (!p.target_ids.length) return;
@@ -111,5 +125,5 @@ export async function applyNextPreparation(db:D1Database,customerId:string,curre
 export function recapPreparation(plan:LessonPlan) {
   const p=validPrep(plan.next_preparation);if(!p)return;
   return {kind:"planned" as const,topic:p.topic,level:p.level,theme_he:p.theme_he,
-    ...(p.exercise_he?{exercise_he:p.exercise_he}:{}),items:p.target_ids.slice(0,3).map(id=>{const t=catalog.get(id)!;return {id,text:t.text,meaning_he:t.meaning_he,...(t.usage_example?{usage_en:t.usage_example}:{})};})};
+    ...(p.exercise_he?{exercise_he:p.exercise_he}:{}),items:(p.focus_ids??p.target_ids.slice(0,3)).map(id=>{const t=catalog.get(id)!;return {id,text:t.text,meaning_he:t.meaning_he,...(t.usage_example?{usage_en:t.usage_example}:{})};})};
 }

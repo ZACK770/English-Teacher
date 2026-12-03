@@ -791,7 +791,7 @@ describe("durable next actual teacher lesson", () => {
     expect(await persistNextPreparation(db as unknown as D1Database,"alice","first",prep)).toBe(false);
     const stored=JSON.parse(String(db.sql.prepare("SELECT plan_json FROM learning_lessons WHERE call_id='first'").get()!.plan_json));
     const recap=recapPreparation(stored)!;
-    expect(recap.kind).toBe("planned");expect(recap.items.map(x=>x.id)).toEqual(prep.target_ids.slice(0,3));
+    expect(recap.kind).toBe("planned");expect(recap.items.map(x=>x.id)).toEqual(prep.focus_ids);
     const second=await normal();
     expect(second.lesson?.prepared_from?.source_call_id).toBe("first");
     expect(second.lesson?.vocabulary.map(t=>t.id)).toEqual(prep.target_ids);
@@ -807,6 +807,22 @@ describe("durable next actual teacher lesson", () => {
     expect(third.lesson?.vocabulary.map(t=>t.id)).toEqual(prep2.target_ids);
     await b.savePreference("alice",{topic:"travel"});
     const changed=await normal();expect(changed.lesson?.prepared_from).toBeUndefined();expect(changed.lesson?.topic).toBe("travel");
+  });
+  it("previews only same-scene words and appropriate polite support, preserving the full assigned plan",async()=>{
+    const {prepareNextLesson,recapPreparation}=await import("../src/next-lesson-prep");
+    const all=["everyday.food","everyday.goodbye","everyday.please","everyday.home"].map(id=>vocabularyCatalog.find(t=>t.id===id)!);
+    expect(all.every(Boolean)).toBe(true);
+    const next={...plan,level:"beginner" as const,topic:"everyday",phone_curriculum:true as const,vocabulary:all};
+    const prep=prepareNextLesson(next,"f".repeat(64),null)!;
+    expect(prep.theme_he).toBe("הזמנת מנה או תיאור ארוחה");
+    expect(prep.focus_ids).toEqual(["everyday.food","everyday.please"]);
+    expect(new Set(prep.target_ids)).toEqual(new Set(all.map(t=>t.id)));
+    const recap=recapPreparation({...next,next_preparation:prep})!;
+    expect(recap.items.map(t=>t.text)).toEqual(["food","please"]);
+    expect(recap.exercise_he).not.toContain("goodbye");
+    // Previous persisted plans retain the words already advertised.
+    const legacy={...prep,focus_ids:undefined};
+    expect(recapPreparation({...next,next_preparation:legacy})!.items.map(t=>t.id)).toEqual(legacy.target_ids.slice(0,3));
   });
   it("does not promise legacy/no-practice or older stale plans",async()=>{
     const {persistNextPreparation,recapPreparation}=await import("../src/next-lesson-prep");
