@@ -882,3 +882,19 @@ it("installs the cohort closed and activates the catalog and cutoff together onl
   enableStartIntro(db.sql);
   expect(db.sql.prepare("SELECT enabled,effective_at FROM start_intro_policy").get()).toEqual(state);
 });
+
+it("the first-50 cohort excludes prior redemption only, not unrelated historical purchases, while preserving active and pending guards", async()=>{
+  const {enableStartIntro}=await import("./start-intro-fixture");
+  const {startIntroAvailability,claimStartQuote}=await import("../src/start-intro");
+  // A previously completed, non-cohort prepaid school order must not deny a
+  // new place merely because the learner has historical purchase evidence.
+  const old=await new PaymentStore(b).create("unrelated-old","c1","school-mastery",false,env);
+  db.sql.prepare("UPDATE payment_orders SET state='paid' WHERE id=?").run(old.id);
+  enableStartIntro(db.sql);
+  expect(await startIntroAvailability(env.DB,"c1")).toMatchObject({available:true,remaining:50});
+  expect(await claimStartQuote(env.DB,"c1","first-current-intro")).toEqual({intro:true});
+  expect(await claimStartQuote(env.DB,"c1","while-pending")).toBeNull();
+  db.sql.prepare("UPDATE start_intro_quotes SET state='paid' WHERE order_id=?").run("first-current-intro");
+  expect(await startIntroAvailability(env.DB,"c1")).toMatchObject({available:false,remaining:49});
+  expect(await claimStartQuote(env.DB,"c1","ordinary-repeat")).toEqual({intro:false});
+});

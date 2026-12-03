@@ -452,7 +452,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
           await startIntroEnabled(b.db).catch(()=>true) && !await store.orderForCall(callId)
         ? {type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:["isaacOffer","isaacOfferUnavailable","isaacPayConfirm","isaacPayExit"]}
         : route === "sales" && path === extensionPath(s.projectPath, "/3")
-        ? await startIntroEnabled(b.db)
+        ? (context.buyer_sales || await startIntroEnabled(b.db))
           ? await buyerSalesResponse(store,env,s.projectPath,p,customerId,async()=>{
             const intro=await startIntroAvailability(b.db,customerId).catch(()=>({available:false,remaining:0}));
             return schoolFaqCatalog(await b.list("packages").catch(()=>[]),paymentsConfigured(env),intro.available);

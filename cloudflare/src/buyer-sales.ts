@@ -1,6 +1,8 @@
-import { type Env, extensionPath } from "./env";
+import { type Env, extensionPath, paymentsConfigured, randomHex } from "./env";
+import { PackageSchema } from "./business";
 import { type SchoolFaq, schoolFaqMonthlyDetails } from "./school-faq";
-import { canPurchaseByPhone, PaymentStore, paymentResponse, SCHOOL_SALES_PACKAGE_IDS } from "./payments";
+import { buyerQuoteText, canPurchaseByPhone, PaymentStore, paymentResponse, SCHOOL_SALES_PACKAGE_IDS } from "./payments";
+import { START_PACKAGE, START_INTRO_PRICE, startIntroAvailability } from "./start-intro";
 import { subscriptionCancellationResponse } from "./subscription-cancel";
 
 const MENU="isaacBuyerPackage", ACCOUNT="isaacBuyerAccounting", FAQ="isaacBuyerFaq", FAQ_BACK="isaacBuyerFaqBack";
@@ -11,65 +13,116 @@ export const BUYER_ACCOUNTING_COPY="לשירות לקוחות הקישו אחת.
 const FAQ_COPY="למסלולים הקישו אחת. לתשלום וחידוש הקישו שתיים. לביטול מנוי הקישו שלוש. לחזרה הקישו אפס.";
 const FAQ_VOICE="לשאלה בקול הקישו ארבע.";
 const FAQ_BACK_COPY="לחזרה הקישו אפס.";
+const REQUOTE="המחיר או התנאים השתנו. אנא אשרו מחדש. ";
 const menu=(name:string,text:string,keys:string,removeParams:string[]=CLEAR)=>({type:"simpleMenu",name,enabledKeys:keys,times:2,timeout:10,errorReturn:"ERROR",post:true,files:[{text}],removeParams});
-type State={customer:string;stage:"menu"|"accounting"|"cancel"|"faq"|"faq-info";keys:string[];voice?:boolean};
+type Quote={key:string;packageId:string;text:string};
+type State={customer:string;stage:"menu"|"accounting"|"cancel"|"faq"|"faq-info"|"preview"|"committing"|"actual";keys:string[];voice?:boolean;quote?:Quote};
 
 export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,p:Record<string,string>,customerId:string,
   loadFaq:()=>Promise<SchoolFaq>,voice?:()=>Promise<Record<string,any>|null>):Promise<Record<string,any>> {
   const b=store.business,key="payments:"+p.PBXcallId;
   const stored=(await b.loadContext(key)).buyer_sales as State|undefined;
   const state=stored?.customer===customerId?stored:undefined;
-  const save=(stage:State["stage"],keys:string[]=[],canVoice=false)=>b.saveContext(key,{buyer_sales:{customer:customerId,stage,keys,voice:canVoice}});
-  const clean=(params:Record<string,string>)=>Object.fromEntries(Object.entries(params).filter(([k])=>!CLEAR.includes(k)));
+  const callbackQuoteKeys=Object.keys(p).filter(k=>/^isaacBuyerQuote[a-f0-9]{16}$/.test(k));
+  const clear=[...new Set([...CLEAR,...callbackQuoteKeys,...(state?.quote?[state.quote.key]:[])])];
+  const save=(stage:State["stage"],keys:string[]=[],canVoice=false,quote?:Quote)=>b.saveContext(key,{buyer_sales:{customer:customerId,stage,keys,voice:canVoice,...(quote?{quote}:{})}});
+  const clean=(params:Record<string,string>)=>Object.fromEntries(Object.entries(params).filter(([k])=>!clear.includes(k)));
+  const toService=()=>({type:"goTo",goTo:extensionPath(base,"/4"),removeParams:clear});
   const pay=(params:Record<string,string>)=>paymentResponse(store,env,base,params,customerId,SCHOOL_SALES_PACKAGE_IDS,undefined,true);
-  // Previously issued/selected orders remain authoritative, including old
-  // callback names at cutover. Never turn a pending result into a new order.
   const order=await store.orderForCall(p.PBXcallId);
+  const showQuote=async(packageId:string,text:string,actual=false,changed=false)=>{
+    // Distinct callback parameter per quote protects against a delayed
+    // confirmation belonging to another plan, price, or earlier menu.
+    const q:Quote={key:"isaacBuyerQuote"+randomHex(8),packageId,text};
+    await save(actual?"actual":"preview",[],false,q);
+    return menu(q.key,(changed?REQUOTE:"")+q.text,"0,1",[...clear,q.key]);
+  };
+  const handleSelected=async(selected:Record<string,any>)=>{
+    if(selected.customer_id!==customerId)throw new Error("Buyer order customer mismatch");
+    const text=buyerQuoteText(PackageSchema.parse(JSON.parse(selected.snapshot)),selected.amount_agorot/100);
+    const q=state?.quote;
+    if(q&&["preview","committing","actual"].includes(state!.stage)&&q.packageId===selected.package_id){
+      const choice=p[q.key];
+      if(choice==="0"||choice==="ERROR"){
+        // An order only exists if a previous assent has already reserved
+        // terms. Preserve existing cancellation/audit behavior in this case.
+        const r=await pay({...clean(p),isaacPayConfirm:"0"});
+        return {...r,removeParams:clear};
+      }
+      if(choice==="1"&&q.text===text){
+        const r=await pay({...clean(p),isaacPayConfirm:"1"});
+        return {...r,removeParams:clear};
+      }
+      if(q.text===text&&state!.stage==="actual")return menu(q.key,text,"0,1",clear);
+    }
+    return showQuote(selected.package_id,text,true,!!q&&q.text!==text);
+  };
+  // Previously issued/selected orders remain authoritative, including old
+  // callback names at cutover. New orders can only confirm the exact quote.
   if(order||p.PBXcallStatus==="HANGUP") {
+    if(order?.state==="selected"&&p.PBXcallStatus!=="HANGUP"&&JSON.parse(order.snapshot).buyer_flow===true)return handleSelected(order);
     const result=await pay(p);
-    return result.type==="goTo"?{...result,removeParams:[...new Set([...(result.removeParams??[]),...CLEAR])]}:result;
+    return result.type==="goTo"?{...result,removeParams:[...new Set([...(Array.isArray(result.removeParams)?result.removeParams:[]),...clear])]}:result;
   }
-  if(["0","9","ERROR"].includes(p.isaacPayExit))return {type:"goTo",goTo:extensionPath(base,p.isaacPayExit==="9"?"/4":""),removeParams:CLEAR};
+  if(["0","9","ERROR"].includes(p.isaacPayExit))return {type:"goTo",goTo:extensionPath(base,p.isaacPayExit==="9"?"/4":""),removeParams:clear};
   if(p.isaacPayStatus||p.isaacPayConfirm||p.isaacPayExit){
-    // A settlement/consent callback without an order cannot authorize a new selection.
-    return menu("isaacPayExit","בקשת הרכישה אינה זמינה. לחזרה הקישו אפס. לשירות הקישו תשע.","0,9");
+    return toService();
   }
   const main=async()=>{
-    const available=await b.list("packages");
+    const available=paymentsConfigured(env)?await b.list("packages"):[];
     const keys=SCHOOL_SALES_PACKAGE_IDS.map((id,i)=>({pkg:available.find(r=>r.id===id),key:String(i+1),label:labels[i]}))
       .filter(({pkg})=>pkg?.active&&pkg.product==="school"&&pkg.phone_enabled&&pkg.price_ils>0&&canPurchaseByPhone(pkg));
     await save("menu",keys.map(x=>x.key));
-    return menu(MENU,[...keys.map(x=>x.label),BUYER_MENU_SUFFIX].join(" "),["0",...keys.map(x=>x.key),"6","7"].join(","));
+    return menu(MENU,[...keys.map(x=>x.label),BUYER_MENU_SUFFIX].join(" "),["0",...keys.map(x=>x.key),"6","7"].join(","),clear);
   };
   const account=async()=>{
     await save("accounting");
-    return menu(ACCOUNT,BUYER_ACCOUNTING_COPY,"0,1,2");
+    return menu(ACCOUNT,BUYER_ACCOUNTING_COPY,"0,1,2",clear);
   };
   const faq=async()=>{
     await save("faq",[],!!voice);
-    return menu(FAQ,FAQ_COPY+(voice?" "+FAQ_VOICE:""),"0,1,2,3"+(voice?",4":""));
+    return menu(FAQ,FAQ_COPY+(voice?" "+FAQ_VOICE:""),"0,1,2,3"+(voice?",4":""),clear);
   };
   const info=async(text:string)=>{
     await save("faq-info",[],!!voice);
-    return menu(FAQ_BACK,text+" "+FAQ_BACK_COPY+(voice?" "+FAQ_VOICE:""),"0"+(voice?",4":""));
+    return menu(FAQ_BACK,text+" "+FAQ_BACK_COPY+(voice?" "+FAQ_VOICE:""),"0"+(voice?",4":""),clear);
   };
-  if(!state) return main();
+  if(!state)return main();
+  if(state.stage==="preview"&&state.quote){
+    const q=state.quote,choice=p[q.key];
+    if(!["0","ERROR","1"].includes(choice))return menu(q.key,q.text,"0,1",clear);
+    const next=choice==="1"?"committing":"menu";
+    const claimed=await b.db.prepare(`UPDATE console_settings SET body=json_set(body,'$.buyer_sales.stage',?)
+      WHERE id=? AND json_extract(body,'$.buyer_sales.customer')=? AND json_extract(body,'$.buyer_sales.stage')='preview'
+      AND json_extract(body,'$.buyer_sales.quote.key')=?`).bind(next,"ivr:"+key,customerId,q.key).run();
+    if(claimed.meta.changes!==1)return toService();
+    if(next==="menu")return main();
+    // Preview never creates a payment order/reservation. On approval, atomically
+    // claim actual terms via PaymentStore, then compare the complete spoken
+    // price/term text. A changed quote requires its own fresh confirmation.
+    const index=SCHOOL_SALES_PACKAGE_IDS.indexOf(q.packageId);
+    if(index<0)return main();
+    const result=await pay({...clean(p),isaacPackage:String(index+1)});
+    const selected=await store.orderForCall(p.PBXcallId);
+    if(!selected||selected.state!=="selected")return {...result,removeParams:clear};
+    return handleSelected(selected);
+  }
+  if(state.stage==="committing")return toService();
   if(state.stage==="cancel"){
     const result=await subscriptionCancellationResponse(b,env,base,p,customerId);
     if(result.type==="goTo"){
-      // Return to the same accounting menu, not an unrelated sales route.
       if(result.goTo===extensionPath(base,"/3"))return account();
-      return {...result,removeParams:CLEAR};
+      return {...result,removeParams:clear};
     }
     return {...result,removeParams:[...new Set([...(result.removeParams??[]),MENU,ACCOUNT,FAQ,FAQ_BACK])]};
   }
   if(state.stage==="accounting"){
     if(["0","ERROR"].includes(p[ACCOUNT]))return main();
-    if(p[ACCOUNT]==="1")return {type:"goTo",goTo:extensionPath(base,"/4"),removeParams:CLEAR};
+    if(p[ACCOUNT]==="1")return toService();
     if(p[ACCOUNT]==="2"){
       await save("cancel");
       const result=await subscriptionCancellationResponse(b,env,base,clean(p),customerId);
-      return {...result,removeParams:CLEAR};
+      return {...result,removeParams:clear};
     }
     return account();
   }
@@ -77,8 +130,8 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
     const key=p[state.stage==="faq"?FAQ:FAQ_BACK];
     if(["0","ERROR"].includes(key))return state.stage==="faq"?main():faq();
     if(key==="4"&&state.voice&&voice){
-      const transfer=await voice();
-      return transfer?{...transfer,removeParams:CLEAR}:info("שיחת המידע הקולית אינה זמינה כרגע.");
+      const transfer=await voice().catch(()=>null);
+      return transfer?{...transfer,removeParams:clear}:toService();
     }
     if(state.stage==="faq"){
       if(key==="1")return info(schoolFaqMonthlyDetails({...await loadFaq(),startIntroAvailable:false}));
@@ -87,14 +140,19 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
     }
     return faq();
   }
-  if(["0","ERROR"].includes(p[MENU]))return {type:"goTo",goTo:extensionPath(base),removeParams:CLEAR};
+  if(state.stage!=="menu")return main();
+  if(["0","ERROR"].includes(p[MENU]))return {type:"goTo",goTo:extensionPath(base),removeParams:clear};
   if(p[MENU]==="6")return faq();
   if(p[MENU]==="7")return account();
   if(state.keys.includes(p[MENU])){
-    // Map the single stable, previously offered key, ignoring stale consent
-    // fields. A selection callback cannot also approve the quoted price.
-    const result=await pay({...clean(p),isaacPackage:p[MENU]});
-    return {...result,removeParams:CLEAR};
+    if(!paymentsConfigured(env))return toService();
+    const id=SCHOOL_SALES_PACKAGE_IDS[Number(p[MENU])-1];
+    const parsed=PackageSchema.safeParse(await b.record("packages",id));
+    if(!parsed.success||!parsed.data.active||!parsed.data.phone_enabled||parsed.data.price_ils<=0||!canPurchaseByPhone(parsed.data)||parsed.data.product!=="school")return toService();
+    const pkg=parsed.data;
+    const availability=id===START_PACKAGE?await startIntroAvailability(b.db,customerId).catch(()=>null):{available:false};
+    if(!availability)return toService();
+    return showQuote(id,buyerQuoteText(pkg,availability.available?START_INTRO_PRICE:pkg.price_ils));
   }
   return main();
 }

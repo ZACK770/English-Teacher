@@ -314,7 +314,7 @@ export class PaymentStore {
     };
   }
 
-  async create(callId: string, customerId: string, packageId: string, allowHidden = false, env?: Env, dedicatedMonth = false) {
+  async create(callId: string, customerId: string, packageId: string, allowHidden = false, env?: Env, dedicatedMonth = false, buyerFlow = false) {
     const salesOffer = isSalesOfferPackage(packageId);
     const boundOffer = salesOffer && !allowHidden && !dedicatedMonth && await boundSalesOffer(this.business, callId, customerId, env);
     if (dedicatedMonth && (!salesOffer || allowHidden || !await boundMonthPromotion(this.business, callId, customerId, env))) {
@@ -380,6 +380,7 @@ export class PaymentStore {
         .prepare("INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'selected',?,?)")
         .bind(orderId, callId, customerId, packageId, JSON.stringify({ ...pkg,
           ...(intro ? { start_intro: true } : {}),
+          ...(buyerFlow ? { buyer_flow: true } : {}),
           ...(boundOffer && boundOffer.test ? { test_payment: true } : {}),
           ...(dedicatedMonth ? { promotion_month: true } : {}),
         }), amount, (await this.business.economics()).vat_rate, now, now),
@@ -535,6 +536,14 @@ function spokenPurchaseChoice(pkg: Record<string, any>, key: number, intro: bool
   return `למסלול ${name}, ${term}${allowance}. ${pkg.price_ils} שקלים בסך הכול, כולל מע״מ, ${installments}. לבחירה הקישו ${key}.`;
 }
 
+export function buyerQuoteText(pkg: ReturnType<typeof PackageSchema.parse>, amount: number): string {
+  const minutes=pkg.monthly_minutes||pkg.minutes,name=customerPackageName(pkg.name);
+  const concise=pkg.billing==="monthly"
+    ? "מנוי "+name+", "+minutes+" דקות בחודש. "+(amount!==pkg.price_ils?"החודש הראשון "+amount+" שקלים, לאחר מכן ":"")+pkg.price_ils+" שקלים לחודש בחיוב אוטומטי. המחיר כולל מע״מ. ניתן לבטל בכל עת."
+    : "מסלול "+name+", "+(pkg.duration_months?pkg.duration_months+" חודשים, "+minutes+" דקות בחודש. ":minutes+" דקות למשך "+pkg.validity_days+" ימים. ")+amount+" שקלים בסך הכול, כולל מע״מ, "+(pkg.max_payments>1?"עד "+pkg.max_payments+" תשלומים.":"בתשלום אחד.")+" רכישה ללא חידוש אוטומטי.";
+  return concise+" לאישור התנאים ולהמשך לתשלום הקישו אחת. לחזרה הקישו אפס.";
+}
+
 async function boundMonthPromotion(b: BusinessStore, callId: string, customerId: string, env?: Env) {
   return env?.PHONE_PROMOTIONS === "on" && (await b.loadContext(callId)).month_offer === customerId;
 }
@@ -660,13 +669,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     }
     if (promotion) return selectionMenu("isaacPayConfirm", promotion === "month" ? MONTH_DETAILS : HANUKKAH_DETAILS, "0,1");
     if (isSalesOfferPackage(order.package_id)) return selectionMenu("isaacPayConfirm", salesOfferTerms(order.amount_agorot / 100, pkg.price_ils), "0,1");
-    if(buyerQuote) {
-      const minutes=pkg.monthly_minutes||pkg.minutes,name=customerPackageName(pkg.name),amount=order.amount_agorot/100;
-      const concise=pkg.billing==="monthly"
-        ? "מנוי "+name+", "+minutes+" דקות בחודש. "+(amount!==pkg.price_ils?"החודש הראשון "+amount+" שקלים, לאחר מכן ":"")+pkg.price_ils+" שקלים לחודש בחיוב אוטומטי. המחיר כולל מע״מ. ניתן לבטל בכל עת."
-        : "מסלול "+name+", "+(pkg.duration_months?pkg.duration_months+" חודשים, "+minutes+" דקות בחודש. ":minutes+" דקות למשך "+pkg.validity_days+" ימים. ")+amount+" שקלים בסך הכול, כולל מע״מ, "+(pkg.max_payments>1?"עד "+pkg.max_payments+" תשלומים.":"בתשלום אחד.")+" רכישה ללא חידוש אוטומטי.";
-      return selectionMenu("isaacPayConfirm",concise+" לאישור ולהמשך לתשלום הקישו אחת. לחזרה הקישו אפס.","0,1");
-    }
+    if(buyerQuote) return selectionMenu("isaacPayConfirm",buyerQuoteText(pkg,order.amount_agorot/100),"0,1");
     if (order.package_id === START_PACKAGE && await startIntroEnabled(env.DB)) return selectionMenu("isaacPayConfirm", `מנוי סטארט, ${pkg.minutes} דקות בחודש. החודש הראשון ${order.amount_agorot / 100} שקלים, לאחר מכן ${pkg.price_ils} שקלים לחודש בחיוב אוטומטי. המחירים כוללים מע״מ. אפשר לבטל לפני החידוש. לאישור ולהמשך לתשלום הקישו 1. לביטול הקישו 0.`, "0,1");
     const stepText = single ? SINGLE_TERMS_STEP_TEXT : TERMS_STEP_TEXT;
     const terms = selectionMenu("isaacPayConfirm", stepText, "0,1,2");
@@ -727,7 +730,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
   }
   if (/^\d+$/.test(choice) && Number(choice) >= 1 && Number(choice) <= packageIds.length) {
     try {
-      await store.create(callId, customerId, packageIds[Number(choice) - 1]);
+      await store.create(callId, customerId, packageIds[Number(choice) - 1],false,undefined,false,buyerQuote);
     } catch (error) {
       return error instanceof ExistingMonthlyEnrollmentError
         ? selectionMenu("isaacPayExit", monthlyEnrollmentMessage(error) + " לחזרה הקישו 0. לשירות הקישו 9.")
