@@ -257,6 +257,15 @@ describe("dedicated phone promotions", () => {
     expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "goTo", goTo: "/5" });
   });
 
+  it("removes the paused Yiddish key and ignores an older enabled announcement", async () => {
+    env.PHONE_YIDDISH_PAUSED = "on";
+    env.PHONE_YIDDISH_NOTICE = "on";
+    const main = await callback("main");
+    expect(main.enabledKeys.split(",")).not.toContain("5");
+    expect(JSON.stringify(main.files)).not.toContain("yiddish");
+    expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "goTo", goTo: "/" });
+  });
+
   it.each(["6", "5"])("plays Hanukkah ad and details, then settles a provider charge with %s installments safely", async installments => {
     env.PHONE_PROMOTIONS = "on";
     await expect(store.create("unbound", "c1", HANUKKAH_PACKAGE, false, env)).rejects.toThrow("dedicated call");
