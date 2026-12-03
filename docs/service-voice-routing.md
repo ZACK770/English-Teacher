@@ -8,8 +8,7 @@ mode has keys 0,1,8,9, with 8 reserved for accounting/service/cancellation.
 The full package menu has 1–5, 0, 9. An authorized provider settings readback confirmed the active /1, /2, /3, /4 and /88 Worker callbacks and the /7 stream selector for the new English teacher. The protected channel token could not be compared. No live call was made in that verification.
 
 - main (when Worker-managed): 1 lesson, 2 personal area, 3 packages/info,
-  4 service. Existing recordings retained, append navigation to 3 and 4. The
-  provider may implement root natively; no claim its audio is changed.
+  4 service. Existing recordings retained, append navigation to 3 and 4. The provider root uses one native S2001 file. Its stored selector did not match the available read-only recording references, and no audio content or actual playback was verified. The native /5 still existed in the readback; suppressing the Worker key and announcement does not remove that provider extension.
 - /2: existing 1 teacher, 2 learning mode, 3 sales, 4 service/recording,
   0 back, 6 other services only if available, 9 removal. Existing owner-only
   options remain private. Announces service voice option when configured.
