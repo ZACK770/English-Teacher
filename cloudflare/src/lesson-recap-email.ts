@@ -1,4 +1,4 @@
-import { recapStatusLabels, type LessonRecap } from "../../src/lessonRecap";
+import { recapStatusLabels, type LessonRecap, type RecapEmailDeliveryStatus, type RecapEmailStatus } from "../../src/lessonRecap";
 import { normalizeSalesEmail, isEmailConfirmation, SALES_SENDER, SALES_SITE } from "./ad-entry";
 import { sha256Hex } from "./env";
 
@@ -39,6 +39,26 @@ export function recapEmailMessage(recap:LessonRecap) {
   return {subject:"סיכום השיחה שלך בספיקול",text:lines.join("\n"),html:`<div dir="rtl" lang="he">${lines.slice(0,-1).map(l=>`<p>${escape(l)}</p>`).join("")}<p><a href="${SALES_SITE}/learn">האזור האישי בספיקול</a></p></div>`};
 }
 export type RecapDelivery = "none"|"unavailable"|"sent"|"unknown"|"canceled";
+// The SendEmail binding does not expose a cancellation signal. Bound the local
+// wait, not the provider's work. A timeout can still have accepted the email.
+export const RECAP_EMAIL_SEND_TIMEOUT_MS=8000;
+export async function readRecapEmailStatus(db:D1Database,cid:string,callId:string):Promise<RecapEmailDeliveryStatus|null> {
+  const row=await db.prepare("SELECT body FROM console_records WHERE kind=? AND id=?").bind(kind,await key(cid,callId)).first<{body:string}>();
+  if(!row)return null;
+  const body=JSON.parse(row.body);
+  if(body.customer_id!==cid||body.call_id!==callId||typeof body.confirmed_at!=="string"||
+      !["pending","sending","sent","unknown","canceled"].includes(body.status))return null;
+  const state:RecapEmailStatus=body.status==="sending" && !(Date.parse(body.attempt_deadline_at)>Date.now())?"unknown":body.status;
+  // Read-only sanitized status for the owning learner, including if a Worker
+  // was interrupted before it could persist a timed-out terminal result.
+  return {status:state,confirmed_at:body.confirmed_at,
+    ...(typeof body.attempt_started_at==="string"?{attempt_started_at:body.attempt_started_at}:{}),
+    ...(typeof body.attempt_deadline_at==="string"?{attempt_deadline_at:body.attempt_deadline_at}:{}),
+    ...(typeof body.resolved_at==="string"?{resolved_at:body.resolved_at}:{})};
+}
+type ProviderOutcome =
+  | {status:"sent";messageId:string}
+  | {status:"unknown";reason:"provider_rejected"|"acceptance_unknown"|"timeout"};
 export async function flushRecapEmail(db:D1Database,mail:SendEmail|undefined,cid:string,callId:string,load:()=>Promise<LessonRecap|null>,cancel=false):Promise<RecapDelivery> {
   const id=await key(cid,callId);
   const row=await db.prepare("SELECT body FROM console_records WHERE kind=? AND id=?").bind(kind,id).first<{body:string}>();
@@ -53,19 +73,34 @@ export async function flushRecapEmail(db:D1Database,mail:SendEmail|undefined,cid
   const email=normalizeSalesEmail(body.email);
   if(!email)return "unavailable";
   const terminal={customer_id:cid,call_id:callId,confirmed_at:body.confirmed_at};
-  const update=async(status:string,expected:string)=>Number((await db.prepare("UPDATE console_records SET body=?,updated_at=? WHERE kind=? AND id=? AND json_extract(body,'$.status')=?")
-    .bind(JSON.stringify({...terminal,status}),iso(),kind,id,expected).run()).meta.changes??0)===1;
-  if(cancel)return await update("canceled","pending")?"canceled":"none";
+  const update=async(status:string,expected:string,details:Record<string,unknown>={})=>Number((await db.prepare("UPDATE console_records SET body=?,updated_at=? WHERE kind=? AND id=? AND json_extract(body,'$.status')=?")
+    .bind(JSON.stringify({...terminal,status,...details}),iso(),kind,id,expected).run()).meta.changes??0)===1;
+  if(cancel)return await update("canceled","pending",{resolved_at:iso()})?"canceled":"none";
+  const message=recapEmailMessage(recap!);
+  const attemptStarted=Date.now();
+  const deadline=attemptStarted+RECAP_EMAIL_SEND_TIMEOUT_MS;
+  const attempt={attempt_started_at:new Date(attemptStarted).toISOString(),attempt_deadline_at:new Date(deadline).toISOString()};
   // Atomic claim prevents concurrent/repeated sends. Strip recipient from
   // storage upon claim; ambiguous provider failure is never retried blindly.
-  if(!await update("sending","pending"))return "none";
+  if(!await update("sending","pending",attempt))return "none";
+  let outcome:ProviderOutcome;
+  let timer:ReturnType<typeof setTimeout>|undefined;
   try {
-    const result=await mail!.send({from:SALES_SENDER,to:email,...recapEmailMessage(recap!)});
-    if(!result?.messageId)throw Error("acceptance_unknown");
-  } catch {
-    await update("unknown","sending");
-    return "unknown";
-  }
-  await update("sent","sending");
-  return "sent";
+    const remaining=deadline-Date.now();
+    if(remaining<=0)outcome={status:"unknown",reason:"timeout"};
+    else {
+      const timeout=new Promise<ProviderOutcome>(resolve=>{timer=setTimeout(()=>resolve({status:"unknown",reason:"timeout"}),remaining);});
+      const provider=Promise.resolve().then(()=>mail!.send({from:SALES_SENDER,to:email,...message})).then<ProviderOutcome,ProviderOutcome>(
+        result=>typeof result?.messageId==="string" && result.messageId.trim().length>0
+          ? {status:"sent",messageId:result.messageId.slice(0,256)}
+          : {status:"unknown",reason:"acceptance_unknown"},
+        ()=>({status:"unknown",reason:"provider_rejected"}));
+      // Observe both subscriptions so a late reject never becomes an unhandled
+      // promise; after deadline, do not hold the Worker or rewrite uncertainty.
+      outcome=await Promise.race([provider,timeout]);
+    }
+  } finally { if(timer!==undefined)clearTimeout(timer); }
+  await update(outcome.status,"sending",{...attempt,resolved_at:iso(),
+    ...(outcome.status==="sent"?{provider_message_id:outcome.messageId}:{reason:outcome.reason})});
+  return outcome.status;
 }

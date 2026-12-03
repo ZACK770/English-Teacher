@@ -1,3 +1,4 @@
+import { readRecapEmailStatus } from "./lesson-recap-email";
 import { buildLessonRecap, loadLessonRecapSource } from "./lesson-recap";
 import { corroboratedHistoricalDelivery } from "./english-delivery";
 import { z } from "zod";
@@ -242,7 +243,7 @@ function phoneCalibration(intakePending: boolean): string {
       : "When the learner explicitly states a different level as their own (not as quoted or role-play content), treat it as a level change. If clear, use it immediately and call save_intake with the current goal and the new level; clarify once only if ambiguous.",
   ].join(" ");
 }
-export async function ownedLessonRecap(db:D1Database, customerId:string, callId?:string) {
+async function ownedLessonRecapRecord(db:D1Database, customerId:string, callId?:string) {
   const source=await loadLessonRecapSource(db,customerId,callId);
   if(!source)return null;
   const b=new BusinessStore(db);
@@ -260,7 +261,10 @@ export async function ownedLessonRecap(db:D1Database, customerId:string, callId?
     goal: currentPlan.success ? currentPlan.data.goal : undefined,
     customMaterial: !!(teacher?.material_id || preferences.material_id), grammar: preferences.track === "grammar",
   });
-  return recap;
+  return {recap,callId:source.call_id};
+}
+export async function ownedLessonRecap(db:D1Database,customerId:string,callId?:string) {
+  return (await ownedLessonRecapRecord(db,customerId,callId))?.recap??null;
 }
 
 export async function learnerRoutes(request: Request, env: Env, path: string, customerId: string, s: Settings): Promise<Response | null> {
@@ -273,9 +277,12 @@ export async function learnerRoutes(request: Request, env: Env, path: string, cu
     const query = new URL(request.url).searchParams;
     const callId = query.get("call_id") ?? undefined;
     if (callId !== undefined && (!callId.trim() || callId.length > 200 || /[\x00-\x1f\x7f]/.test(callId))) throw new HttpError(422, "שיחה לא תקינה.");
-    const recap = await ownedLessonRecap(env.DB, customerId, callId);
-    if (!recap && callId !== undefined) throw new HttpError(404, "לא נמצא סיכום לימודי לשיחה הזאת.");
-    return Response.json({ recap }, { headers: { "Cache-Control": "no-store" } });
+    const record = await ownedLessonRecapRecord(env.DB, customerId, callId);
+    if (!record && callId !== undefined) throw new HttpError(404, "לא נמצא סיכום לימודי לשיחה הזאת.");
+    // The recap itself must remain available even if the independent delivery
+    // status lookup fails. Never wait for the SendEmail provider from this GET.
+    const delivery=record ? await readRecapEmailStatus(env.DB,customerId,record.callId).catch(()=>null) : null;
+    return Response.json({ recap:record?.recap??null,...(delivery?{email_delivery:delivery}:{}) }, { headers: { "Cache-Control": "no-store" } });
   }
   if (path === "/v1/portal/learning" && request.method === "GET") {
     const language = learningLanguage(new URL(request.url).searchParams);

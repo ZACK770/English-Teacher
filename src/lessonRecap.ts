@@ -16,7 +16,16 @@ export type LessonRecap = {
   evidence: { independent: number; assisted: number; review: number; mentioned: number; not_assessed: number };
   prep: { kind: "new_candidates" | "review_fallback" | "none"; items: PrepWord[]; topic: string | null; level: string | null };
 };
-export type LessonRecapResponse = { recap: LessonRecap | null };
+// "sent" means the email provider accepted the request, not inbox delivery.
+export type RecapEmailStatus = "pending" | "sending" | "sent" | "unknown" | "canceled";
+export type RecapEmailDeliveryStatus = {
+  status: RecapEmailStatus;
+  confirmed_at: string;
+  attempt_started_at?: string;
+  attempt_deadline_at?: string;
+  resolved_at?: string;
+};
+export type LessonRecapResponse = { recap: LessonRecap | null; email_delivery?: RecapEmailDeliveryStatus };
 
 export const recapStatusLabels: Record<RecapStatus,string> = {
   independent: "אמרת בעצמך",

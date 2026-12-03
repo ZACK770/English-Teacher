@@ -1,4 +1,4 @@
-import { RECAP_OFFER, queueRecapEmail, flushRecapEmail, recapEmailMessage } from "../src/lesson-recap-email";
+import { RECAP_OFFER, RECAP_EMAIL_SEND_TIMEOUT_MS, queueRecapEmail, flushRecapEmail, recapEmailMessage, readRecapEmailStatus } from "../src/lesson-recap-email";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
 import { DatabaseSync } from "node:sqlite";
@@ -1755,6 +1755,10 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     const recap=(await (await request(path+"?call_id="+encodeURIComponent(session.callId))).json() as any).recap;
     expect(recap).toBeTruthy();
     expect(send).toHaveBeenCalledWith(expect.objectContaining({to:"a012@example.com",...recapEmailMessage(recap)}));
+    const delivery=await readRecapEmailStatus(env.DB,"learner-a",session.callId);
+    expect(delivery).toMatchObject({status:"sent"});
+    expect(delivery?.attempt_started_at).toBeTruthy();
+    expect(delivery?.resolved_at).toBeTruthy();
   });
   it("atomically deduplicates a provider error and does not retry uncertain delivery or retain recipient",async()=>{
     const p=plan();await finish("learner-a","recap-failed",p);
@@ -1767,6 +1771,61 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     const row=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson_recap_email'").get();
     expect(JSON.parse(String(row?.body))).toMatchObject({status:"unknown"});
     expect(String(row?.body)).not.toContain("example.com");
+  });
+  it("bounds a hanging real binding promise while keeping portal available; no retry or late status rewrite",async()=>{
+    await finish("learner-a","recap-hung",plan());
+    const cid="learner-a", callId="recap-hung";
+    await queueRecapEmail(env.DB,cid,callId,"a012@example.com");
+    const load=()=>ownedLessonRecap(env.DB,cid,callId);
+    let start!:()=>void, accept!:(value:{messageId:string})=>void;
+    const started=new Promise<void>(resolve=>{start=resolve;});
+    const hanging=new Promise<{messageId:string}>(resolve=>{accept=resolve;});
+    const send=vi.fn(()=>{start();return hanging;});
+    const mail={send} as unknown as SendEmail;
+    const pending=await readRecapEmailStatus(env.DB,cid,callId);
+    expect(pending).toMatchObject({status:"pending"});
+    const api=()=>request(path+"?call_id="+callId);
+    vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
+    const flushing=flushRecapEmail(env.DB,mail,cid,callId,load);
+    await started;
+    const within=await api();
+    expect(within.status).toBe(200);
+    const data=await within.json() as any;
+    expect(data.recap).toBeTruthy();
+    const delivery=data.email_delivery;
+    expect(delivery.status).toBe("sending");
+    expect(Date.parse(delivery.attempt_deadline_at)-Date.parse(delivery.attempt_started_at)).toBe(RECAP_EMAIL_SEND_TIMEOUT_MS);
+    expect(JSON.stringify(data)).not.toContain("a012@example.com");
+    expect((await request(path+"?call_id="+callId,tokenB)).status).toBe(404);
+    expect(await flushRecapEmail(env.DB,mail,cid,callId,load)).toBe("none");
+    await vi.advanceTimersByTimeAsync(RECAP_EMAIL_SEND_TIMEOUT_MS);
+    expect(await flushing).toBe("unknown");
+    const after=await (await api()).json() as any;
+    expect(after.recap).toEqual(data.recap);
+    expect(after.email_delivery).toMatchObject({status:"unknown",attempt_started_at:delivery.attempt_started_at,attempt_deadline_at:delivery.attempt_deadline_at,resolved_at:delivery.attempt_deadline_at});
+    const saved=JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson_recap_email'").get()?.body));
+    expect(saved).toMatchObject({status:"unknown",reason:"timeout"});
+    expect(saved.email).toBeUndefined();
+    accept({messageId:"late-acceptance"});await Promise.resolve();
+    expect(await flushRecapEmail(env.DB,mail,cid,callId,load)).toBe("none");
+    expect((await readRecapEmailStatus(env.DB,cid,callId))?.status).toBe("unknown");
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it("projects an interrupted stale sending claim as uncertain without rewriting or resending",async()=>{
+    await finish("learner-a","recap-stale",plan());
+    const cid="learner-a",callId="recap-stale";
+    await queueRecapEmail(env.DB,cid,callId,"a012@example.com");
+    const row=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson_recap_email'").get();
+    const original=JSON.parse(String(row?.body));
+    const stale={customer_id:cid,call_id:callId,confirmed_at:original.confirmed_at,status:"sending",
+      attempt_started_at:new Date(Date.now()-9000).toISOString(),attempt_deadline_at:new Date(Date.now()-1000).toISOString()};
+    db.sql.prepare("UPDATE console_records SET body=? WHERE kind='lesson_recap_email'").run(JSON.stringify(stale));
+    const result=await (await request(path+"?call_id="+callId)).json() as any;
+    expect(result.email_delivery).toMatchObject({status:"unknown",attempt_deadline_at:stale.attempt_deadline_at});
+    const send=vi.fn();
+    expect(await flushRecapEmail(env.DB,{send} as unknown as SendEmail,cid,callId,()=>ownedLessonRecap(env.DB,cid,callId))).toBe("none");
+    expect(send).not.toHaveBeenCalled();
+    expect(JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson_recap_email'").get()?.body))).toEqual(stale);
   });
   it("cancels a queued educational recap before delivery if consent withdrawn",async()=>{
     await finish("learner-a","recap-cancel",plan());
