@@ -23,11 +23,13 @@ const stageName=(stage:Stage)=>stage==="root"?ROOT:stage==="level"?LEVEL:TOPIC;
 const validState=(raw:any,cid:string):raw is State=>raw?.customerId===cid&&["root","level","topic"].includes(raw.stage)&&
   raw.keys&&typeof raw.keys==="object"&&Number.isInteger(raw.page)&&raw.page>=0;
 const mapping=(pairs:readonly (readonly [string,string])[])=>Object.fromEntries(pairs.map(([id],i)=>[String(i+1),id]));
-function prompt(name:string,text:string,keys:string[]):IVRResponse {
+function prompt(name:string,text:string,keys:string[],prefix=""):IVRResponse {
   // Clear all menu fields as the provider chains callbacks. A stale field from
   // an earlier screen cannot select a value on the next screen.
   return {type:"simpleMenu",name,enabledKeys:keys.join(","),times:2,timeout:7,errorReturn:"ERROR",post:true,
-    files:[{text}],removeParams:PERSONAL_LEARNING_PARAMS};
+    // A fixed confirmation/rejection and the current menu are independently
+    // matched against exact approved recordings; the spoken order is unchanged.
+    files:[...(prefix?[{text:prefix}]:[]),{text}],removeParams:PERSONAL_LEARNING_PARAMS};
 }
 function renderPair(pair:readonly [string,string],i:number){return pair[1]+" הקישו "+numbers[i+1]+".";}
 function permittedLevel(value:string,paid:boolean):value is LessonPlan["level"] {
@@ -61,21 +63,21 @@ export async function personalLearningResponse(b:BusinessStore,cid:string,callId
   const showRoot=async(prefix="")=>{
     const keys=teacherAvailable?{"1":"level","2":"topic","3":"start"}:{};
     await b.saveContext(callId,{personal_learning_menu:{customerId:cid,stage:"root",keys,page:0}});
-    return prompt(ROOT,(prefix?prefix+" ":"")+(teacherAvailable?PERSONAL_LEARNING_PROMPT:PERSONAL_NO_TEACHER),teacherAvailable?["0","1","2","3"]:["0"]);
+    return prompt(ROOT,teacherAvailable?PERSONAL_LEARNING_PROMPT:PERSONAL_NO_TEACHER,teacherAvailable?["0","1","2","3"]:["0"],prefix);
   };
   const showLevel=async(prefix="")=>{
     const pairs=Object.entries(levels).filter(([id])=>permittedLevel(id,paid));
     const keys=mapping(pairs);
     await b.saveContext(callId,{personal_learning_menu:{customerId:cid,stage:"level",keys,page:0}});
-    return prompt(LEVEL,(prefix?prefix+" ":"")+pairs.map(renderPair).join(" ")+" "+LEVEL_BACK,["0",...Object.keys(keys)]);
+    return prompt(LEVEL,pairs.map(renderPair).join(" ")+" "+LEVEL_BACK,["0",...Object.keys(keys)],prefix);
   };
   const showTopic=async(page=0,prefix="")=>{
     const choices=await permittedTopics(b,cid,paid), multiple=choices.length>8;
     const pageno=multiple&&page>0?1:0, pageChoices=choices.slice(pageno*8,pageno*8+8);
     const keys=mapping(pageChoices);
     await b.saveContext(callId,{personal_learning_menu:{customerId:cid,stage:"topic",keys,page:pageno}});
-    return prompt(TOPIC,(prefix?prefix+" ":"")+pageChoices.map(renderPair).join(" ")+(multiple?" "+(pageno?TOPIC_PREVIOUS:TOPIC_NEXT):"")+" "+TOPIC_BACK,
-      ["0",...Object.keys(keys),...(multiple?["9"]:[])]);
+    return prompt(TOPIC,pageChoices.map(renderPair).join(" ")+(multiple?" "+(pageno?TOPIC_PREVIOUS:TOPIC_NEXT):"")+" "+TOPIC_BACK,
+      ["0",...Object.keys(keys),...(multiple?["9"]:[])],prefix);
   };
   // Never accept a forged/stale selection that was not offered for the same
   // verified caller and call. Older isaacMode inputs simply open new menu.

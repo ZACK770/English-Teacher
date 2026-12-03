@@ -219,9 +219,11 @@ async function chooseLearnerTeacher(b: BusinessStore, progress: ProgressStore, s
   const mapping = Object.fromEntries(page.map((o, i) => [String(i + 1), o.id]));
   await b.saveContext(callId, { teacher_choices: mapping, teacher_offset: offset });
   if(options.length===1 && options[0].id==="default") return menu("isaacBotChoice",DEFAULT_TEACHER_ONLY,"1,0");
-  let content = page.length ? "בחרו מורה. " + page.map((o, i) => `לבחירת המורה ${o.name} הקישו ${i + 1}.`).join(" ") : "אין מורה זמין כרגע.";
-  if (more) content += " למורים נוספים הקישו 9.";
-  return menu("isaacBotChoice", content + " לאזור האישי הקישו אפס.", [...Object.keys(mapping), ...(more ? ["9"] : []), "0"].join(","));
+  if (!page.length) return menu("isaacBotChoice", "אין מורה זמין כרגע. לאזור האישי הקישו אפס.", "0");
+  const content = "בחרו מורה. " + page.map((o, i) => `לבחירת המורה ${o.name} הקישו ${i + 1}.`).join(" ");
+  // Names remain dynamic text; only fixed navigation suffixes can match reviewed recordings.
+  return { ...menu("isaacBotChoice", content, [...Object.keys(mapping), ...(more ? ["9"] : []), "0"].join(",")),
+    files:[{text:content},...(more?[{text:"למורים נוספים הקישו 9."}]:[]),{text:"לאזור האישי הקישו אפס."}] };
 }
 
 async function adLearnerNameKnown(b: BusinessStore, customerId: string | null, saved?: Record<string, any>) {

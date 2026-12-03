@@ -674,12 +674,12 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
     expect(level.files[0].text).not.toContain("מתקדמת");
     expect(await call(e,"mode","/2/2","direction",{isaacLearningLevel:"3"})).toMatchObject(level);
     expect((await b.loadContext("preferences:learner-a")).level).toBeUndefined();
-    expect(await call(e,"mode","/2/2","direction",{isaacLearningLevel:"2"})).toMatchObject({files:[{text:LEVEL_SAVED+" "+PERSONAL_LEARNING_PROMPT}]});
+    expect(await call(e,"mode","/2/2","direction",{isaacLearningLevel:"2"})).toMatchObject({files:[{text:LEVEL_SAVED},{text:PERSONAL_LEARNING_PROMPT}]});
     const topic=await call(e,"mode","/2/2","direction",{isaacLearningPref:"2"});
     expect(topic).toMatchObject({name:"isaacLearningTopic",enabledKeys:"0,1,2,3"});
     expect(topic.files[0].text).toContain("לנדל״ן");
     expect(topic.files[0].text).not.toContain("לטיסות");
-    expect(await call(e,"mode","/2/2","direction",{isaacLearningTopic:"3"})).toMatchObject({files:[{text:TOPIC_SAVED+" "+PERSONAL_LEARNING_PROMPT}]});
+    expect(await call(e,"mode","/2/2","direction",{isaacLearningTopic:"3"})).toMatchObject({files:[{text:TOPIC_SAVED},{text:PERSONAL_LEARNING_PROMPT}]});
     expect(await b.loadContext("preferences:learner-a")).toMatchObject({level:"intermediate",topic:"property",mode:"free",school_mode:"free",track:"recommended"});
     expect((await call(e,"mode","/2/2","direction",{isaacLearningPref:"3"})).goTo).toBe("/7");
     expect(await b.loadContext("direction")).toMatchObject({mode:"free",selected_bot:"student",primary_teacher_entry:true});
@@ -727,12 +727,12 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
     db.sql.exec("INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at) VALUES ('paid-direction','learner-a','school-pace','school','paid-direction',119,0,200,'2999-01-01','2020-01-01')");
     await call(e,"mode","/2/2","paid-settings");
     expect(await call(e,"mode","/2/2","paid-settings",{isaacLearningPref:"1"})).toMatchObject({enabledKeys:"0,1,2,3"});
-    expect(await call(e,"mode","/2/2","paid-settings",{isaacLearningLevel:"3"})).toMatchObject({files:[{text:LEVEL_SAVED+" "+PERSONAL_LEARNING_PROMPT}]});
+    expect(await call(e,"mode","/2/2","paid-settings",{isaacLearningLevel:"3"})).toMatchObject({files:[{text:LEVEL_SAVED},{text:PERSONAL_LEARNING_PROMPT}]});
     const menu=await call(e,"mode","/2/2","paid-settings",{isaacLearningPref:"2"});
     expect(menu.enabledKeys).toContain("9");
     const page2=await call(e,"mode","/2/2","paid-settings",{isaacLearningTopic:"9"});
     expect(page2.files[0].text).toContain("לטיסות");
-    expect(await call(e,"mode","/2/2","paid-settings",{isaacLearningTopic:"1"})).toMatchObject({files:[{text:TOPIC_SAVED+" "+PERSONAL_LEARNING_PROMPT}]});
+    expect(await call(e,"mode","/2/2","paid-settings",{isaacLearningTopic:"1"})).toMatchObject({files:[{text:TOPIC_SAVED},{text:PERSONAL_LEARNING_PROMPT}]});
     expect(await b.loadContext("preferences:learner-a")).toMatchObject({level:"fluent",topic:"flights"});
     const c=await applyLearnerControls(b,"learner-a",{id:"student",role:"teacher"},controlsFromSettings(false),undefined,"phone");
     expect(c.lesson).toMatchObject({level:"fluent",topic:"flights"});
@@ -741,7 +741,7 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
     db.sql.prepare("DELETE FROM sales_receipts WHERE id='paid-direction'").run();
     const rejected=await call(e,"mode","/2/2","paid-revoked",{isaacLearningLevel:"3"});
     expect(rejected).toMatchObject({enabledKeys:"0,1,2"});
-    expect(rejected.files[0].text).toContain(CHOICE_UNAVAILABLE);
+    expect(rejected.files).toEqual([{text:CHOICE_UNAVAILABLE},{text:"לרמה בסיסית הקישו אחת. לרמת ביניים הקישו שתיים. להעדפות הקישו אפס."}]);
     // Do not overwrite the old preference just because access changed.
     expect((await b.loadContext("preferences:learner-a")).level).toBe("fluent");
     const other=await call(e,"mode","/2/2","new-call",{isaacLearningLevel:"3"});
@@ -759,7 +759,7 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
     db.sql.prepare("DELETE FROM sales_receipts WHERE id='paid-pages'").run();
     const stale=await call(e,"mode","/2/2","pages",{isaacLearningTopic:"1"});
     expect(stale).toMatchObject({enabledKeys:"0,1,2,3"});
-    expect(stale.files[0].text).toContain(CHOICE_UNAVAILABLE);
+    expect(stale.files).toEqual([{text:CHOICE_UNAVAILABLE},{text:"לנושא מומלץ הקישו אחת. לחיי היום יום הקישו שתיים. לנדל״ן הקישו שלוש. להעדפות הקישו אפס."}]);
     expect((await b.loadContext("preferences:learner-a")).topic).toBeUndefined();
   });
   it.each(["course","free"] as const)("compiles the normal teacher prompt according to the actual selected routing mode: %s",async mode=>{
@@ -3011,7 +3011,9 @@ describe("real learner portal", () => {
     const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" } as Env;
     const teacher = await b.save(teachersKind("learner-a"), { ...config, name: "Dana" });
     const call = (id: string, extra = "") => handleCallback(new Request(`https://x/v1/technoline/ivr/teachers?key=cb&PBXcallId=${id}&PBXnum=0765673575&PBXextensionPath=%2F2%2F1&PBXphone=0500000001${extra}`), pbxEnv, settings(pbxEnv), "teachers");
-    const listed = JSON.stringify(await call("pick"));
+    const listedMenu = await call("pick");
+    expect(listedMenu.files).toEqual([{text:"בחרו מורה. לבחירת המורה Dana הקישו 1. לבחירת המורה ינקי הקישו 2."},{text:"לאזור האישי הקישו אפס."}]);
+    const listed = JSON.stringify(listedMenu);
     expect(listed).toContain("לבחירת המורה Dana הקישו 1");
     expect(listed).toContain("לבחירת המורה ינקי הקישו 2");
     expect((await call("pick", "&isaacBotChoice=1")).goTo).toBe("/7");
@@ -3025,7 +3027,9 @@ describe("real learner portal", () => {
     const fallback = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false));
     expect(fallback.learner_instructions).toContain('"יַנקי" (quoted data); pronounce it "Yankee"');
     for (let i = 0; i < 9; i++) await b.save(teachersKind("learner-a"), { ...config, name: "T" + i });
-    const first = JSON.stringify(await call("paged"));
+    const firstMenu = await call("paged");
+    expect(firstMenu.files.slice(1)).toEqual([{text:"למורים נוספים הקישו 9."},{text:"לאזור האישי הקישו אפס."}]);
+    const first = JSON.stringify(firstMenu);
     expect(first).toContain("למורים נוספים הקישו 9");
     expect(JSON.stringify(await call("paged", "&isaacBotChoice=9"))).toContain("לבחירת המורה ינקי");
     await b.save("customers", { name: "לקוח מהטלפון", phone: "0500000003", source: "missed-call", preferred_bot: "", notes: "" }, "learner-c");
