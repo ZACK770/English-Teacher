@@ -97,7 +97,7 @@ class GoogleSpeechError extends HttpError {
 
 async function geminiSpeech(settings: Settings, text: string, signal: AbortSignal) {
   const response = await fetch(settings.geminiRestUrl + "/models/" + model + ":generateContent", {
-    method: "POST", redirect: "error", signal,
+    method: "POST", redirect: "manual", signal,
     headers: { "Content-Type": "application/json", "x-goog-api-key": settings.geminiKey },
     body: JSON.stringify({
       contents: [{ parts: [{ text }] }],
