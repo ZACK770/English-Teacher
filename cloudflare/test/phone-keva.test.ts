@@ -1756,19 +1756,19 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     "quotes plan %s from frozen snapshot before issuing card module",async(key,pkg,amount,minutes,payments)=>{
     await callback();
     const result=await callback({isaacBuyerPackage:String(key)});
-    expect(result).toMatchObject({name:"isaacPayConfirm",enabledKeys:"0,1"});
+    expect(result).toMatchObject({name:expect.stringMatching(/^isaacBuyerQuote[a-f0-9]{16}$/),enabledKeys:"0,1"});
     const copy=result.files[0].text;
     expect(copy).toContain(amount+" שקלים");expect(copy).toContain(minutes+" דקות");expect(copy).toContain("כולל מע״מ");
     expect(copy).not.toContain("זכאות");expect(copy).not.toContain("50 המקומות");
-    expect(await store.orderForCall("buyer")).toMatchObject({package_id:pkg,amount_agorot:Number(amount)*100,state:"selected"});
-    const issued=await callback({isaacPayConfirm:"1"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    const issued=await callback({[result.name]:"1"});
     expect(issued).toMatchObject({type:"creditCard",sum:amount,payments});
-    expect(await callback({isaacPayConfirm:"1"})).not.toMatchObject({type:"creditCard"});
+    expect(await callback({[result.name]:"1"})).not.toMatchObject({type:"creditCard"});
     expect(fetch).not.toHaveBeenCalled();
   });
   it("does not create any order from stale consent/settlement, nor reserve twice",async()=>{
     await callback();
-    expect(await callback({isaacBuyerPackage:"1",isaacPayConfirm:"1"})).toMatchObject({name:"isaacPayExit"});
+    expect(await callback({isaacBuyerPackage:"1",isaacPayConfirm:"1"})).toMatchObject({type:"goTo",goTo:"/4"});
     expect(await store.orderForCall("buyer")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -1778,10 +1778,10 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     for(let i=0;i<50;i++){const id="cap-"+i,at="2026-12-03T12:00:00Z";insertCustomer.run(id,at,at);insert.run(id,id,at);}
     await callback();
     const regular=await callback({isaacBuyerPackage:"1"});
-    expect(regular).toMatchObject({name:"isaacPayConfirm",files:[{text:expect.stringContaining("59 שקלים לחודש בחיוב אוטומטי")}]});
+    expect(regular).toMatchObject({name:expect.stringMatching(/^isaacBuyerQuote/),files:[{text:expect.stringContaining("59 שקלים לחודש בחיוב אוטומטי")}]});
     expect(JSON.stringify(regular.files)).not.toContain("25 שקלים");
-    expect(await store.orderForCall("buyer")).toMatchObject({amount_agorot:5900,state:"selected"});
-    expect(await callback({isaacPayConfirm:"1"})).toMatchObject({type:"creditCard",sum:59});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(await callback({[regular.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
     expect(db.sql.prepare("SELECT COUNT(*) n FROM start_intro_quotes WHERE intro=1").get()).toEqual({n:50});
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -1803,8 +1803,8 @@ describe("approved buyer IVR through actual /3 callback",()=>{
   it("the selected Start transaction succeeds once through actual /3 and duplicate callbacks",async()=>{
     vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
     await callback();
-    await callback({isaacBuyerPackage:"1"});
-    const module=await callback({isaacPayConfirm:"1"});
+    const quote=await callback({isaacBuyerPackage:"1"});
+    const module=await callback({[quote.name]:"1"});
     immediateProvider(String(module.category),"25",{onCharge:()=>{detail.KevaNextDate="03/12/2026";detail.KevaAmount="25";}});
     Object.assign(detail,{CreatedDate:"03/12/2026",KevaNextDate:"03/12/2026"});rows[0].CreationDate="03/12/2026";
     await hook({MosadNumber:"7019554",Groupe:module.category,KevaId:"54321",Amount:"25",Currency:"1",NextDate:"03/12/2026"});
@@ -1814,4 +1814,42 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     expect(detail).toMatchObject({KevaNextDate:"03/01/2027",KevaAmount:"59.00"});
     expect(db.sql.prepare("SELECT amount_ils,minutes FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180});
   });
+  it("0 at a preview returns to plan selection with no order or reservation; stale confirmation cannot buy next plan",async()=>{
+    await callback();
+    const first=await callback({isaacBuyerPackage:"1"});
+    expect(await callback({[first.name]:"0"})).toMatchObject({name:"isaacBuyerPackage"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM start_intro_quotes").get()).toEqual({n:0});
+    const next=await callback({isaacBuyerPackage:"4"});
+    expect(next.name).not.toBe(first.name);
+    expect(await callback({[first.name]:"1"})).toMatchObject({name:next.name});
+    expect(await store.orderForCall("buyer")).toBeNull();
+    expect(await callback({[next.name]:"1"})).toMatchObject({type:"creditCard",sum:690});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("intro preview 25 lost to a concurrent last-slot purchase requires a new regular 59 confirmation",async()=>{
+    await callback();const preview=await callback({isaacBuyerPackage:"1"});
+    expect(preview.files[0].text).toContain("25 שקלים");
+    for(let i=0;i<50;i++){
+      const id="drift-"+i,at="2026-12-03T12:00:00Z";
+      db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)").run(id,at,at);
+      db.sql.prepare("INSERT INTO start_intro_quotes VALUES (?, ?, 1, 'paid', ?)").run(id,id,at);
+    }
+    const newQuote=await callback({[preview.name]:"1"});
+    expect(newQuote.name).not.toBe(preview.name);
+    expect(newQuote.files[0].text).toContain("המחיר או התנאים השתנו. אנא אשרו מחדש.");
+    expect(newQuote.files[0].text).toContain("59 שקלים לחודש");
+    expect(await store.orderForCall("buyer")).toMatchObject({amount_agorot:5900,state:"selected"});
+    expect(await callback({[preview.name]:"1"})).toMatchObject({name:newQuote.name});
+    expect(await callback({isaacPayConfirm:"1"})).toMatchObject({name:newQuote.name});
+    expect(await callback({[newQuote.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("payment availability closed omits every unavailable package while retaining FAQ, account and back",async()=>{
+    env.NEDARIM_PHONE_ENABLED="false";
+    expect(await callback()).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,6,7"});
+    expect(await callback({isaacBuyerPackage:"1"})).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,6,7"});
+    expect(await store.orderForCall("buyer")).toBeNull();
+  });
+
 });

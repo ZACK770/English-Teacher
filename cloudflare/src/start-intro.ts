@@ -6,12 +6,9 @@ export const START_RENEWAL_PRICE = 59;
 export const START_MINUTES = 180;
 export const START_INTRO_CAP = 50;
 
-// Includes actual historical paid school subscriptions, but not free trials or top-ups.
-const alreadyPaid = `(
-  EXISTS (SELECT 1 FROM payment_orders p WHERE p.customer_id=?1 AND p.state='paid'
-    AND json_extract(p.snapshot,'$.product')='school' AND (p.subscription_id IS NOT NULL OR json_extract(p.snapshot,'$.billing')='monthly' OR json_extract(p.snapshot,'$.duration_months') IN (6,12)))
-  OR EXISTS (SELECT 1 FROM sales_receipts r JOIN subscriptions s ON s.id=r.subscription_id WHERE r.customer_id=?1 AND r.product='school' AND r.amount_ils>0)
-)`;
+// Only a redeemed place in this exact cohort disqualifies a repeat offer.
+// Historic tuition, top-ups, trials and prior unrelated promotions do not.
+const alreadyPaid = `EXISTS (SELECT 1 FROM start_intro_quotes WHERE customer_id=?1 AND intro=1 AND state='paid')`;
 const pending = `(
   EXISTS (SELECT 1 FROM start_intro_quotes WHERE customer_id=?1 AND state='reserved')
   OR EXISTS (SELECT 1 FROM standing_orders WHERE customer_id=?1 AND state IN ('pending','active','past_due'))
