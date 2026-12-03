@@ -336,3 +336,13 @@ suppression registry. Do not reuse an old export, and use only the freshly
 filtered export as the provider recipient list. This is a preflight check,
 not consent verification or campaign dispatch; the verified provider removal
 route and applicable permission to contact recipients are still required.
+
+#### Inbound opt-out without a new PBX extension
+
+The existing Worker personal-area extension `/2` also offers key 9 to
+unsubscribe. It appends the removal prompt after the current narration and
+does not change existing destinations. The Worker main menu maps both 2
+and 9 to that area; verify the live provider main-menu routing before
+announcing a two-key sequence (if native, it is configured outside the Worker).
+The safe wording once tested is "באזור האישי הקישו 9 להסרה". No dedicated
+new provider extension is required for users already entering `/2`.
