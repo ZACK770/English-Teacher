@@ -1,3 +1,4 @@
+import { RECAP_EMAIL_GUIDANCE, RECAP_OFFER, directRecapEmailRequest, recapOfferConsent, recapRefusal, isRecapOffer, queueRecapEmail, flushRecapEmail } from "./lesson-recap-email";
 import { schoolFaqCatalog, schoolFaqPrompt, type SchoolFaq } from "./school-faq";
 import { TrialPlanInvite, priorTrialConversations, claimTrialInvite } from "./trial-plan-invite";
 import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
@@ -5,7 +6,7 @@ import { explicitLearnerStop } from "./lesson-speech-guard";
 import { loadPilotTeacherControls } from "./pilot-teacher-controls";
 import { verifyInferredFluency } from "./english-delivery";
 import { resolveTurnTuning } from "./turn-tuning";
-import { hasEligibleSummaryCallResponse, isEmailConfirmation, matchesEmailReadBack, normalizeSalesEmail, PHONE_NUMBER_GUIDANCE, recordSalesTool, revokesSummaryCall, SALES_TOOL_NAMES, type SalesToolResult, SUMMARY_CALLBACK_GUIDANCE } from "./ad-entry";
+import { AD_EMAIL_GUIDANCE, hasEligibleSummaryCallResponse, isEmailConfirmation, matchesEmailReadBack, normalizeSalesEmail, PHONE_NUMBER_GUIDANCE, recordSalesTool, revokesSummaryCall, SALES_TOOL_NAMES, type SalesToolResult, SUMMARY_CALLBACK_GUIDANCE } from "./ad-entry";
 import { AsyncQueue, sleep } from "./async";
 import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
 import { concat, downsample24kTo8k, FRAME_BYTES, FRAME_MS, meanSquare, SILENCE_FRAME, upsample8kTo16k, wavToPcm } from "./audio";
@@ -35,7 +36,7 @@ import { masteryDomainGuidance, saveMasteryDomain } from "./mastery-domain";
 import { compilePrompt, type PromptArtifact } from "./prompt";
 import { OFFER_GUIDANCE, offerGift, salesOfferTestPhone, SALES_EXTENSION_PATH } from "./sales-offer";
 import { parseStartFrame, transferCommand } from "./technoline";
-import { applyLearnerControls, goalFromLearnerSpeech, MaterialSchema, materialsKind, phoneTeacherFor, saveIntake, saveLearnerName } from "./learner";
+import { ownedLessonRecap, applyLearnerControls, goalFromLearnerSpeech, MaterialSchema, materialsKind, phoneTeacherFor, saveIntake, saveLearnerName } from "./learner";
 import { LearningStore, materialTargets, validateLearningBatch, vocabularyCatalog } from "./learning";
 import { ConversationEvidence, conversationCandidates, assessConversationEvidence } from "./conversation-evidence";
 import { isProVocabularySelection } from "./pro-access";
@@ -98,6 +99,15 @@ export class TutorSession {
   private disconnectDetails: Record<string, unknown> = {};
   private intakeReminded = false;
   private endConfirmationAt: number | null = null;
+  private recapOfferHeard = false;
+  private recapOfferPrompted = false;
+  private recapOfferAnswered = false;
+  private recapRequested = false;
+  private recapQueued = false;
+  private recapCanceled = false;
+  private recapLearnerSpeech = "";
+  private recapTutorSpeech = "";
+  private recapTutorAudio = false;
   private pendingEmail: { email: string; phase: "readback" | "answer"; text: string; audio: boolean } | null = null;
   private summaryCallbackRequested = false;
   private summaryCallbackSpeech = "";
@@ -524,7 +534,15 @@ export class TutorSession {
         this.schoolFaq = schoolFaqCatalog(await this.b.list("packages").catch(() => []), paymentsConfigured(this.env));
         this.controls.custom_instructions += "\nReal SpeakCall service questions only: quote only verified public prices, never a promotion or discount not bound to this caller. For price questions: " + schoolFaqPrompt(this.schoolFaq) + ". Monthly plans renew monthly and can be cancelled at any time; fixed-term plans are total prices, not monthly subscriptions. Do not confuse fictional English roleplay payments with the service itself. Never request payment-card details. Do not proactively quote prices.";
       }
-      const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial, this.schoolFaq);
+      // Same normal lesson path for paid/free Cascade and Gemini, phone and web.
+      // Exclude pilots, sales-only, translation, anonymous callers and no-mail runtimes.
+      if (bot.role === "teacher" && this.controls.lesson &&
+          (this.controls.lesson.language ?? "en") === "en" && !this.offerCall && !cascadePilot &&
+          !testChannel && !this.pilotBrowser && allowance.mode !== "basic" && !this.customerId.startsWith("anonymous-")) {
+        this.controls = {...this.controls, recap_email: !!this.env.PORTAL_EMAIL,
+          custom_instructions: this.controls.custom_instructions + "\n" + (this.env.PORTAL_EMAIL ? RECAP_EMAIL_GUIDANCE : "Lesson email is unavailable in this call. Do not ask for email or claim that it was sent.")};
+      }
+      const history = await this.progress.lessonContext(this.customerId) + await this.b.lessonContext(this.customerId, profileId) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial, this.schoolFaq).then(v=>this.controls?.recap_email !== undefined ? v.replace(AD_EMAIL_GUIDANCE,"") : v);
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
       this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain, directVoiceTest: !!this.directVoiceTest });
       if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stopForBudget(reason), { paid });
@@ -671,6 +689,11 @@ export class TutorSession {
         await this.progress.logDiagnostic(this.profileId, this.callId, "english_delivery_observed", { level:"fluent", verified }).catch(() => {});
       }
       await this.saveConversationEvidence().catch(() => {});
+      if (this.recapQueued) {
+        const delivery=await flushRecapEmail(this.env.DB,this.env.PORTAL_EMAIL,this.customerId,this.callId,
+          ()=>ownedLessonRecap(this.env.DB,this.customerId,this.callId),this.recapCanceled||this.safetyMuted).catch(()=> "unknown");
+        await this.progress.logDiagnostic(this.profileId,this.callId,"lesson_recap_email",{delivery}).catch(()=>{});
+      }
       if (willCallWithSummary) {
         const text = lessonSummaryAudioText(this.meter.lessonSummary?.points, this.meter.learnerTurns);
         const accepted = await callWithLessonSummary(this.env, this.callerPhone, this.leaseCallId,
@@ -862,6 +885,7 @@ export class TutorSession {
           this.cascadeUnavailable = false;
         }
         if (event.pcm24k.byteLength) this.tutorAudioReceived = true;
+        if (this.controls?.recap_email) this.recapTutorAudio ||= event.pcm24k.byteLength>0;
         if (this.pendingEmail?.phase === "readback") this.pendingEmail.audio ||= event.pcm24k.byteLength > 0;
         if (!this.firstAudio) { this.firstAudio = true; await this.latency("first_gemini_audio", { tutor_turn: this.meter.tutorTurns + 1 }); }
         this.meter.outputAudioBytes += event.pcm24k.byteLength;
@@ -873,6 +897,7 @@ export class TutorSession {
         this.safety?.interrupt();
         const queued = this.audioQueueDetails();
         this.pendingEmail = null;
+        this.recapTutorSpeech = ""; this.recapTutorAudio = false;
         this.reminderSpeech = "";
         this.output = [];
         this.partial = new Uint8Array();
@@ -914,6 +939,13 @@ export class TutorSession {
           if (event.role === expected && pending.text.length + text.length <= 1024) pending.text += text;
           else this.pendingEmail = null;
         }
+        if (this.controls?.recap_email) {
+          const text=event.rawText??event.text;
+          if(event.role==="learner") {
+            this.recapLearnerSpeech=(this.recapLearnerSpeech+text).slice(-1024);
+            if(this.recapQueued && /אל תשלח|בטל.*(?:מייל|סיכום)|בלי מייל|don['’]t (?:email|send)|cancel.*(?:email|recap)/i.test(this.recapLearnerSpeech)) this.recapCanceled=true;
+          } else this.recapTutorSpeech=(this.recapTutorSpeech+text).slice(-1024);
+        }
         this.meter.transcript.push({ role: event.role, text: event.text });
         if (this.cascadeConfig && this.env.PBX_PILOT_CAPTURE === "1") {
           if (event.role === "learner") await this.progress.logTurn(this.profileId, this.callId, "input", event.text).catch(() => {});
@@ -943,6 +975,24 @@ export class TutorSession {
         if (pending?.phase !== "readback" || pending.audio || pending.text) {
           this.pendingEmail = pending?.phase === "readback" && pending.audio && matchesEmailReadBack(pending.text, pending.email)
             ? { ...pending, phase: "answer", text: "" } : null;
+        }
+        if(this.controls?.recap_email) {
+          this.updateRecapRequest();
+          if(this.recapTutorAudio && isRecapOffer(this.recapTutorSpeech)) {
+            this.recapOfferHeard=true; this.recapOfferPrompted=true;
+            this.ai?.addContext?.("APPLICATION NOTE: the optional recap email has been offered. Never repeat the offer. Wait for a clear learner answer, or continue practicing.");
+          } else if(this.recapTutorSpeech.trim() && this.recapOfferHeard && !this.recapOfferAnswered) {
+            // An intervening teacher question makes a subsequent generic yes
+            // ambiguous. Only a fresh direct educational request can qualify.
+            this.recapOfferAnswered=true;
+          }
+          this.recapLearnerSpeech=""; this.recapTutorSpeech=""; this.recapTutorAudio=false;
+          if(!this.recapOfferPrompted && !this.recapRequested && this.meter.learnerTurns>=2 &&
+              !this.closingSent && !this.finalSent && this.meteredAt!==null &&
+              this.meteredAt+this.allowanceMs-Date.now()>35000) {
+            this.recapOfferPrompted=true;
+            this.ai?.addContext?.('APPLICATION NOTE: at the next natural pause after meaningful English practice, offer the optional lesson recap email once, in exactly this standalone sentence: "'+RECAP_OFFER+'" Wait for the learner. Do not interrupt practice, repeat the offer or extend the ending.');
+          }
         }
         this.meter.tutorTurns++;
         this.learnerSeen = false;
@@ -974,7 +1024,9 @@ export class TutorSession {
           this.ai!.submitToolResult(call, saved, call.name === "prepare_email" ? {
             prepared: saved,
             next_step: saved ? "Read back the email and wait. After the caller confirms, call save_email." : "Ask the caller to clarify the address.",
-          } : typeof result === "boolean" ? undefined : result);
+          } : call.name === "prepare_recap_email" ? {prepared:saved,next_step:saved?"Read back the exact address and wait for separate explicit confirmation.":"Do not ask for an address without consent; if consent exists, clarify the address."}
+            : call.name === "confirm_recap_email" ? {queued:saved,sent:false,next_step:saved?"Say address confirmed and that the request is recorded for after the call, not sent.":"Do not claim queued or sent; clarify if needed."}
+            : typeof result === "boolean" ? undefined : result);
           if (call.name === "end_session" && saved) return;
         }
       } else if (event.type === "go_away") {
@@ -1223,6 +1275,17 @@ export class TutorSession {
     }
   }
 
+  private updateRecapRequest() {
+    const speech=this.recapLearnerSpeech;
+    if(!speech.trim() || this.recapQueued)return;
+    if(directRecapEmailRequest(speech)) { this.recapRequested=true; this.recapOfferAnswered=true; return; }
+    if(this.recapOfferHeard && !this.recapOfferAnswered) {
+      this.recapOfferAnswered=true;
+      if(recapOfferConsent(speech))this.recapRequested=true;
+    }
+    if(this.recapRequested && recapRefusal(speech) && !this.pendingEmail) this.recapRequested=false;
+  }
+
   private async recordTool(call: ToolCall): Promise<SalesToolResult | VoicePaymentResult | { saved: false; reason: "confirmation_required"; next_step: string } | { saved: boolean; omitted_vocabulary_ids: string[]; reason: "assisted_only" }> {
     const args = call.args ?? {};
     if (call.name === "direct_payment_test") return this.handleDirectVoiceTest();
@@ -1284,8 +1347,23 @@ export class TutorSession {
       }
     }
     if (this.controls?.lesson && call.name === "record_learning_observation") return false;
+    if(call.name==="prepare_recap_email" || call.name==="confirm_recap_email") {
+      if(!this.controls?.recap_email || !this.env.PORTAL_EMAIL || this.recapQueued || this.recapCanceled ||
+          !this.customerId || this.customerId.startsWith("anonymous-") || !this.callId) return false;
+      this.updateRecapRequest();
+      const email=normalizeSalesEmail(args.email);
+      if(call.name==="prepare_recap_email") {
+        if(!this.recapRequested || !email)return false;
+        this.pendingEmail={email,phase:"readback",text:"",audio:false};
+        return true;
+      }
+      const pending=this.pendingEmail; this.pendingEmail=null;
+      if(!this.recapRequested || !email || pending?.phase!=="answer" || pending.email!==email || !isEmailConfirmation(pending.text)) return false;
+      this.recapQueued=await queueRecapEmail(this.env.DB,this.customerId,this.callId,email).catch(()=>false);
+      return this.recapQueued;
+    }
     if (call.name && SALES_TOOL_NAMES.has(call.name)) {
-      if (!this.controls?.sales || !this.customerId) return false;
+      if (!this.controls?.sales || !this.customerId || (this.controls.recap_email !== undefined && ["prepare_email","save_email"].includes(call.name))) return false;
       let allowed = true;
       let result: SalesToolResult = false;
       if (call.name === "prepare_email") {
