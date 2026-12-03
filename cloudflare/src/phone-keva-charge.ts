@@ -1,3 +1,4 @@
+import { isStartIntroOrder, releaseDeclinedStartQuote } from "./start-intro";
 import { BusinessStore } from "./business";
 import { type Env, nowIso, paymentsConfigured } from "./env";
 import { activatePaidKeva, phoneRenewalSchedule, verifyKevaForActivation, type VerifiedPhoneCharge } from "./keva-sync";
@@ -41,7 +42,7 @@ export async function guardPhoneKevaCreation(env: Env, orderId: string, kevaId: 
   let detail: Record<string, any>;
   try { detail = await readDetail(env, kevaId); }
   catch { return; } // The ordinary reconciliation remains available.
-  const initialOffer = isSalesOfferPackage(enrollment.package_id) && agorot(detail.KevaAmount) === enrollment.amount_agorot;
+  const initialOffer = (isSalesOfferPackage(enrollment.package_id) || isStartIntroOrder(enrollment)) && agorot(detail.KevaAmount) === enrollment.amount_agorot;
   if (!await verifyKevaForActivation(env, providerRow(detail), kevaId, enrollment, detail, initialOffer) ||
     detail.HistoryData.length || str(detail.KevaSuccess) !== "0" ||
     providerDay(str(detail.CreatedDate).split(/\s/)[0]) !== providerDay(israelDay.format(new Date()))) return;
@@ -118,7 +119,7 @@ export async function completePhoneKevaFirstCharge(env: Env, orderId: string): P
       return "not_charged";
     }
     let detail = await readDetail(env, kevaId);
-    const initialOffer = isSalesOfferPackage(enrollment.package_id) && agorot(detail.KevaAmount) === enrollment.amount_agorot;
+    const initialOffer = (isSalesOfferPackage(enrollment.package_id) || isStartIntroOrder(enrollment)) && agorot(detail.KevaAmount) === enrollment.amount_agorot;
     if (!await verifyKevaForActivation(env, providerRow(detail), kevaId, enrollment, detail, initialOffer)) return;
     const start = nowIso(), { end, nextDate } = phoneRenewalSchedule(start, JSON.parse(enrollment.snapshot).promotion_month === true);
     const needsFirstCharge = !detail.HistoryData.length && str(detail.KevaSuccess) === "0";
@@ -165,6 +166,7 @@ export async function completePhoneKevaFirstCharge(env: Env, orderId: string): P
         await issue("phone_keva_delete_failed", "החיוב סורב אך מחיקת הוראת הקבע לא אושרה. נדרשת בדיקה בנדרים פלוס לפני ניסיון נוסף.");
       }
       await setState("declined");
+      if (deleted) await releaseDeclinedStartQuote(env.DB,orderId);
       if (deleted && !str(result.TransactionId)) await notifyPhonePaymentRefusal(env, orderId, str(result.ErrorCode) === "125")
         .catch(() => console.warn("Payment refusal voice dispatch failed"));
       return "declined";
@@ -186,7 +188,7 @@ export async function completePhoneKevaFirstCharge(env: Env, orderId: string): P
       // The provider charge can alter the mandate's date/amount. Never use
       // the stale pre-charge snapshot to grant or announce a verified renewal.
       detail = await readDetail(env, kevaId);
-      const resetOfferAmount = isSalesOfferPackage(enrollment.package_id) && agorot(detail.KevaAmount) === enrollment.amount_agorot;
+      const resetOfferAmount = (isSalesOfferPackage(enrollment.package_id) || isStartIntroOrder(enrollment)) && agorot(detail.KevaAmount) === enrollment.amount_agorot;
       if (!await verifyKevaForActivation(env, providerRow(detail), kevaId, enrollment, detail, resetOfferAmount)) throw new Error("Post-charge identity verification failed");
       if (providerDay(detail.KevaNextDate) > providerDay(nextDate)) throw new Error("Unexpected later renewal");
       // A different confirmed transaction or multiple successful events may

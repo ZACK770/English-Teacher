@@ -277,6 +277,8 @@ it("attributes signed purchases to the stored checkout even without a browser an
 });
 beforeEach(async () => {
   db = new SqlD1();
+  // Historical baseline for prior payment/entitlement regression cases.
+  db.sql.exec("UPDATE start_intro_policy SET enabled=0; UPDATE plans SET included_minutes=60 WHERE id='school-step'; UPDATE console_records SET body=json_remove(json_set(body,'$.minutes',60,'$.monthly_minutes',60),'$.first_month_price_ils') WHERE kind='packages' AND id='school-step';");
   env = { DB: db, ADMIN_BEARER_SECRET: "a", NEDARIM_MOSAD_ID: "7019554", NEDARIM_API_KEY: "npk_x", NEDARIM_WEBHOOK_SECRET: "whsec_test", NEDARIM_API_VALID: "valid12345" } as unknown as Env;
   b = new BusinessStore(env.DB);
   await b.save("customers", { name: "Dana", phone: "0500000001", source: "test", preferred_bot: "", notes: "" }, "c1");
@@ -700,5 +702,45 @@ describe("website checkout", () => {
     expect((await req("/v1/portal/checkout/" + o.id)).status).toBe(404);
     delete env.NEDARIM_API_VALID;
     expect((await req("/v1/portal/checkout", { package_id: "school-step" })).status).toBe(503);
+  });
+});
+
+describe("approved Start cohort",()=>{
+  it("charges website intro 25 and establishes 59 renewal without exposing a second enrollment",async()=>{
+    const {enableStartIntro}=await import("./start-intro-fixture");
+    enableStartIntro(db.sql);
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
+    const r=await req("/v1/portal/checkout",{package_id:"school-step"});
+    expect(r.status).toBe(200);
+    const o=await r.json() as any;
+    expect(o).toMatchObject({amount_ils:25,minutes:180,subscription:{monthly_ils:59}});
+    expect(calls.slice(0,2).map(c=>[c.PaymentType,c.Amount])).toEqual([["Ragil","25"],["HK","59"]]);
+    await expect(new PaymentStore(b).create("phone-other","c1","school-step",false,env)).rejects.toThrow();
+    expect((await req("/v1/portal/checkout",{package_id:"school-step"})).status).toBe(200);
+    expect(calls.filter(c=>c.url.includes("CreateTransaction"))).toHaveLength(2);
+    expect((await hook({MosadNumber:"7019554",TransactionId:"10",Confirmation:"5",Amount:"25",Currency:"1",Groupe:"dibura-"+o.id})).status).toBe(200);
+    expect(db.sql.prepare("SELECT state,intro FROM start_intro_quotes").get()).toEqual({state:"paid",intro:1});
+    expect(db.sql.prepare("SELECT amount_ils,minutes FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180});
+    expect(db.sql.prepare("SELECT price_agorot,monthly_minutes FROM subscriptions").get()).toEqual({price_agorot:5900,monthly_minutes:180});
+  });
+  it("uses a shared atomic cap for paid and reserved across channels, prevents a second same-customer quote, and falls back to regular", async()=>{
+    const {enableStartIntro}=await import("./start-intro-fixture");
+    const {startIntroAvailability,claimStartQuote,releaseUnexposedStartQuote}=await import("../src/start-intro");
+    enableStartIntro(db.sql);
+    for(let i=0;i<50;i++) await b.save("customers",{name:"synthetic",phone:"050"+String(1000000+i)}, "bulk-"+i);
+    for(let i=0;i<49;i++) {
+      expect(await claimStartQuote(env.DB,"bulk-"+i,"quote-"+i)).toEqual({intro:true});
+      if(i%2===0)db.sql.prepare("UPDATE start_intro_quotes SET state='paid' WHERE order_id=?").run("quote-"+i);
+    }
+    expect(await startIntroAvailability(env.DB,"c1")).toEqual({available:true,remaining:1});
+    const [a,bResult]=await Promise.all([claimStartQuote(env.DB,"c1","last-web"),claimStartQuote(env.DB,"bulk-49","last-phone")]);
+    expect([a?.intro,bResult?.intro].filter(Boolean)).toHaveLength(1);
+    expect(await claimStartQuote(env.DB,"c1","double")).toBeNull();
+    expect(await startIntroAvailability(env.DB,"c1")).toMatchObject({available:false,remaining:0});
+    await releaseUnexposedStartQuote(env.DB,a?.intro?"last-web":"last-phone");
+    expect((await startIntroAvailability(env.DB,"c1")).remaining).toBe(1);
+    const next=await claimStartQuote(env.DB,a?.intro?"c1":"bulk-49","new-safe");
+    expect(next).toEqual({intro:true});
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM start_intro_quotes WHERE intro=1 AND state IN ('paid','reserved')").get()).toEqual({n:50});
   });
 });
