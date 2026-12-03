@@ -19,7 +19,7 @@ import { GeminiLive, type GeminiEvent } from "../src/gemini";
 import { BUDGET_GUARD_NAME, GeminiBudget } from "../src/gemini-budget";
 import { cleanupPortalAuth } from "../src/portal-auth";
 import worker from "../src/index";
-import { LearningStore } from "../src/learning";
+import { LearningStore, vocabularyCatalog, type LessonPlan } from "../src/learning";
 import { yiddishMaterialTargets, startYiddishLesson } from "../src/yiddish-lesson";
 import { yiddishVocabulary } from "../src/vocabulary/yiddish";
 import { PackageSchema } from "../src/business";
@@ -1590,6 +1590,89 @@ describe("call minute reservations", () => {
     await b.settleCall("stale", 40);
     expect((await reserve("active-retry", 10, "learner-b")).mode).toBe("busy");
     expect(await reserve("retry")).toMatchObject({ mode: "paid", seconds: 50 });
+  });
+});
+
+describe("learner lesson recap and next vocabulary preparation", () => {
+  const path = "/v1/portal/learning/recap";
+  const targets = vocabularyCatalog.filter(t => t.domain === "everyday" && t.level === "beginner").slice(0, 8);
+  const plan = (words = targets.slice(0,5)): LessonPlan => ({ level: "beginner", topic: "everyday", phone_curriculum: true,
+    conversation_mode:"guided", correction_policy:"after_answer", learning_load:"normal", closing_activity:"quiz", vocabulary:words, grammar:[] });
+  async function finish(customerId: string, callId: string, selected: LessonPlan, count = 2, offset = 30_000) {
+    const store = new LearningStore(env.DB);
+    await store.begin(customerId,callId,selected);
+    await progress.saveSession({ student_id:customerId,call_id:callId,started_at:new Date(Date.now()-offset),learner_turns:count,tutor_turns:3,observations:[],
+      transcript:[{role:"learner",text:"PRIVATE_TRANSCRIPT_NOT_IN_RECAP"}],summary:{summary_he:"MODEL_ASSERTION_NOT_VERIFIED",success_he:"מושלם",next_step_he:"Next",points:100},
+      usage:{input_text_tokens:0,input_audio_tokens:0,output_text_tokens:0,output_audio_tokens:0,thoughts_tokens:0,estimated_cost_usd:0,cost_basis:"test"},model:"test" });
+    return store;
+  }
+  const counts = () => ["learning_lessons","learning_targets","learning_results","learning_exposures","console_settings"].map(t => db.sql.prepare(`SELECT COUNT(*) n FROM ${t}`).get()?.n);
+  it("distinguishes latest assessed attempts, teacher mentions and unassessed words; returns distinct new real catalog prep without writing or claiming mastery", async () => {
+    await b.savePreference("learner-a",{topic:"everyday",level:"beginner"});
+    const p=plan();const store=await finish("learner-a","recap-a",p);
+    const [a,b1,c,d,e]=p.vocabulary, extra=targets[6];
+    expect(await store.record("learner-a","recap-a",{activity_id:"practice-1",vocabulary:[{word_id:a.id,score:100},{word_id:b1.id,score:50},{word_id:c.id,score:0}]})).toBe(true);
+    await store.exposures("learner-a","recap-a",p.vocabulary,d.text);
+    expect(await store.recordConversationEvidence("learner-a","recap-a",[extra],[extra])).toBe(1);
+    const before=counts();const response=await request(path);
+    expect(response.status).toBe(200);expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const data:any=await response.json();const {recap}=data;
+    expect(recap).toMatchObject({version:1,lesson:{learner_turns:2,tutor_turns:3,topic:"everyday"},evidence:{independent:2,assisted:1,review:1,mentioned:1,not_assessed:1}});
+    expect(recap.words.map((w:any)=>[w.id,w.status,w.assigned])).toEqual([[a.id,"independent",true],[b1.id,"assisted",true],[c.id,"review",true],[d.id,"mentioned",true],[e.id,"not_assessed",true],[extra.id,"independent",false]]);
+    expect(recap.prep).toMatchObject({kind:"new_candidates",topic:"everyday",level:"beginner"});
+    expect(recap.prep.items).toHaveLength(3);
+    const seen=new Set(recap.words.map((w:any)=>w.id));
+    for(const word of recap.prep.items){
+      expect(seen.has(word.id)).toBe(false);
+      expect(vocabularyCatalog.find(t=>t.id===word.id)).toMatchObject({text:word.text,meaning_he:word.meaning_he,domain:"everyday",level:"beginner"});
+    }
+    expect(counts()).toEqual(before);
+    expect(JSON.stringify(data)).not.toMatch(/PRIVATE_TRANSCRIPT|MODEL_ASSERTION|learner-a|recap-a|mastered|points/);
+    expect(await (await request(path+"?call_id=recap-a")).json()).toEqual(data);
+    expect((await request(path+"?call_id=recap-a",tokenB)).status).toBe(404);
+    expect(await (await request(path,tokenB)).json()).toEqual({recap:null});
+    expect((await request(path,"invalid")).status).toBe(401);
+    expect((await request(path+"?call_id="+"a".repeat(201))).status).toBe(422);
+  });
+  it("uses the last recorded activity, not a past 100, and never claims a skill for a silent call", async () => {
+    const p=plan(targets.slice(0,2));const t=p.vocabulary[0];const store=await finish("learner-a","recap-older",p,2,90_000);
+    expect(await store.record("learner-a","recap-older",{activity_id:"practice-1",vocabulary:[{word_id:t.id,score:100}]})).toBe(true);
+    expect(await store.record("learner-a","recap-older",{activity_id:"closing-quiz",vocabulary:[{word_id:t.id,score:50}]})).toBe(true);
+    expect((await (await request(path+"?call_id=recap-older")).json() as any).recap.words[0].status).toBe("assisted");
+    const recent=await finish("learner-a","recap-silent",p,0);
+    expect(await recent.record("learner-a","recap-silent",{activity_id:"practice-1",vocabulary:[{word_id:t.id,score:100}]})).toBe(true);
+    await recent.exposures("learner-a","recap-silent",p.vocabulary,t.text);
+    const recap=(await (await request(path)).json() as any).recap;
+    expect(recap.lesson.learner_turns).toBe(0);expect(recap.evidence).toEqual({independent:0,assisted:0,review:0,mentioned:1,not_assessed:1});
+    expect(recap.words.map((w:any)=>w.status)).toEqual(["mentioned","not_assessed"]);
+  });
+  it("respects current access and selection, and makes review-only fallback explicit for custom material", async () => {
+    await b.savePreference("learner-a",{topic:"business",level:"fluent"});
+    const p=plan(targets.slice(0,2));await finish("learner-a","recap-free",p,2,90_000);
+    const free=(await (await request(path)).json() as any).recap;
+    expect(free.prep).toMatchObject({kind:"new_candidates",topic:"everyday",level:"intermediate"});
+    for(const w of free.prep.items){const t=vocabularyCatalog.find(t=>t.id===w.id)!;expect(t.domain).toBe("everyday");expect(t.level).not.toBe("fluent");}
+    const custom={...p,material_status:{id:"my-list",rows:2,target_count:2}};await finish("learner-a","recap-custom",custom);
+    const latest=(await (await request(path)).json() as any).recap;
+    expect(latest.prep.kind).toBe("review_fallback");expect(latest.prep.items.map((t:any)=>t.id)).toEqual(p.vocabulary.map(t=>t.id));
+    expect(latest.prep.items).toHaveLength(2);
+  });
+  it("offers review rather than a duplicate new word when the eligible level/domain has been assigned before", async () => {
+    await b.savePreference("learner-a",{topic:"everyday",level:"beginner"});
+    const all=vocabularyCatalog.filter(t=>t.domain==="everyday"&&t.level==="beginner");const store=new LearningStore(env.DB);
+    for(let i=0;i<all.length;i+=12) await store.begin("learner-a","assigned-"+i,plan(all.slice(i,i+12)));
+    const p=plan(targets.slice(0,2));await finish("learner-a","recap-exhausted",p);
+    const result=(await (await request(path)).json() as any).recap;
+    expect(result.prep.kind).toBe("review_fallback");expect(result.prep.items.map((t:any)=>t.id)).toEqual(p.vocabulary.map(t=>t.id));
+  });
+  it("does not use retired navigation sessions or another learner for the latest recap", async () => {
+    const p=plan(targets.slice(0,2));await finish("learner-a","real-lesson",p,2,90_000);await finish("learner-a","retired-nav",p);await b.registerWebCall("retired-nav","learner-a","voice-navigator-live");
+    await finish("learner-b","other-lesson",p);
+    await finish("learner-a","future-lesson",p);
+    db.sql.prepare("UPDATE sessions SET started_at='2999-01-01T01:00:00Z',ended_at='2999-01-01T01:01:00Z' WHERE call_id='future-lesson'").run();
+    expect((await request(path+"?call_id=future-lesson")).status).toBe(404);
+    expect((await request(path+"?call_id=retired-nav")).status).toBe(404);
+    expect(await (await request(path)).json()).toEqual(await (await request(path+"?call_id=real-lesson")).json());
   });
 });
 

@@ -1,3 +1,4 @@
+import { buildLessonRecap, loadLessonRecapSource } from "./lesson-recap";
 import { corroboratedHistoricalDelivery } from "./english-delivery";
 import { z } from "zod";
 import { FREE_DOMAINS, resolveFreeSelection } from "./pro-access";
@@ -246,6 +247,31 @@ export async function learnerRoutes(request: Request, env: Env, path: string, cu
   const progress = new ProgressStore(env.DB);
   if (path === "/v1/portal/practice" && request.method === "GET") {
     return Response.json(await progress.practiceReport(customerId), { headers: { "Cache-Control": "no-store" } });
+  }
+  if (path === "/v1/portal/learning/recap" && request.method === "GET") {
+    const query = new URL(request.url).searchParams;
+    const callId = query.get("call_id") ?? undefined;
+    if (callId !== undefined && (!callId.trim() || callId.length > 200 || /[\x00-\x1f\x7f]/.test(callId))) throw new HttpError(422, "שיחה לא תקינה.");
+    const source = await loadLessonRecapSource(env.DB, customerId, callId);
+    if (!source) {
+      if (callId !== undefined) throw new HttpError(404, "לא נמצא סיכום לימודי לשיחה הזאת.");
+      return Response.json({ recap: null }, { headers: { "Cache-Control": "no-store" } });
+    }
+    const preferences = await b.loadContext("preferences:" + customerId);
+    const currentPlan = PlanSchema.safeParse(preferences.plan);
+    const activeTeacher = TeacherSchema.safeParse(await b.record(teachersKind(customerId), preferences.active_teacher || ""));
+    const teacher = activeTeacher.success ? activeTeacher.data : null;
+    // Unlike applying live learner controls, this read-only route must not
+    // infer/persist new fluency or reserve a lesson. Current saved selections
+    // bound optional catalog suggestions; the previous plan is the fallback.
+    const recap = await buildLessonRecap(env.DB, customerId, source, {
+      paid: await b.hasPaidAccess(customerId),
+      level: teacher?.level || preferences.level || (currentPlan.success ? currentPlan.data.level : undefined),
+      topic: teacher?.topic || preferences.topic || (currentPlan.success ? currentPlan.data.topic : undefined),
+      goal: currentPlan.success ? currentPlan.data.goal : undefined,
+      customMaterial: !!(teacher?.material_id || preferences.material_id), grammar: preferences.track === "grammar",
+    });
+    return Response.json({ recap }, { headers: { "Cache-Control": "no-store" } });
   }
   if (path === "/v1/portal/learning" && request.method === "GET") {
     const language = learningLanguage(new URL(request.url).searchParams);
