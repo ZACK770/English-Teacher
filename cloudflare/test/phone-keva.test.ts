@@ -254,9 +254,9 @@ describe("dedicated phone promotions", () => {
     expect(Date.parse(renewal.end) - Date.parse(firstCharge)).toBeGreaterThanOrEqual(30 * 86400_000);
   });
 
-  it("leaves both offers off by default and preserves the existing key 5 until the Yiddish notice is enabled", async () => {
+  it("leaves offers off and has no public Waze key before an explicitly enabled Yiddish notice", async () => {
     for (const route of ["offer-hanukkah", "offer-month"]) expect(await callback(route)).toEqual({ type: "hangup" });
-    expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "goTo", goTo: "/6" });
+    expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "simpleMenu",enabledKeys:"1,2,3,4" });
     env.PHONE_YIDDISH_NOTICE = "on";
     expect((await callback("main")).files.at(-1)).toMatchObject({ fileName: expect.stringMatching(/^call-yiddish-notice-/) });
     expect(await callback("main", { isaacMain: "5" })).toMatchObject({ type: "goTo", goTo: "/5" });

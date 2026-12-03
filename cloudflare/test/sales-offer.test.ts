@@ -1,3 +1,4 @@
+import { PERSONAL_OPTIONS_PROMPT } from "../src/personal-phone-preferences";
 import { menuRecording } from "./menu-recording-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
@@ -1056,7 +1057,7 @@ describe("dedicated phone marketing opt-out callback", () => {
     expect(await callback("0502222222", { isaacMain: "9" }, "main", "cb", "/")).toMatchObject({goTo:"/2"});
     expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
   });
-  it("supports inbound personal-area key 9 without changing other menu keys", async () => {
+  it("supports inbound personal-area key 5 after new menu, preserves old opt-out alias without advertising it", async () => {
     const phone = "+972501111111";
     await selectSalesOffers(env);
     for (const key of ["2", "9"]) {
@@ -1064,19 +1065,24 @@ describe("dedicated phone marketing opt-out callback", () => {
       expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
     }
     const menu = await callback(phone, {}, "options", "cb", "/2");
-    expect(menu).toMatchObject({name:"isaacOptions",type:"simpleMenu",enabledKeys:"0,1,2,3,4,9"});
-    expect(menu.files.at(-1)).toEqual(menuRecording("ivr-options-optout", "https://example.test"));
+    expect(menu).toMatchObject({name:"isaacOptions",type:"simpleMenu",enabledKeys:"0,1,2,3,4,5",files:[{text:PERSONAL_OPTIONS_PROMPT}]});
     expect(await callback(phone, {isaacOptions:"4"}, "options", "cb", "/2")).toMatchObject({goTo:"/4"});
     expect(await callback(phone, {isaacOptions:"9"}, "options", "cb", "/4")).toMatchObject({type:"simpleMenu"});
     expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
-    const result = await callback(phone, {isaacOptions:"9"}, "options", "cb", "/2");
+    const result = await callback(phone, {isaacOptions:"5"}, "options", "cb", "/2");
     expect(result).toEqual([{type:"simpleMessage",files:[menuRecording("ivr-marketing-optout-confirmed", "https://example.test")]},{type:"hangup"}]);
     expect(sql.prepare("SELECT count(*) n FROM contact_suppressions").get()).toEqual({n:2});
     expect(sql.prepare("SELECT status FROM callback_requests").all()).toEqual([{status:"failed"}]);
     expect(await callback(phone, {isaacOptions:"9"}, "options", "cb", "/2")).toEqual(result);
     expect(sql.prepare("SELECT json_extract(body,'$.route') route, json_extract(body,'$.input.isaacOptions') digit FROM console_records WHERE kind='ivr-events' AND json_extract(body,'$.action')='contact-opt-out'").all()).toEqual([
-      {route:"options",digit:"9"},{route:"options",digit:"9"},
+      {route:"options",digit:"5"},{route:"options",digit:"9"},
     ]);
+  });
+  it("never interprets stale public key 5 for a different caller as suppression",async()=>{
+    await callback("0501111111",{},"options","cb","/2");
+    const stale=await callback("0502222222",{isaacOptions:"5"},"options","cb","/2");
+    expect(stale).toMatchObject({name:"isaacOptions",enabledKeys:"0,1,2,3,4,5"});
+    expect(sql.prepare("SELECT COUNT(*) n FROM contact_suppressions").get()).toEqual({n:0});
   });
   it("requires provider authentication and a visible live caller for personal-area opt-out", async () => {
     const extra = {isaacOptions:"9"};

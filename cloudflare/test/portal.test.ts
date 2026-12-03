@@ -1,3 +1,4 @@
+import { PRIMARY_MAIN_PROMPT, PERSONAL_OPTIONS_PROMPT, PERSONAL_LEARNING_PROMPT, PERSONAL_NO_TEACHER, LEVEL_SAVED, TOPIC_SAVED, CHOICE_UNAVAILABLE } from "../src/personal-phone-preferences";
 import { recapStatusLabels, type RecapWord } from "../../src/lessonRecap";
 import { saveRecapLexicalEvidence, collectRecapLexicalEvidence } from "../src/lesson-recap-evidence";
 import { menuRecording } from "./menu-recording-fixture";
@@ -13,7 +14,7 @@ import { buildSystemInstruction, controlsFromSettings } from "../src/controls";
 import { type Env, settings } from "../src/env";
 import { ownedLessonRecap, applyLearnerControls, materialsKind, saveIntake, TeacherSchema, teachersKind } from "../src/learner";
 import { ProgressStore } from "../src/progress";
-import { handleCallback, markQuickIntro, quickOpening, runtimeContext, startSchool, SCHOOL_MODE_WITH_COURSE, EDUCATION_NO_TEACHER } from "../src/pbx";
+import { handleCallback, markQuickIntro, quickOpening, runtimeContext, startSchool, DEFAULT_TEACHER_ONLY } from "../src/pbx";
 import { adCampaignReport, matchesEmailReadBack, recordSalesTool, startAdEntry, wordsEmail } from "../src/ad-entry";
 import { CallSession } from "../src/call";
 import { TutorSession } from "../src/session";
@@ -649,40 +650,117 @@ it("serves root options, mode and bots routes and a quota menu with no exhausted
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&PBXcallStatus=HANGUP")).toEqual({ type: "hangup" });
   expect(await call("options", "/2", "&isaacOptions=1")).toMatchObject({ goTo: "/2/1" });
   expect(await call("options", "/2", "&isaacOptions=2")).toMatchObject({ goTo: "/2/2" });
-  expect(await call("mode", "/2/2")).toMatchObject({ enabledKeys: "0,2", files:[menuRecording("ivr-school-mode-no-course", "https://x")] });
-  expect(await call("mode", "/2/2", "&isaacMode=2")).toMatchObject({ goTo: "/7" });
-  expect(await call("bots", "/6")).toMatchObject({ type: "simpleMenu", enabledKeys: "0" });
+  expect(await call("mode", "/2/2")).toMatchObject({ enabledKeys: "0,1,2,3", files:[{text:PERSONAL_LEARNING_PROMPT}] });
+  expect(await call("mode", "/2/2", "&isaacLearningPref=3")).toMatchObject({ goTo: "/7" });
+  expect(await call("bots", "/6")).toMatchObject({ goTo: "/2" });
   expect(await call("bots", "/6", "&isaacBotChoice=0")).toMatchObject({ goTo: "/2" });
 });
 
 describe("truthful education IVR choices and paused Yiddish translator menu",()=>{
   const pbx=(opts:Partial<Env>={})=>({...env,TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",...opts}) as Env;
   const call=(e:Env,route:string,path:string,callId:string,extra:Record<string,string>={},phone="0500000001")=>handleCallback(new Request("https://x/v1/technoline/ivr/"+route+"?"+new URLSearchParams({key:"cb",PBXcallId:callId,PBXnum:"0765673575",PBXextensionPath:path,PBXphone:phone,...extra})),e,settings(e),route);
-  it("suppresses impossible course choices and rejects stale key 1 without saving it, then starts real practice on key 2",async()=>{
+  it("serves actual preferences instead of unavailable course menu; stale mode keys cannot start or save",async()=>{
     const e=pbx();
     await b.savePreference("learner-a",{school_mode:"course",mode:"course"});
-    const first=await call(e,"mode","/2/2","mode-unavailable");
-    expect(first).toMatchObject({name:"isaacMode",enabledKeys:"0,2",files:[menuRecording("ivr-school-mode-no-course", "https://x")]});
-    expect(await call(e,"mode","/2/2","mode-unavailable",{isaacMode:"1"})).toMatchObject(first);
-    expect((await b.loadContext("mode-unavailable")).selected_bot).toBeUndefined();
+    const first=await call(e,"mode","/2/2","direction");
+    expect(first).toMatchObject({name:"isaacLearningPref",enabledKeys:"0,1,2,3",files:[{text:PERSONAL_LEARNING_PROMPT}]});
+    expect(await call(e,"mode","/2/2","direction",{isaacMode:"1"})).toMatchObject(first);
+    expect((await b.loadContext("direction")).selected_bot).toBeUndefined();
     expect((await b.loadContext("preferences:learner-a")).school_mode).toBe("course");
     expect((await call(e,"school","/1","direct-fallback")).goTo).toBe("/7");
     expect((await b.loadContext("direct-fallback")).mode).toBe("free");
-    expect((await call(e,"mode","/2/2","mode-unavailable",{isaacMode:"2"})).goTo).toBe("/7");
-    expect(await b.loadContext("preferences:learner-a")).toMatchObject({mode:"free",school_mode:"free"});
+    const level=await call(e,"mode","/2/2","direction",{isaacLearningPref:"1","isaacLearningLevel":"3"});
+    expect(level).toMatchObject({name:"isaacLearningLevel",enabledKeys:"0,1,2"});
+    expect(level.files[0].text).not.toContain("מתקדמת");
+    expect(await call(e,"mode","/2/2","direction",{isaacLearningLevel:"3"})).toMatchObject(level);
+    expect((await b.loadContext("preferences:learner-a")).level).toBeUndefined();
+    expect(await call(e,"mode","/2/2","direction",{isaacLearningLevel:"2"})).toMatchObject({files:[{text:LEVEL_SAVED+" "+PERSONAL_LEARNING_PROMPT}]});
+    const topic=await call(e,"mode","/2/2","direction",{isaacLearningPref:"2"});
+    expect(topic).toMatchObject({name:"isaacLearningTopic",enabledKeys:"0,1,2,3"});
+    expect(topic.files[0].text).toContain("לנדל״ן");
+    expect(topic.files[0].text).not.toContain("לטיסות");
+    expect(await call(e,"mode","/2/2","direction",{isaacLearningTopic:"3"})).toMatchObject({files:[{text:TOPIC_SAVED+" "+PERSONAL_LEARNING_PROMPT}]});
+    expect(await b.loadContext("preferences:learner-a")).toMatchObject({level:"intermediate",topic:"property",mode:"free",school_mode:"free",track:"recommended"});
+    expect((await call(e,"mode","/2/2","direction",{isaacLearningPref:"3"})).goTo).toBe("/7");
+    expect(await b.loadContext("direction")).toMatchObject({mode:"free",selected_bot:"student",primary_teacher_entry:true});
   });
-  it("only offers an active unfinished enrolled course with an available phone teacher, not another learner's course",async()=>{
+  it("keeps active course available via ordinary school entry, not a phantom personal-menu choice",async()=>{
     const e=pbx();
     await b.save("courses",{name:"Synthetic course",active:true,bot_id:"student",lessons:[{title:"Lesson 1"}]},"course-test");
     await b.save("enrollments",{customer_id:"learner-a",course_id:"course-test",status:"active",lesson_index:0},"enrollment-test");
-    expect(await call(e,"mode","/2/2","has-course")).toMatchObject({enabledKeys:"0,1,2",files:[{text:SCHOOL_MODE_WITH_COURSE}]});
-    expect(await call(e,"mode","/2/2","other-course",{},"0500000002")).toMatchObject({enabledKeys:"0,2"});
-    expect((await call(e,"mode","/2/2","has-course",{isaacMode:"1"})).goTo).toBe("/7");
+    expect((await call(e,"school","/1","has-course")).goTo).toBe("/7");
     expect(await b.loadContext("has-course")).toMatchObject({mode:"course",selected_bot:"student"});
-    expect(await b.loadContext("preferences:learner-a")).toMatchObject({school_mode:"course",mode:"course"});
+    expect((await call(e,"school","/1","other-course",{},"0500000002")).goTo).toBe("/7");
+    expect(await b.loadContext("other-course")).toMatchObject({mode:"free"});
+    expect(await call(e,"mode","/2/2","has-course")).toMatchObject({enabledKeys:"0,1,2,3",files:[{text:PERSONAL_LEARNING_PROMPT}]});
     await b.save("enrollments",{customer_id:"learner-a",course_id:"course-test",status:"completed",lesson_index:0},"enrollment-test");
-    expect(await call(e,"mode","/2/2","completed")).toMatchObject({enabledKeys:"0,2"});
-    expect(await call(e,"mode","/2/2","completed",{isaacMode:"1"})).toMatchObject({enabledKeys:"0,2"});
+    expect((await call(e,"school","/1","completed")).goTo).toBe("/7");
+    expect((await b.loadContext("completed")).mode).toBe("free");
+  });
+  it("saves level and topic to the real active teacher and compiles next teacher input, replacing only selected material/grammar track",async()=>{
+    const e=pbx();
+    const material=await b.save(materialsKind("learner-a"),{name:"Synthetic",words:["book — ספר"]});
+    const teacher=await b.save(teachersKind("learner-a"),{...config,level:"beginner",topic:"business",material_id:material.id});
+    await b.savePreference("learner-a",{active_teacher:teacher.id,selected_bot:"student",track:"grammar",material_id:material.id});
+    const cid="actual-settings";
+    await call(e,"mode","/2/2",cid);
+    await call(e,"mode","/2/2",cid,{isaacLearningPref:"1"});
+    await call(e,"mode","/2/2",cid,{isaacLearningLevel:"2"});
+    await call(e,"mode","/2/2",cid,{isaacLearningPref:"2"});
+    await call(e,"mode","/2/2",cid,{isaacLearningTopic:"3"});
+    expect(await b.record(teachersKind("learner-a"),teacher.id)).toMatchObject({level:"intermediate",topic:"property",material_id:""});
+    expect(await b.record(materialsKind("learner-a"),material.id)).toBeTruthy();
+    expect((await call(e,"mode","/2/2",cid,{isaacLearningPref:"3"})).goTo).toBe("/7");
+    vi.spyOn(GeminiLive.prototype,"connect").mockResolvedValue(undefined);
+    vi.spyOn(GeminiLive.prototype,"startGreeting").mockImplementation(()=>{});
+    vi.spyOn(GeminiLive.prototype,"addContext").mockImplementation(()=>{});
+    vi.spyOn(GeminiLive.prototype,"close").mockImplementation(()=>{});
+    const tutor=new TutorSession({send:vi.fn(),close:vi.fn()} as unknown as WebSocket,e,settings(e),"owner") as any;
+    for(const task of ["pbxToAi","aiToOutput","pacedOutput","watchdog"])vi.spyOn(tutor,task).mockResolvedValue(undefined);
+    await tutor.run(JSON.stringify({type:"start",format:"pcm16;rate=8000;ch=1",token:"test-channel",callId:cid,caller:"0500000001"}),"student",false);
+    expect(tutor.artifact.controls.lesson).toMatchObject({level:"intermediate",topic:"property",grammar:[]});
+    expect(tutor.artifact.controls.lesson.material_status).toBeUndefined();
+    expect(tutor.artifact.controls.lesson.vocabulary.every((t:any)=>t.domain==="property"&&t.level!=="fluent")).toBe(true);
+  });
+  it("checks actual paid entitlement and topic availability, pages without remapping stale keys, rechecks revoked access",async()=>{
+    const e=pbx();
+    db.sql.exec("INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at) VALUES ('paid-direction','learner-a','school-pace','school','paid-direction',119,0,200,'2999-01-01','2020-01-01')");
+    await call(e,"mode","/2/2","paid-settings");
+    expect(await call(e,"mode","/2/2","paid-settings",{isaacLearningPref:"1"})).toMatchObject({enabledKeys:"0,1,2,3"});
+    expect(await call(e,"mode","/2/2","paid-settings",{isaacLearningLevel:"3"})).toMatchObject({files:[{text:LEVEL_SAVED+" "+PERSONAL_LEARNING_PROMPT}]});
+    const menu=await call(e,"mode","/2/2","paid-settings",{isaacLearningPref:"2"});
+    expect(menu.enabledKeys).toContain("9");
+    const page2=await call(e,"mode","/2/2","paid-settings",{isaacLearningTopic:"9"});
+    expect(page2.files[0].text).toContain("לטיסות");
+    expect(await call(e,"mode","/2/2","paid-settings",{isaacLearningTopic:"1"})).toMatchObject({files:[{text:TOPIC_SAVED+" "+PERSONAL_LEARNING_PROMPT}]});
+    expect(await b.loadContext("preferences:learner-a")).toMatchObject({level:"fluent",topic:"flights"});
+    const c=await applyLearnerControls(b,"learner-a",{id:"student",role:"teacher"},controlsFromSettings(false),undefined,"phone");
+    expect(c.lesson).toMatchObject({level:"fluent",topic:"flights"});
+    await call(e,"mode","/2/2","paid-revoked");
+    await call(e,"mode","/2/2","paid-revoked",{isaacLearningPref:"1"});
+    db.sql.prepare("DELETE FROM sales_receipts WHERE id='paid-direction'").run();
+    const rejected=await call(e,"mode","/2/2","paid-revoked",{isaacLearningLevel:"3"});
+    expect(rejected).toMatchObject({enabledKeys:"0,1,2"});
+    expect(rejected.files[0].text).toContain(CHOICE_UNAVAILABLE);
+    // Do not overwrite the old preference just because access changed.
+    expect((await b.loadContext("preferences:learner-a")).level).toBe("fluent");
+    const other=await call(e,"mode","/2/2","new-call",{isaacLearningLevel:"3"});
+    expect(other).toMatchObject({name:"isaacLearningPref"});
+  });
+  it.each(["beginner","intermediate","fluent"])("renders exact paid topic pages for actual catalog at level %s",async level=>{
+    const e=pbx();
+    db.sql.exec("INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at) VALUES ('paid-pages','learner-a','school-pace','school','paid-pages',119,0,200,'2999-01-01','2020-01-01')");
+    await b.savePreference("learner-a",{level});
+    await call(e,"mode","/2/2","pages");
+    const first=await call(e,"mode","/2/2","pages",{isaacLearningPref:"2"});
+    expect(first).toMatchObject({enabledKeys:"0,1,2,3,4,5,6,7,8,9",files:[{text:"לנושא מומלץ הקישו אחת. לחיי היום יום הקישו שתיים. לנדל״ן הקישו שלוש. לטיולים בחו״ל הקישו ארבע. לעבודה ועסקים הקישו חמש. לקריירה הקישו שש. לבית ספר הקישו שבע. ללימודים הקישו שמונה. לנושאים נוספים הקישו תשע. להעדפות הקישו אפס."}]});
+    const second=await call(e,"mode","/2/2","pages",{isaacLearningTopic:"9"});
+    expect(second).toMatchObject({enabledKeys:"0,1,2,3,9",files:[{text:"לטיסות הקישו אחת. לרפואה הקישו שתיים. לרכב הקישו שלוש. לעמוד הקודם הקישו תשע. להעדפות הקישו אפס."}]});
+    db.sql.prepare("DELETE FROM sales_receipts WHERE id='paid-pages'").run();
+    const stale=await call(e,"mode","/2/2","pages",{isaacLearningTopic:"1"});
+    expect(stale).toMatchObject({enabledKeys:"0,1,2,3"});
+    expect(stale.files[0].text).toContain(CHOICE_UNAVAILABLE);
+    expect((await b.loadContext("preferences:learner-a")).topic).toBeUndefined();
   });
   it.each(["course","free"] as const)("compiles the normal teacher prompt according to the actual selected routing mode: %s",async mode=>{
     await b.save("courses",{name:"Synthetic course",active:true,bot_id:"student",lessons:[{title:"COURSE_LESSON_MARKER"}]},"course-context");
@@ -703,12 +781,12 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
   });
   it("only offers the actual default teacher, filters disabled teachers, and does not offer lesson choices with no available teacher",async()=>{
     const e=pbx();
-    expect(await call(e,"teachers","/2/1","teacher-default")).toMatchObject({enabledKeys:"1,0",files:[menuRecording("ivr-teacher-default", "https://x")]});
+    expect(await call(e,"teachers","/2/1","teacher-default")).toMatchObject({enabledKeys:"1,0",files:[{text:DEFAULT_TEACHER_ONLY}]});
     expect((await call(e,"teachers","/2/1","teacher-default",{isaacBotChoice:"1"})).goTo).toBe("/7");
     db.sql.prepare("UPDATE bots SET phone_enabled=0 WHERE role='teacher'").run();
-    expect(await call(e,"teachers","/2/1","teacher-none")).toMatchObject({enabledKeys:"0",files:[{text:EDUCATION_NO_TEACHER}]});
-    expect(await call(e,"mode","/2/2","no-mode")).toMatchObject({enabledKeys:"0",files:[{text:EDUCATION_NO_TEACHER}]});
-    expect(await call(e,"mode","/2/2","no-mode",{isaacMode:"2"})).toMatchObject({enabledKeys:"0"});
+    expect(await call(e,"teachers","/2/1","teacher-none")).toMatchObject({enabledKeys:"0",files:[{text:"אין מורה זמין כרגע. לאזור האישי הקישו אפס."}]});
+    expect(await call(e,"mode","/2/2","no-mode")).toMatchObject({enabledKeys:"0",files:[{text:"אין מורה זמין כרגע. לאזור האישי הקישו אפס."}]});
+    expect(await call(e,"mode","/2/2","no-mode",{isaacLearningPref:"3"})).toMatchObject({enabledKeys:"0"});
   });
   it("removes only paused Yiddish selection, disables stale key 3, preserves other languages and returns old menu when resumed",async()=>{
     const e=pbx({PHONE_YIDDISH_PAUSED:"on"});
@@ -762,23 +840,15 @@ it("restricts Channel 14 live and Patriots archive to Isaac's phone only", async
     handleCallback(new Request(`https://x/v1/technoline/ivr/${route}?key=cb&PBXcallId=ch14-${phone}&PBXnum=0765673575&PBXextensionPath=${encodeURIComponent(path)}&PBXphone=${encodeURIComponent(phone)}${extra}`), ch14Env, settings(ch14Env), route);
 
   const otherOpts = await call("options", "/2", "0500000001");
-  expect(otherOpts).toMatchObject({ type: "simpleMenu", enabledKeys: "0,1,2,3,4,9" });
-  expect(otherOpts.files.map((f: { text?: string }) => f.text ?? "").join(" ")).not.toContain("שירותים נוספים");
-  expect(await call("options", "/2", "0500000001", "&isaacOptions=5")).toMatchObject({ type: "simpleMenu" });
-
-  const otherBots = await call("bots", "/2/6", "0500000001");
-  expect(otherBots).toMatchObject({ type: "simpleMenu", enabledKeys: "0" });
-  expect(otherBots.files[0].text).not.toContain("ערוץ 14");
-
-  const ownerOpts = await call("options", "/2", "0527180504");
-  expect(ownerOpts).toMatchObject({ type: "simpleMenu", enabledKeys: "0,1,2,3,4,5,6,9" });
-  expect(await call("options", "/2", "0527180504", "&isaacOptions=5")).toMatchObject({ goTo: "/14" });
-  expect(await call("options", "/2", "+972527180504", "&isaacOptions=5")).toMatchObject({ goTo: "/14" });
-
-  const ownerBots = await call("bots", "/2/6", "0527180504");
-  expect(ownerBots).toMatchObject({ type: "simpleMenu", enabledKeys: "1,0" });
-  expect(ownerBots.files[0].text).toContain("ערוץ 14");
-  expect(await call("bots", "/2/6", "0527180504", "&isaacBotChoice=1")).toMatchObject({ goTo: "/7" });
+  expect(otherOpts).toMatchObject({type:"simpleMenu",enabledKeys:"0,1,2,3,4,5",files:[{text:PERSONAL_OPTIONS_PROMPT}]});
+  expect(await call("options","/2","0500000001","&isaacOptions=6")).toMatchObject({name:"isaacOptions"});
+  expect(await call("bots","/2/6","0500000001")).toMatchObject({goTo:"/2"});
+  // Old owner key 5 is not interpreted as radio or suppression before the new
+  // menu is served. Once served, it is the same opt-out as any public caller.
+  expect(await call("options","/2","0527180504","&isaacOptions=5")).toMatchObject({name:"isaacOptions",enabledKeys:"0,1,2,3,4,5"});
+  expect(await call("options","/2","0527180504","&isaacOptions=5")).toMatchObject([{type:"simpleMessage"},{type:"hangup"}]);
+  expect(await call("bots","/2/6","0527180504")).toMatchObject({goTo:"/2"});
+  expect(await call("bots","/2/6","0527180504","&isaacBotChoice=1")).toMatchObject({goTo:"/2"});
 
   const sock = { send: vi.fn(), close: vi.fn() };
   const session = new TutorSession(sock as unknown as WebSocket, ch14Env, settings(ch14Env), crypto.randomUUID(), null);
@@ -2565,7 +2635,7 @@ describe("real learner portal", () => {
       expect((await call("main", "/", { isaacMain: "2" })).goTo).toBe("/2");
       expect((await call("options", "/2", { isaacOptions: option === "teachers" ? "1" : "2" })).goTo).toBe(path);
       expect((await call(option, path)).type).toBe("simpleMenu");
-      expect((await call(option, path, option === "teachers" ? { isaacBotChoice: "1" } : { isaacMode: "2" })).goTo).toBe("/7");
+      expect((await call(option, path, option === "teachers" ? { isaacBotChoice: "1" } : { isaacLearningPref: "3" })).goTo).toBe("/7");
     } else {
       await b.identifyCall("0500000001", callId, "ivr");
       await b.saveContext(callId, { selected_bot: "student", quick_entry: "school", primary_teacher_entry: primary, ...context });
@@ -2942,8 +3012,8 @@ describe("real learner portal", () => {
     const teacher = await b.save(teachersKind("learner-a"), { ...config, name: "Dana" });
     const call = (id: string, extra = "") => handleCallback(new Request(`https://x/v1/technoline/ivr/teachers?key=cb&PBXcallId=${id}&PBXnum=0765673575&PBXextensionPath=%2F2%2F1&PBXphone=0500000001${extra}`), pbxEnv, settings(pbxEnv), "teachers");
     const listed = JSON.stringify(await call("pick"));
-    expect(listed).toContain("לDana הקישו 1");
-    expect(listed).toContain("ליַנקי מצוות ספיקול הקישו 2");
+    expect(listed).toContain("לבחירת המורה Dana הקישו 1");
+    expect(listed).toContain("לבחירת המורה ינקי הקישו 2");
     expect((await call("pick", "&isaacBotChoice=1")).goTo).toBe("/7");
     expect(await b.loadContext("preferences:learner-a")).toMatchObject({ active_teacher: teacher.id, topic: "business", pace: "slow" });
     const named = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false));
@@ -2957,7 +3027,7 @@ describe("real learner portal", () => {
     for (let i = 0; i < 9; i++) await b.save(teachersKind("learner-a"), { ...config, name: "T" + i });
     const first = JSON.stringify(await call("paged"));
     expect(first).toContain("למורים נוספים הקישו 9");
-    expect(JSON.stringify(await call("paged", "&isaacBotChoice=9"))).toContain("יַנקי מצוות ספיקול");
+    expect(JSON.stringify(await call("paged", "&isaacBotChoice=9"))).toContain("לבחירת המורה ינקי");
     await b.save("customers", { name: "לקוח מהטלפון", phone: "0500000003", source: "missed-call", preferred_bot: "", notes: "" }, "learner-c");
     const anon = await applyLearnerControls(b, "learner-c", { id: "student", role: "teacher" }, controlsFromSettings(false));
     expect(anon.learner_instructions).toContain("name is unknown");

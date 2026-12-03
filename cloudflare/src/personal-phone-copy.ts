@@ -1,0 +1,13 @@
+export const PRIMARY_MAIN_PROMPT="ברוכים הבאים לספיקול. לשיעור אנגלית הקישו אחת. לאזור האישי הקישו שתיים. להצטרפות ורכישת מנוי הקישו שלוש. לשירות לקוחות הקישו ארבע.";
+export const PERSONAL_OPTIONS_PROMPT="לבחירת מורה הקישו אחת. לבחירת רמה ונושא הקישו שתיים. לרכישת מנוי הקישו שלוש. לשירות לקוחות הקישו ארבע. להסרה משיווק הקישו חמש. לתפריט הראשי הקישו אפס.";
+export const PERSONAL_LEARNING_PROMPT="לבחירת רמה הקישו אחת. לבחירת נושא הקישו שתיים. להתחלת שיעור הקישו שלוש. לאזור האישי הקישו אפס.";
+export const PERSONAL_NO_TEACHER="אין מורה זמין כרגע. לאזור האישי הקישו אפס.";
+export const LEVEL_SAVED="הרמה נשמרה.";
+export const TOPIC_SAVED="הנושא נשמר.";
+export const CHOICE_UNAVAILABLE="הבחירה אינה זמינה כרגע במסלול שלכם.";
+export const LEVEL_BACK="להעדפות הקישו אפס.";
+export const TOPIC_BACK="להעדפות הקישו אפס.";
+export const TOPIC_NEXT="לנושאים נוספים הקישו תשע.";
+export const TOPIC_PREVIOUS="לעמוד הקודם הקישו תשע.";
+export const ROOT="isaacLearningPref", LEVEL="isaacLearningLevel", TOPIC="isaacLearningTopic";
+export const PERSONAL_LEARNING_PARAMS=[ROOT,LEVEL,TOPIC,"isaacMode"];
