@@ -13,6 +13,7 @@ import { handleCallback, markQuickIntro, quickOpening, runtimeContext, startScho
 import { adCampaignReport, matchesEmailReadBack, recordSalesTool, startAdEntry, wordsEmail } from "../src/ad-entry";
 import { CallSession } from "../src/call";
 import { TutorSession } from "../src/session";
+import { issueSharedStreamAdmission } from "../src/voice-admission";
 import { CascadeLive } from "../src/cascade";
 import { transferCommand } from "../src/technoline";
 import { GeminiLive, type GeminiEvent } from "../src/gemini";
@@ -2102,8 +2103,9 @@ describe("real learner portal", () => {
       expect((await call(option, path)).type).toBe("simpleMenu");
       expect((await call(option, path, option === "teachers" ? { isaacBotChoice: "1" } : { isaacMode: "2" })).goTo).toBe("/7");
     } else {
-      await b.identifyCall("0500000001", callId, "ivr");
+      const customerId=await b.identifyCall("0500000001", callId, "ivr");
       await b.saveContext(callId, { selected_bot: "student", quick_entry: "school", primary_teacher_entry: primary, ...context });
+      expect(await issueSharedStreamAdmission(b,callId,customerId,"0500000001")).toBe(true);
     }
     vi.spyOn(BusinessStore.prototype, "reserveCall").mockResolvedValue({ seconds: 240, mode: basic ? "basic" : reservation??"free" });
     const reservationProof=vi.spyOn(BusinessStore.prototype,"hasPaidSchoolReservation").mockResolvedValue(paying??false);
@@ -2118,7 +2120,12 @@ describe("real learner portal", () => {
     const basicListen = vi.spyOn(tutor, "basicListen").mockResolvedValue(undefined);
     for (const task of ["pbxToAi", "aiToOutput", "pacedOutput", "watchdog"]) vi.spyOn(tutor, task).mockResolvedValue(undefined);
     const running = tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "router-channel", callId, caller: "0500000001" }), null, true);
-    if (fault) await vi.advanceTimersByTimeAsync(6000);
+    if (fault) {
+      // Admission verifies the caller hash asynchronously before playback.
+      // Wait for the first real notice frame before advancing its fake clock.
+      await vi.waitFor(()=>expect(send).toHaveBeenCalled(),{timeout:3000,interval:20});
+      await vi.advanceTimersByTimeAsync(6000);
+    }
     await running;
     expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
     expect(cascade).toHaveBeenCalledTimes(primary && (config === "saved" || config==="tiered") ? 1 : 0);
@@ -2132,6 +2139,49 @@ describe("real learner portal", () => {
       expect(send).toHaveBeenNthCalledWith(1, noticePcm("fault").slice(0, FRAME_BYTES));
       expect(send).toHaveBeenLastCalledWith(JSON.stringify({ type: "hangup" }));
     }
+  });
+
+  it("denies direct shared stream before identity or entitlement and consumes a valid IVR admission once",async()=>{
+    Object.assign(env,{TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",TLIVR_ROUTER_CHANNEL:"router-channel"});
+    const identify=vi.spyOn(BusinessStore.prototype,"identifyCall"),reserve=vi.spyOn(BusinessStore.prototype,"reserveCall").mockResolvedValue({mode:"blocked",seconds:0}),
+      connect=vi.spyOn(CascadeLive.prototype,"connect");
+    const callback=(route:string,path:string,id:string,choice:Record<string,string>={})=>handleCallback(new Request("https://x/v1/technoline/ivr/"+route+"?"+new URLSearchParams({
+      key:"cb",PBXcallId:id,PBXnum:"0765673575",PBXextensionPath:path,PBXphone:"0500000001",...choice})),env,settings(env),route);
+    const stream=async(id:string,caller="0500000001")=>{
+      const send=vi.fn(),tutor=new TutorSession({send,close:vi.fn()} as unknown as WebSocket,env,settings(env),"owner");
+      await tutor.run(JSON.stringify({type:"start",format:"pcm16;rate=8000;ch=1",token:"router-channel",callId:id,caller}),null,true);
+      return send;
+    };
+    await stream("direct-7");
+    expect(identify).not.toHaveBeenCalled();expect(reserve).not.toHaveBeenCalled();expect(connect).not.toHaveBeenCalled();
+    expect(await callback("school","/1","valid-7")).toMatchObject({goTo:"/7"});
+    const granted=(await b.loadContext("valid-7")).shared_stream_admission;
+    expect(granted).toMatchObject({profile:"student",customer:"learner-a",callerHash:expect.stringMatching(/^[a-f0-9]{64}$/)});
+    const wrong=await stream("valid-7","0500000002");
+    expect(wrong).toHaveBeenLastCalledWith(JSON.stringify({type:"hangup"}));expect(reserve).not.toHaveBeenCalled();
+    await stream("valid-7","+972500000001");
+    expect(reserve).toHaveBeenCalledOnce();expect((await b.loadContext("valid-7")).shared_stream_admission).toBeNull();
+    reserve.mockClear();await stream("valid-7");expect(reserve).not.toHaveBeenCalled();
+    expect(await callback("school","/1","expiry-7")).toMatchObject({goTo:"/7"});
+    const expired=(await b.loadContext("expiry-7")).shared_stream_admission;
+    await b.saveContext("expiry-7",{shared_stream_admission:{...expired,issuedAt:Date.now()-6*60_000}});
+    await stream("expiry-7");expect(reserve).not.toHaveBeenCalled();
+    const direct=await callback("school","/7","direct-callback");
+    expect(direct.goTo).not.toBe("/7");expect((await b.loadContext("direct-callback")).shared_stream_admission).toBeNull();
+  });
+  it("issues admission from normal Pirsumfon -> main/school and translator transitions, not unrelated menu keys",async()=>{
+    Object.assign(env,{TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",TLIVR_ROUTER_CHANNEL:"router-channel"});
+    const call=(route:string,path:string,id:string,choice:Record<string,string>={})=>handleCallback(new Request("https://x/v1/technoline/ivr/"+route+"?"+new URLSearchParams({
+      key:"cb",PBXcallId:id,PBXnum:"0765673575",PBXextensionPath:path,PBXphone:"0500000001",...choice})),env,settings(env),route);
+    const campaign=await call("ad","/50","campaign-7");
+    expect(Array.isArray(campaign)).toBe(true);
+    expect((await b.loadContext("campaign-7")).shared_stream_admission).toBeUndefined();
+    expect(await call("main","/","campaign-7",{isaacMain:"2"})).toMatchObject({goTo:"/2"});
+    expect((await b.loadContext("campaign-7")).shared_stream_admission).toBeUndefined();
+    expect(await call("school","/1","campaign-7")).toMatchObject({goTo:"/7"});
+    expect((await b.loadContext("campaign-7")).shared_stream_admission).toMatchObject({profile:"student"});
+    expect(await call("translator","/9","translator-7")).toMatchObject({goTo:"/7"});
+    expect((await b.loadContext("translator-7")).shared_stream_admission).toMatchObject({profile:"translator"});
   });
 
   it("opens the lesson and translator without dictating a menu phrase", async () => {

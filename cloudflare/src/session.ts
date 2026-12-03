@@ -26,7 +26,8 @@ import { geminiKeyForCall, hasPaidReceipt } from "./gemini-key";
 import { acquireGeminiBudget, acquireCascadeBudget, GeminiBudgetError, isGeminiError, reportGeminiOutcome, type BudgetDenial } from "./gemini-budget";
 import { SessionMeter } from "./meter";
 import { CallRecorder } from "./recordings";
-import { isCh14Bot, isCh14Owner, markQuickIntro, quickOpening, runtimeContext, startSchool } from "./pbx";
+import { isCh14Bot, isCh14Owner, markQuickIntro, quickOpening, runtimeContext } from "./pbx";
+import { validSharedStreamAdmission } from "./voice-admission";
 import { ProgressStore } from "./progress";
 import { practiceSummary } from "./practice";
 import { reminderGuidance, savePracticeReminder } from "./practice-reminders";
@@ -300,13 +301,13 @@ export class TutorSession {
         const start = parseStartFrame(raw, this.s.routerChannels);
         authenticated = true;
         if (this.rejectHiddenCaller(start.caller)) return;
-        profileId = (await this.b.loadContext(start.callId)).selected_bot;
-        if (!profileId) {
-          const customerId = await this.b.identifyCall(start.caller || "private", start.callId, "ivr");
-          await startSchool(this.b, this.progress, this.s, start.callId, customerId);
-          profileId = (await this.b.loadContext(start.callId)).selected_bot;
+        const context = await this.b.loadContext(start.callId);
+        if (!await validSharedStreamAdmission(this.b,start.callId,start.caller,context)) {
+          this.reason = "shared_stream_not_authorized";
+          await this.progress.logDiagnostic("router","","shared_stream_denied",{reason:"missing_or_invalid_admission"}).catch(()=>{});
+          return;
         }
-        if (!profileId) throw new Error("No phone teacher available");
+        profileId = context.selected_bot;
       }
       if (!profileId) {
         const bots = await this.progress.listBots();
@@ -333,7 +334,10 @@ export class TutorSession {
       this.leaseCallId = start.callId;
       if (isCh14Bot(profileId, this.s)) {
         const radio = this.s.radioStreams[profileId];
-        if (radio && isCh14Owner(this.callerPhone)) await this.relayRadio(radio);
+        if (radio && isCh14Owner(this.callerPhone)) {
+          if (shared) await this.b.saveContext(start.callId,{shared_stream_admission:null});
+          await this.relayRadio(radio);
+        }
         else this.pbx.send(JSON.stringify({ type: "hangup" }));
         return;
       }
@@ -341,6 +345,17 @@ export class TutorSession {
       if (!claimed) {
         this.reason = "call_failed";
         return;
+      }
+      if (shared) {
+        // Recheck after acquiring the existing parent-call lease, then consume
+        // the admission once. A later legitimate IVR transition issues a new one.
+        const context=await this.b.loadContext(start.callId);
+        if (context.selected_bot !== profileId || !await validSharedStreamAdmission(this.b,start.callId,start.caller,context)) {
+          this.reason="shared_stream_not_authorized";
+          await this.progress.logDiagnostic("router","","shared_stream_denied",{reason:"admission_changed"}).catch(()=>{});
+          return;
+        }
+        await this.b.saveContext(start.callId,{shared_stream_admission:null});
       }
       heartbeat = setInterval(() => {
         void this.progress.renewCall(this.leaseCallId, this.ownerId).then(async (renewed) => {

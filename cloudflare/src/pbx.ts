@@ -11,6 +11,7 @@ import { PaymentStore, paymentResponse, canPurchaseByPhone, SCHOOL_SALES_PACKAGE
 import { ProgressStore } from "./progress";
 import { DEFAULT_TEACHER_NAME, learnerDisplayName, PlanSchema, TeacherSchema, teachersKind } from "./learner";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
+import { issueSharedStreamAdmission } from "./voice-admission";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
 import { recordedHangup, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
@@ -390,7 +391,17 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     result = await startTranslation(b, progress, s, callId, customerId);
   } else if (route === "teachers" || route === "bots") result = await chooseTeacher(b, progress, s, p, callId, customerId, route === "bots");
   else result = ivrResponse(route, p, copy, s.projectPath);
-  if (result.goTo === extensionPath(s.projectPath, "/7") && s.systemPhone === SPEAKCALL_PHONE) {
+  const sharedStreamPath = extensionPath(s.projectPath, "/7");
+  if (result.goTo === sharedStreamPath) {
+    // Only a verified menu transition outside the streaming extension may
+    // authorize a future stream. Direct access to /7 is not a lesson admission.
+    if (path === sharedStreamPath || path.startsWith(sharedStreamPath + "/") ||
+        !await issueSharedStreamAdmission(b,callId,customerId,p.PBXphone)) {
+      await b.saveContext(callId,{shared_stream_admission:null});
+      result = recordedHangup("fault",s.publicBaseUrl);
+    }
+  }
+  if (result.goTo === sharedStreamPath && s.systemPhone === SPEAKCALL_PHONE) {
     if ((route === "teachers" && path === extensionPath(s.projectPath, "/2/1")) ||
         (route === "mode" && path === extensionPath(s.projectPath, "/2/2"))) {
       await b.saveContext(callId, { primary_teacher_entry: true });
