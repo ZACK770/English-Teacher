@@ -1,5 +1,6 @@
 import { b64decode, concat, wavToPcm } from "./audio";
 import { speechRuns } from "./speech-language";
+import { decodeChirpWav } from "./chirp-wav";
 
 export const googleStandardVoices = [
   { id: "he-IL-Standard-B", name: "עברית · Standard B" },
@@ -70,7 +71,15 @@ export async function synthesizeGoogleStandard(
   if (!response.ok) throw new Error("google_tts_" + response.status);
   const { audioContent } = await response.json<{ audioContent?: string }>();
   if (!audioContent) throw new Error("google_tts_empty");
-  const pcm = wavToPcm(b64decode(audioContent));
+  const decoded = b64decode(audioContent);
+  if (isGoogleChirpVoice(voice)) {
+    const { pcm, diagnostics } = decodeChirpWav(decoded);
+    // These are pilot-only native Chirp runs. Log format/quality metadata,
+    // never learner text, raw audio, or response bodies.
+    console.info("pilot_chirp_wav", { voice, ...diagnostics });
+    return pcm;
+  }
+  const pcm = wavToPcm(decoded);
   if (!pcm.length || pcm.length % 2) throw new Error("google_tts_invalid_audio");
   return pcm;
 }
