@@ -1412,3 +1412,21 @@ describe("durable conversational phone service intake",()=>{
     expect(records()[0].details).not.toBe("new detail");
   });
 });
+
+it("withdraws only the explicitly requested manual callback on the same authenticated call, idempotently",async()=>{
+  const {recordServiceIntake,withdrawServiceCallback}=await import("../src/service-intake");
+  customer();customer("other","0500000005");
+  const callId="withdraw-call",customerId="person1";
+  sql.prepare("INSERT INTO call_customers VALUES (?,?,?,'phone',?)").run(callId,customerId,"service-bot",now);
+  const input={customerId,callId,kind:"cancel_request" as const,callback:true,callbackPhone:"0500000002"};
+  const caseResult=await recordServiceIntake(env.DB,input);
+  expect(caseResult.callbackQueued).toBe(true);
+  await expect(withdrawServiceCallback(env.DB,{customerId:"other",callId})).rejects.toThrow("not verified");
+  expect(await withdrawServiceCallback(env.DB,{customerId,callId})).toEqual({withdrawn:true});
+  expect(await withdrawServiceCallback(env.DB,{customerId,callId})).toEqual({withdrawn:true});
+  expect((await recordServiceIntake(env.DB,input)).callbackQueued).toBe(false);
+  const items=await (await request("care")).json() as any[];
+  expect(items.map(i=>i.id)).toEqual([caseResult.id]);
+  expect(sql.prepare("SELECT json_extract(body,'$.closed') closed FROM console_records WHERE id=?").get(caseResult.id)?.closed).toBeNull();
+  expect(sql.prepare("SELECT COUNT(*) n FROM callback_requests").get()?.n).toBe(0);
+});
