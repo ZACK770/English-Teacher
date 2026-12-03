@@ -52,12 +52,13 @@ describe("dedicated inbound information and service admission",()=>{
   env.NEDARIM_PHONE_ENABLED="false";expect((await callback("sales","offline")).enabledKeys).toBe("0,9,6,7");
   expect(await callback("sales","offline",{isaacPayExit:"6"})).toMatchObject({goTo:"/7"});
  });
- it("preserves configured welcome and quota recording but announces mapped navigation and key4",async()=>{
+ it("preserves configured welcome, replaces obsolete quota recording and announces safe navigation",async()=>{
   await b.putSetting("ivr-copy",{welcome:"ברוכים הבאים לספיקול. פשוט לדבר. לכניסה לשיעור הקישו 1. לאזור האישי הקישו 2.",options:"לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0.",quota:"יתרת השימוש הסתיימה. לרכישת חבילה הקישו 1. ללמידה הקישו 2. לחזרה הקישו 0."});
   const main=await callback("main","map-main",{PBXextensionPath:"/"});expect(main.enabledKeys).toContain("3");expect(JSON.stringify(main.files)).toContain("לשירות הלקוחות הקישו ארבע");
   const opts=await callback("options","map-options",{PBXextensionPath:"/2"});expect(opts.enabledKeys).toContain("4");expect(opts.enabledKeys).toContain("9");expect(JSON.stringify(opts.files)).toContain("הקישו ארבע, ואז שתיים");
-  const quota=await callback("quota","map-quota",{PBXextensionPath:"/88"});expect(quota.enabledKeys).toBe("0,1,2,4");expect(quota.files[0]).toEqual({fileId:"1486276",extensionId:"14279"});expect(JSON.stringify(quota.files)).toContain("לשירות הלקוחות הקישו ארבע");
+  const quota=await callback("quota","map-quota",{PBXextensionPath:"/88"});expect(quota.enabledKeys).toBe("0,1,4");expect(quota.files).toEqual([{text:"הגישה לשיעור אינה זמינה כרגע. לחבילות הקישו אחת. לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס."}]);
   expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"4"})).toMatchObject({goTo:"/4"});
+  expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"2"})).toMatchObject({type:"simpleMenu",enabledKeys:"0,1,4",removeParams:["isaacQuota"]});
  });
  it("retains existing voicemail recording at /4 and provides service conversation on key 2",async()=>{
   expect(await callback("service","vm")).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1,2"});

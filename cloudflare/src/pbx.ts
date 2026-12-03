@@ -50,9 +50,24 @@ export const isCh14Owner = (phone?: string): boolean => normalizePhone(phone ?? 
 export const isCh14Bot = (botId: string, s?: Settings): boolean => botId === "voice-navigator" || (!!s && Object.hasOwn(s.radioStreams, botId));
 export const streamTarget = (base: string): IVRResponse => ({ type: "goTo", goTo: extensionPath(base, "/7"), removeParams: REMOVE });
 
+// A quota stop is not proof that trial access expired: a paid customer's
+// allowance or a per-call limit can also lead here. Never send callers back
+// into an exhausted lesson, or accept a stale key from a different branch.
+export const QUOTA_NO_LESSON = "הגישה לשיעור אינה זמינה כרגע. לחבילות הקישו אחת. לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס.";
+export const QUOTA_PAYMENT_BLOCKED = PAYMENT_FAILED_MESSAGE + ". לתמיכה הקישו ארבע. לתפריט הראשי הקישו אפס.";
+function quotaResponse(p: Record<string, string>, base: string, paymentBlocked: boolean | null = false): IVRResponse {
+  const choice = p.isaacQuota;
+  if (p.PBXcallStatus === "HANGUP" || choice === "ERROR") return { type: "hangup" };
+  const target = choice === "0" ? "" : choice === "4" ? "/4" : choice === "1" && paymentBlocked === false ? "/3" : null;
+  if (target !== null) return { type: "goTo", goTo: extensionPath(base, target), removeParams: REMOVE };
+  const content = paymentBlocked === null ? "לא ניתן לאמת כרגע את מצב הגישה. לתמיכה הקישו ארבע. לתפריט הראשי הקישו אפס." : paymentBlocked ? QUOTA_PAYMENT_BLOCKED : QUOTA_NO_LESSON;
+  return { ...menu("isaacQuota", content, paymentBlocked === false ? "0,1,4" : "0,4"), removeParams: ["isaacQuota"] };
+}
+
 export function ivrResponse(route: string, p: Record<string, string>, copy: IVRCopy, base: string): IVRResponse {
   const go = (suffix = ""): IVRResponse => ({ type: "goTo", goTo: extensionPath(base, suffix), removeParams: REMOVE });
   if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+  if (route === "quota") return quotaResponse(p, base);
   const ch14Owner = isCh14Owner(p.PBXphone);
   const routes: Record<string, [string, string, string, Record<string, string>]> = {
     main: ["isaacMain", copy.welcome, "1,2,9,3,4,5", { "1": "/1", "2": "/2", "9": "/2", "3": "/3", "4": "/4", "5": "/6" }],
@@ -61,7 +76,6 @@ export function ivrResponse(route: string, p: Record<string, string>, copy: IVRC
     translator: ["isaacTranslation", copy.translator, "0,1,2,9", { "0": "", "1": "/2/1", "2": "/1", "9": "/2/9", START: "/2/1" }],
     languages: ["isaacLanguage", copy.languages, "0,1,2,3,4,5,6,7", { "0": "/9", ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [String(i), "/2/1"])) }],
     sales: ["isaacSales", copy.sales, "0,1", { "0": "", "1": "/4" }],
-    quota: ["isaacQuota", copy.quota, "0,1,2,4", { "0": "", "1": "/3", "2": "/1", "4": "/4" }],
     mode: ["isaacMode", copy.school_mode, "0,1,2", { "0": "/2", "1": "/1", "2": "/1" }],
     basic: ["isaacBasicMode", copy.school_mode, "0,1,2", { "0": "/1", "1": "/1/1/1", "2": "/1/1/1" }],
     advanced: ["isaacAdvancedMode", copy.school_mode, "0,1,2", { "0": "/1", "1": "/1/2/1", "2": "/1/2/1" }],
@@ -77,7 +91,6 @@ export function ivrResponse(route: string, p: Record<string, string>, copy: IVRC
   const choice = p[name];
   if (choice === "ERROR") return { type: "hangup" };
   const response = Object.hasOwn(targets, choice) ? go(targets[choice]) : menu(name, content, keys);
-  if (route === "quota" && response.type === "simpleMenu") response.files = [{ fileId: "1486276", extensionId: "14279" }, {text:"לחבילות הקישו אחת. לחזרה לשיעור הקישו שתיים. לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס."}];
   if (route === "translator" && response.type === "simpleMenu") Object.assign(response, { times: 1, timeout: 2, errorReturn: "START" });
   return response;
 }
@@ -374,7 +387,12 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     serviceVoiceTransfer=!!admitted;
     return admitted;
   };
-  if(route==="service" && path===extensionPath(s.projectPath,"/4") && p.PBXcallStatus!=="HANGUP" && !p.FILEID_isaacMessage && !p.isaacMessage && !p.isaacThanks &&
+  if (route === "quota") {
+    const needsPaymentCheck = p.PBXcallStatus !== "HANGUP" && !["0", "4", "ERROR"].includes(p.isaacQuota);
+    const paymentBlocked = needsPaymentCheck ? await b.schoolPaymentBlocked(customerId).catch(() => null) : false;
+    result = quotaResponse(p, s.projectPath, paymentBlocked);
+  }
+  else if(route==="service" && path===extensionPath(s.projectPath,"/4") && p.PBXcallStatus!=="HANGUP" && !p.FILEID_isaacMessage && !p.isaacMessage && !p.isaacThanks &&
       p.isaacServiceMode!=="1" && serviceVoiceAvailable(env)) {
     const offered=(await b.loadContext(callId)).service_menu_offered;
     if(p.isaacServiceMode==="2"&&offered?.customer===customerId&&offered.expires>Date.now()) result=await voice("service").then(r=>r?{...r,removeParams:["isaacServiceMode","isaacMessage","isaacThanks"]}:ivrResponse("service",p,copy,s.projectPath));
@@ -411,7 +429,6 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     ctx?.waitUntil(pingPirsumfonCaller(env, callId, p.PBXphone).catch(() => console.warn("Pirsumfon ping failed")));
     result = pirsumfonWelcome();
   }
-  else if (route === "quota" && !p.isaacQuota && await b.schoolPaymentBlocked(customerId)) result = menu("isaacQuota", PAYMENT_FAILED_MESSAGE + ". לתמיכה הקישו 4. לתפריט הראשי הקישו 0.", "0,4");
   else if (route === "ad" && p.isaacTeacher !== undefined && p.isaacTeacher !== "1") result = ivrResponse("school", p, copy, s.projectPath);
   else if (route === "ad" || offerEntry || (route === "main" && p.isaacMain === "1") || (route === "school" && [undefined, "1"].includes(p.isaacTeacher)) || (route === "mode" && ["1", "2"].includes(p.isaacMode))) {
     await b.saveContext(callId, { primary_teacher_entry: s.systemPhone === SPEAKCALL_PHONE &&

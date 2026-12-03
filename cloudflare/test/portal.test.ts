@@ -628,17 +628,21 @@ describe("lesson callback scheduling", () => {
   });
 });
 
-it("serves root options, mode and bots routes and the quota learning key", async () => {
+it("serves root options, mode and bots routes and a quota menu with no exhausted-lesson loop", async () => {
   const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" } as Env;
   const call = (route: string, path: string, extra = "") => handleCallback(new Request(`https://x/v1/technoline/ivr/${route}?key=cb&PBXcallId=journeys&PBXnum=0765673575&PBXextensionPath=${encodeURIComponent(path)}&PBXphone=0500000001${extra}`), pbxEnv, settings(pbxEnv), route);
-  expect(await call("quota", QUOTA_EXTENSION_PATH)).toMatchObject({ type: "simpleMenu", name: "isaacQuota", enabledKeys: "0,1,2,4",
-    times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [{ fileId: "1486276", extensionId: "14279" }, {text:"לחבילות הקישו אחת. לחזרה לשיעור הקישו שתיים. לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס."}] });
+  // A stale saved quota copy does not authorize replay of the old native
+  // trial-only clip or announce a route back to an exhausted lesson.
+  await b.putSetting("ivr-copy", { quota: "שיעורי הניסיון הסתיימו. ללמידה הקישו 2." });
+  const quota = { type: "simpleMenu", name: "isaacQuota", enabledKeys: "0,1,4", removeParams: ["isaacQuota"],
+    times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [{ text: "הגישה לשיעור אינה זמינה כרגע. לחבילות הקישו אחת. לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס." }] };
+  expect(await call("quota", QUOTA_EXTENSION_PATH)).toMatchObject(quota);
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=1")).toMatchObject({ goTo: "/3" });
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=0")).toMatchObject({ goTo: "/" });
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=4")).toMatchObject({ goTo: "/4" });
-  expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=2")).toMatchObject({ goTo: "/1" });
+  expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=2")).toMatchObject(quota);
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=ERROR")).toEqual({ type: "hangup" });
-  expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=7")).toMatchObject({ type: "simpleMenu", files: [{ fileId: "1486276", extensionId: "14279" }, {text:"לחבילות הקישו אחת. לחזרה לשיעור הקישו שתיים. לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס."}] });
+  expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=7")).toMatchObject(quota);
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&PBXcallStatus=HANGUP")).toEqual({ type: "hangup" });
   expect(await call("options", "/2", "&isaacOptions=1")).toMatchObject({ goTo: "/2/1" });
   expect(await call("options", "/2", "&isaacOptions=2")).toMatchObject({ goTo: "/2/2" });
@@ -679,14 +683,27 @@ it("restricts Channel 14 live and Patriots archive to Isaac's phone only", async
   expect(sock.send).toHaveBeenCalledWith(JSON.stringify({ type: "hangup" }));
 });
 
-it("keeps the card-decline instructions when payment blocks a lesson", async () => {
-  vi.spyOn(BusinessStore.prototype, "schoolPaymentBlocked").mockResolvedValue(true);
-  const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", PUBLIC_BASE_URL: "https://x" } as Env;
-  const request = new Request("https://x/v1/technoline/ivr/quota?key=cb&PBXcallId=declined&PBXnum=0765673575&PBXextensionPath=%2F88&PBXphone=0500000001");
-  expect(await handleCallback(request, pbxEnv, settings(pbxEnv), "quota")).toMatchObject({
-    type: "simpleMenu", enabledKeys: "0,4",
-    files: [{ text: "התשלום לא הצליח. אפשר להשתמש בכרטיס אשראי אחר או לפנות לתמיכה. לתמיכה הקישו 4. לתפריט הראשי הקישו 0." }],
-  });
+it("keeps payment-blocked quota callbacks in 0/4 only, including stale keys after a status change", async () => {
+  const blocked = vi.spyOn(BusinessStore.prototype, "schoolPaymentBlocked").mockResolvedValue(false);
+  const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" } as Env;
+  const call = (extra = "") => handleCallback(new Request("https://x/v1/technoline/ivr/quota?key=cb&PBXcallId=declined&PBXnum=0765673575&PBXextensionPath=%2F88&PBXphone=0500000001" + extra), pbxEnv, settings(pbxEnv), "quota");
+  expect(await call()).toMatchObject({ type: "simpleMenu", enabledKeys: "0,1,4" });
+  blocked.mockResolvedValue(true);
+  const onlySupport = { type: "simpleMenu", enabledKeys: "0,4", removeParams: ["isaacQuota"],
+    files: [{ text: "התשלום לא הצליח. אפשר להשתמש בכרטיס אשראי אחר או לפנות לתמיכה. לתמיכה הקישו ארבע. לתפריט הראשי הקישו אפס." }] };
+  expect(await call()).toMatchObject(onlySupport);
+  for (const key of ["1", "2", "7"]) expect(await call("&isaacQuota=" + key)).toMatchObject(onlySupport);
+  expect(await call("&isaacQuota=4")).toMatchObject({ type: "goTo", goTo: "/4" });
+  expect(await call("&isaacQuota=0")).toMatchObject({ type: "goTo", goTo: "/" });
+  expect(await call("&isaacQuota=ERROR")).toEqual({ type: "hangup" });
+  expect(await call("&PBXcallStatus=HANGUP&isaacQuota=1")).toEqual({ type: "hangup" });
+  blocked.mockRejectedValue(new Error("configuration unavailable"));
+  expect(await call("&isaacQuota=1")).toMatchObject({ type: "simpleMenu", enabledKeys: "0,4",
+    files: [{ text: "לא ניתן לאמת כרגע את מצב הגישה. לתמיכה הקישו ארבע. לתפריט הראשי הקישו אפס." }] });
+  expect(await call("&isaacQuota=4")).toMatchObject({ type: "goTo", goTo: "/4" });
+  expect(await call("&isaacQuota=0")).toMatchObject({ type: "goTo", goTo: "/" });
+  expect(db.sql.prepare("SELECT COUNT(*) n FROM usage_allocations").get()?.n).toBe(0);
+  expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_orders").get()?.n).toBe(0);
 });
 
 it("blocks browser, PBX, and text calls at the shared budget without connecting to Gemini", async () => {
