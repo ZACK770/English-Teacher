@@ -1,4 +1,5 @@
 import { schoolFaqCatalog, schoolFaqPrompt, type SchoolFaq } from "./school-faq";
+import { TrialPlanInvite, priorTrialConversations, claimTrialInvite } from "./trial-plan-invite";
 import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
 import { explicitLearnerStop } from "./lesson-speech-guard";
 import { loadPilotTeacherControls } from "./pilot-teacher-controls";
@@ -137,6 +138,7 @@ export class TutorSession {
   private allowanceMs = 0;
   private freeTrial = false;
   private trialEnglish = false;
+  private trialInvite?: TrialPlanInvite;
   private freeFollowup = false;
   private finalSent = false;
   private b: BusinessStore;
@@ -493,6 +495,14 @@ export class TutorSession {
       if (trial) {
         this.controls = { ...this.controls, trial_phone: true };
         this.trialEnglish = trialConversation(phoneLesson?.level, this.controls.intake_pending);
+        if (schoolVoiceRequired && this.schoolCascade && !testChannel && !qaPhoneTrial && visiblePhone(this.callerPhone) &&
+            !this.customerId.startsWith("anonymous-") && (phoneLesson?.language ?? "en") === "en") {
+          const previous = await priorTrialConversations(this.env.DB, this.customerId, this.leaseCallId).catch(() => Infinity);
+          if (previous < 2) this.trialInvite = new TrialPlanInvite(paymentsConfigured(this.env),
+            () => claimTrialInvite(this.env.DB, this.leaseCallId),
+            () => !this.abort.signal.aborted && !this.finalSent && !this.safetyMuted && !this.privatePaymentAudio &&
+              this.meteredAt !== null && this.meteredAt + this.allowanceMs - Date.now() > TRIAL_WRAP_UP_MS + 15_000);
+        }
       }
       if (this.controls.lesson && shared && !this.portal && !this.offerCall && !testChannel && canCallWithLessonSummary(this.env, this.callerPhone)
         && this.controls.session_end_action === "hangup" && callContext.summary_callback_caller === await sha256Hex(normalizePhone(this.callerPhone)!)) {
@@ -1045,7 +1055,7 @@ export class TutorSession {
       },
     };
     return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback,
-      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level} : undefined, this.schoolFaq);
+      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level, trialInvite:this.trialInvite, trial:this.controls.trial_phone === true} : undefined, this.schoolFaq);
   }
 
   private async reconnectGemini(preservePlayback = false) {

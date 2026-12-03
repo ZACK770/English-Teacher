@@ -1,4 +1,5 @@
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
+import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
 import { fluentDeliverySystem, repeatedSchoolGreeting } from "./english-delivery";
 import { spokenHebrewText } from "./spoken-hebrew";
 import { explicitLearnerStop, lessonSpeechPrefix, stripSpokenLessonScore, confusedLearner, LESSON_SPOKEN_CONTRACT, CONFUSION_GUIDANCE } from "./lesson-speech-guard";
@@ -177,7 +178,7 @@ export class CascadeLive {
     private readonly tutorPlaybackDrained: () => boolean = () => true,
     private readonly semantic?: { model: string; mode: "shadow" | "active" },
     private readonly fallback?: CascadeFallback,
-    private readonly schoolScope?: { level: LessonPlan["level"] },
+    private readonly schoolScope?: { level: LessonPlan["level"]; trialInvite?: TrialPlanInvite; trial?: boolean },
     private readonly schoolFaq?: SchoolFaq,
   ) {
     this.setup = setup.setup ?? {};
@@ -493,6 +494,7 @@ export class CascadeLive {
     const scopeTopic = mixedStop ? undefined : restricted;
     const faq = learner && !scopeTopic && !mixedStop && !explicitLearnerStop(text) && this.schoolFaq ? schoolFaqReply(text, this.schoolFaq) : undefined;
     if (scopeTopic || faq) this.coach?.tutorInterrupted();
+    if (learner) this.schoolScope?.trialInvite?.observe(text);
     if (learner && this.coach && !scopeTopic && !faq) {
       const started = performance.now();
       try {
@@ -600,10 +602,13 @@ export class CascadeLive {
       if (settings.mode === "active" && decision.mode === "active") guidance = [guidance, await observe()].filter(Boolean).join(" ") || undefined;
       else void observe().catch(() => {}); // no extra wait or teacher self-report in shadow
     }
-    if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined, learner && confusedLearner(text));
+    const invite = learner && !signal.aborted && !this.learnerActive && !confusedLearner(text) && !scopeTopic
+      ? await this.schoolScope?.trialInvite?.take(decision,
+        successfulTrialChoice(String(this.history.at(-1)?.content ?? ""), text)) : undefined;
+    if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined, learner && confusedLearner(text), invite);
   }
 
-  private async answer(text: string, signal: AbortSignal, guidance?: string, confusion = false) {
+  private async answer(text: string, signal: AbortSignal, guidance?: string, confusion = false, invite?: string) {
     const originalSystem = this.setup.systemInstruction?.parts?.map((part) => part.text ?? "").join("\n") ?? "";
     const scopedSystem = this.schoolScope ? originalSystem.replace(SCHOOL_SCOPE_FINAL, "") : originalSystem;
     const system = this.schoolScope && this.coach?.deliveryFluent() ? fluentDeliverySystem(scopedSystem) : scopedSystem;
@@ -650,6 +655,7 @@ export class CascadeLive {
       let safeHistory = "";
       const queueSpeech = (chunk: string) => {
         if (scopeBlocked || internalSpeechBlocked) return;
+        if (this.schoolScope?.trial && unsolicitedTrialPitch(chunk, text)) return;
         if (lessonSpeech) {
           const guarded = lessonSpeechPrefix(chunk);
           internalSpeechBlocked = guarded.leaked;
@@ -675,8 +681,21 @@ export class CascadeLive {
               ? "להתראות!" : schoolScopeQuestion(this.scopeRedirects++,this.schoolScope.level);
           }
           filteredText += (filteredText ? " " : "") + chunk.trim();
-          this.events.push({type:"transcript",role:"tutor",text:chunk,rawText:chunk});
         }
+        if (invite && !scopeBlocked && !internalSpeechBlocked && chunk.trim() && !this.learnerActive && !signal.aborted) {
+          const message = invite;
+          invite = undefined;
+          // Fixed sentence and normal tutor response form one ordinary, interruptible
+          // speaking turn. Keep the model's next exercise question at the end.
+          this.events.push({type:"transcript",role:"tutor",text:message,rawText:message});
+          filteredText = message + " " + filteredText;
+          speech = speech.then(async () => {
+            await this.speak(message, signal);
+            if (!signal.aborted) spoken += (spoken ? " " : "") + message;
+          });
+          void speech.catch(() => {});
+        }
+        if (this.schoolScope) this.events.push({type:"transcript",role:"tutor",text:chunk,rawText:chunk});
         const speak = spokenHebrewText(chunk.trim());
         if (!speak) return;
         speech = speech.then(async () => {
