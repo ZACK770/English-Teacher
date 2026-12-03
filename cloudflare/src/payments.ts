@@ -1,4 +1,4 @@
-import { START_PACKAGE, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, isStartIntroOrder, startIntroEnabled } from "./start-intro";
+import { START_PACKAGE, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, isStartIntroOrder, startIntroEnabled, cancelExpiredStartSelections } from "./start-intro";
 import { BusinessStore, PackageSchema } from "./business";
 import { purchaseAttribution } from "./analytics";
 import { CheckoutStore } from "./checkout";
@@ -357,6 +357,7 @@ export class PaymentStore {
     const monthly = !allowHidden && pkg.billing === "monthly";
     const phone = monthly ? visiblePhone(customer.phone) : "";
     if (monthly && !phone) throw new Error("A recognized phone is required");
+    if (monthly && introEnabled) await cancelExpiredStartSelections(this.db);
     const block = monthly && await this.monthlyEnrollmentBlock(customerId);
     if (block) throw new ExistingMonthlyEnrollmentError(block);
     let intro = false;

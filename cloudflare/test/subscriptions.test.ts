@@ -352,9 +352,11 @@ it("keeps existing Start paid period unchanged and grants 180 only at next renew
   enableStartIntro(db.sql);
   expect((await store.get(sub.id)).monthly_minutes).toBe(60);
   expect(receipts()[0].minutes).toBe(60);
+  expect(await b.activeSchoolPackage("owner",at)).toMatchObject({monthly_minutes:60});
   await store.recordRenewal(sub.id,addMonths(at,1),"intro-policy-renewal",{amountAgorot:5900,vatRate:0});
   expect((await store.get(sub.id))).toMatchObject({monthly_minutes:180,price_agorot:5900});
   expect(receipts().map(r=>[r.minutes,r.amount_ils])).toEqual([[60,0],[180,59]]);
+  expect(await b.activeSchoolPackage("owner",addMonths(at,1))).toMatchObject({monthly_minutes:180});
   await store.recordRenewal(sub.id,addMonths(at,1),"intro-policy-renewal",{amountAgorot:5900,vatRate:0});
   expect(receipts()).toHaveLength(2);
 });

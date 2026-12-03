@@ -405,7 +405,7 @@ describe('returning practice customers', () => {
     sql.exec("DELETE FROM sales_receipts WHERE id='regular'");
     expect(await result()).toMatchObject({ package: null, monthly_minutes: null });
     sql.exec("UPDATE subscriptions SET status='active'");
-    expect(await result()).toMatchObject({ package: { id: 'school-step' }, monthly_minutes: 60 });
+    expect(await result()).toMatchObject({ package: { id: 'school-step' }, monthly_minutes: 180 });
   });
   it('uses the same newer family receipt package as the practice card', async () => {
     customer(); customer('family-owner', '0501234568');

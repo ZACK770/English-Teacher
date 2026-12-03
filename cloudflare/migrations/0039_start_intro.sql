@@ -1,14 +1,15 @@
 -- New, separate cohort. Never modify an existing order or current-period grant.
 CREATE TABLE start_intro_policy (
   id INTEGER PRIMARY KEY CHECK(id=1),
-  enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
+  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+  effective_at TEXT NOT NULL
 );
-INSERT INTO start_intro_policy VALUES (1,1);
+INSERT INTO start_intro_policy VALUES (1,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 CREATE TABLE start_intro_quotes (
   order_id TEXT PRIMARY KEY,
   customer_id TEXT NOT NULL REFERENCES customers(id),
   intro INTEGER NOT NULL CHECK (intro IN (0,1)),
-  state TEXT NOT NULL CHECK (state IN ('reserved','paid','released')),
+  state TEXT NOT NULL CHECK (state IN ('reserved','paid','released','retained')),
   created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX start_intro_pending_customer ON start_intro_quotes(customer_id) WHERE state='reserved';

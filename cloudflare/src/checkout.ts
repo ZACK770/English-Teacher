@@ -145,7 +145,7 @@ export class CheckoutStore {
       throw new HttpError(409, "בקשת רכישה קודמת נמצאת בבדיקה. אין לשלם שוב לפני בירור.");
     }
     return {
-      id: order.id, state: order.state, package_id: order.package_id, package_name: customerPackageName(pkg.name), minutes: pkg.minutes, validity_days: pkg.validity_days,
+      id: order.id, state: order.state, package_id: order.package_id, package_name: customerPackageName(pkg.name), minutes: pkg.minutes, validity_days: pkg.validity_days, billing: pkg.billing, duration_months: pkg.duration_months ?? null,
       amount_ils: order.amount_agorot / 100, installments: order.installments,
       subscription: sub ? { id: sub.id, state: sub.state, monthly_ils: sub.monthly_agorot / 100, next_date: sub.next_date ?? standingOrderStart(new Date(sub.created_at)).StartFrom, ...(sub.state==="pending"&&sub.keva_id?{verify_keva_id:sub.keva_id}:{}) } : null,
       steps, iframe_url: IFRAME_URL + "?Picture=Hide" + (order.installments > 1 ? "&MaxPayments=" + order.installments : ""),
