@@ -1,9 +1,9 @@
 import { describe,it,expect,vi } from "vitest";
 import { b64encode,wav } from "../src/audio";
-import { synthesizeGoogleStandard,googleStandardVoices } from "../src/pbx-pilot-google";
+import { synthesizeGoogleStandard,googleStandardVoices,googlePilotVoices,estimateGoogleSpeechUsd,googleVoiceModel } from "../src/pbx-pilot-google";
 import { synthesizeCascadeNotice } from "../src/cascade";
 import { speechRuns,inworldSpeechText } from "../src/speech-language";
-import { cascadeForMix,voiceMixInput } from "../src/voice-mix";
+import { cascadeForMix,voiceMixInput,voiceMixProblem } from "../src/voice-mix";
 import type { Env } from "../src/env";
 const base={model:"google/gemini-3-flash-preview",voice:"Amos",sonioxKey:"fake",openrouterKey:"fake",inworldKey:"fake"};
 const signal=new AbortController().signal;
@@ -15,6 +15,29 @@ describe("888 experimental speech mixes",()=>{
     expect(await synthesizeGoogleStandard(mock as unknown as typeof fetch,"fake","wave-mix-B-D","שלום, Hello! תודה",signal)).toEqual(Uint8Array.of(1,0,2,0,1,0));
     expect(calls.map(x=>x.voice.name)).toEqual(["he-IL-Wavenet-B","en-US-Wavenet-D","he-IL-Wavenet-B"]);
     expect(googleStandardVoices.map(x=>x.id)).toContain("he-IL-Wavenet-D");
+  });
+  it.each(["Charon","Orus"])("uses native Chirp %s with only supported controls and $30/M pricing",async archetype=>{
+    const calls:any[]=[];
+    const mock=vi.fn(async(_url:string,init:RequestInit)=>{
+      const b=JSON.parse(String(init.body)); calls.push(b);
+      return Response.json({audioContent:b64encode(wav(Uint8Array.of(b.voice.languageCode==="he-IL"?1:2,0),24000))});
+    }) as unknown as typeof fetch;
+    const voice="chirp-mix-"+archetype.toLowerCase(), text="שלום, Hello! תודה";
+    expect(await synthesizeGoogleStandard(mock,"fake",voice,text,signal,1.15)).toEqual(Uint8Array.of(1,0,2,0,1,0));
+    expect(calls.map(x=>x.voice.name)).toEqual(["he-IL-Chirp3-HD-"+archetype,"en-US-Chirp3-HD-"+archetype,"he-IL-Chirp3-HD-"+archetype]);
+    expect(calls.map(x=>x.input.text).join("")).toBe(text);
+    for(const request of calls)expect(request.audioConfig).toEqual({audioEncoding:"LINEAR16",sampleRateHertz:24000});
+    expect(googlePilotVoices.some(v=>v.id===voice)).toBe(true);
+    expect(googleStandardVoices.some(v=>v.id===voice)).toBe(false);
+    expect(googleVoiceModel(voice)).toBe("Chirp 3 HD");
+    expect(estimateGoogleSpeechUsd(voice,text)).toBe(Array.from(text).length*30/1_000_000);
+    expect(estimateGoogleSpeechUsd("wave-mix-B-D",text)).toBe(Array.from(text).length*4/1_000_000);
+    const mix=voiceMixInput.parse({model:base.model,voice,speech:"google"});
+    expect(voiceMixProblem(mix,undefined,"fake")).toBeNull();
+    expect(cascadeForMix({PBX_PILOT_SONIOX_KEY:"fake",PBX_PILOT_OPENROUTER_KEY:"fake"} as Env,mix,"fake")).toMatchObject({voice,speech:"google",googleKey:"fake"});
+    const notice=await synthesizeCascadeNotice({...base,voice:"en-US-Chirp3-HD-"+archetype,speech:"google",googleKey:"fake"},"שלום",mock);
+    expect(calls.at(-1).voice.name).toBe("he-IL-Chirp3-HD-"+archetype);
+    expect(notice.cost).toBe(4*30/1_000_000);
   });
   it("uses native Soniox languages as primary, no Inworld key required",async()=>{
     const calls:any[]=[];

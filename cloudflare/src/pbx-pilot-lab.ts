@@ -1,6 +1,6 @@
 import { yiddishVoices, isYiddishVoice, yiddishPreview } from "./yiddish-channel";
 import type { Env } from "./env";
-import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
+import { googlePilotVoices, isGoogleChirpVoice, estimateGoogleSpeechUsd, synthesizeGoogleStandard } from "./pbx-pilot-google";
 import { b64encode, wav } from "./audio";
 import { sonioxVoices, synthesizeSonioxMixed } from "./tts-fallback";
 import { inworldSpeechText } from "./speech-language";
@@ -20,7 +20,7 @@ const models = [
 const voices = {
   yiddish: yiddishVoices,
   inworld: [{ id: "Amos", name: "Amos" }],
-  google: googleStandardVoices,
+  google: googlePilotVoices,
   soniox:sonioxVoices.map(id=>({id,name:id})),
 };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -107,9 +107,9 @@ async function preview(request: Request, env: Env, googleKey: () => Promise<stri
     if (!credential) return json({ error: "בשדה מפתח ספק הדבק מפתח Google Cloud קיים שמורשה ל־Text-to-Speech." }, 400);
     const voice = String(body.voice);
     const start = Date.now();
-    if(voice.startsWith("wave-mix-")){
+    if(voice.startsWith("wave-mix-")||isGoogleChirpVoice(voice)){
       const pcm=await synthesizeGoogleStandard(fetch,credential,voice,body.text,signal,speed);
-      return json({audio:b64encode(wav(pcm,24000)),mime:"audio/wav",ms:Date.now()-start,characters:Array.from(body.text).length});
+      return json({audio:b64encode(wav(pcm,24000)),mime:"audio/wav",ms:Date.now()-start,characters:Array.from(body.text).length,estimatedCostUsd:estimateGoogleSpeechUsd(voice,body.text)});
     }
     const response = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", {
       method: "POST", signal, headers: { "X-Goog-Api-Key": credential, "Content-Type": "application/json" },

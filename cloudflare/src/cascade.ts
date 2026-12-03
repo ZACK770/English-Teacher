@@ -2,7 +2,7 @@ import { fluentDeliverySystem, repeatedSchoolGreeting } from "./english-delivery
 import { spokenHebrewText } from "./spoken-hebrew";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
 import { b64decode, concat, meanSquare } from "./audio";
-import { synthesizeGoogleStandard } from "./pbx-pilot-google";
+import { synthesizeGoogleStandard, estimateGoogleSpeechUsd, googleHebrewNoticeVoice } from "./pbx-pilot-google";
 import { estimateSonioxSpeechUsd, synthesizeSoniox, synthesizeSonioxMixed, type FallbackVoice } from "./tts-fallback";
 import { inworldSpeechText } from "./speech-language";
 import type { PilotInterruption } from "./env";
@@ -96,8 +96,9 @@ export async function synthesizeCascadeNotice(config: CascadeConfig, text: strin
     return {pcm24k,cost:estimateSonioxSpeechUsd(pcm24k.byteLength)};
   }
   if (config.googleKey) {
-    const pcm24k = await synthesizeGoogleStandard(request, config.googleKey, config.speech==="google"&&(config.voice.startsWith("he-")||config.voice.startsWith("wave-mix-"))?config.voice:"he-IL-Standard-B", text, signal);
-    return { pcm24k, cost: Array.from(text).length * 4 / 1_000_000 };
+    const voice = config.speech === "google" ? googleHebrewNoticeVoice(config.voice) : "he-IL-Standard-B";
+    const pcm24k = await synthesizeGoogleStandard(request, config.googleKey, voice, text, signal);
+    return { pcm24k, cost: estimateGoogleSpeechUsd(voice, text) };
   }
   const response = await request(SPEECH_URL, {
     method: "POST", signal, headers: { Authorization: "Basic " + config.inworldKey, "Content-Type": "application/json" },
@@ -820,7 +821,7 @@ export class CascadeLive {
           AbortSignal.any([signal, AbortSignal.timeout(12000)]), this.config.speed,
         );
         if (signal.aborted) return;
-        this.events.push({ type: "usage", usage: { cascade_tts_usd: Array.from(text).length * 4 / 1_000_000 } });
+        this.events.push({ type: "usage", usage: { cascade_tts_usd: estimateGoogleSpeechUsd(this.config.voice, text) } });
         emitAudio(pcm24k);
         return;
       } catch (error) {
@@ -901,7 +902,7 @@ export class CascadeLive {
         if (!pcm24k?.length) throw new Error("tts_empty");
         if (!legacy && this.speechFallbackIndex !== index) this.fallback?.report(provider, "tts_fallback_selected");
         this.speechFallbackIndex = index;
-        const cost = provider === "soniox" ? estimateSonioxSpeechUsd(pcm24k.byteLength) : Array.from(text).length * 4 / 1_000_000;
+        const cost = provider === "soniox" ? estimateSonioxSpeechUsd(pcm24k.byteLength) : estimateGoogleSpeechUsd(voice, text);
         this.events.push({ type: "usage", usage: { cascade_tts_usd: cost } });
         emitAudio(pcm24k);
         return;
