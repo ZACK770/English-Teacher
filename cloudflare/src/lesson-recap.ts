@@ -15,6 +15,7 @@ const topicName = (topic: unknown): string | null => isTopic(topic) ? topic === 
 const MAX_EVIDENCE_WORDS = 12;
 const MAX_ASSIGNED_ONLY = 16;
 const MAX_PREP_WORDS = 3;
+const canonicalExamples=new Map(vocabularyCatalog.filter(t=>t.usage_example).map(t=>[t.id,t]));
 
 type Source = { call_id: string; started_at: string; learner_turns: number; tutor_turns: number; plan: LessonPlan; transcript_json: string|null };
 type CandidateTarget = Pick<LearningTarget,"id"|"text"|"meaning_he"|"domain"|"level"|"usage_example">;
@@ -23,8 +24,10 @@ export type PrepContext = { paid: boolean; level?: unknown; topic?: unknown; goa
 
 function safeTarget(value: unknown): CandidateTarget | null {
   if (!value || typeof value !== "object") return null;
-  const { id, text, meaning_he, domain, level, usage_example } = value as Record<string, unknown>;
+  const { id, text, meaning_he, domain, level } = value as Record<string, unknown>;
   if (typeof id !== "string" || !id || id.startsWith("yi.") || id.length > 160 || typeof text !== "string" || !text.trim() || text.length > 180) return null;
+  const canonical=canonicalExamples.get(id);
+  const usage_example=canonical && canonical.text.trim()===text.trim() && canonical.meaning_he.trim()===(typeof meaning_he==="string"?meaning_he.trim():"") ? canonical.usage_example : undefined;
   return { id, text: text.trim(), meaning_he: typeof meaning_he === "string" ? meaning_he.trim().slice(0, 180) : "",
     domain: typeof domain === "string" ? domain : "", level: typeof level === "string" ? level : "",
     ...(typeof usage_example==="string"&&usage_example.trim()&&usage_example.length<=240?{usage_example:usage_example.trim()}:{}) };
