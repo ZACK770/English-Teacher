@@ -1631,13 +1631,43 @@ describe("five-package phone sales", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("publishes cadence but never the internal quota", async () => {
+  it("publishes the current package allowance and absolute price without private offers", async () => {
     const response = await worker.fetch(new Request("https://example.test/v1/public/packages"), env);
     expect(response.status).toBe(200);
     const data = await response.json() as { items: Record<string, any>[] };
-    expect(data.items.find(p => p.id === "school-step")).toMatchObject({ name: "סטארט", sessions_per_week: 3 });
-    expect(data.items.find(p => p.id === "school-mastery")).toMatchObject({ sessions_per_week: 7, max_payments: 12 });
-    expect(JSON.stringify(data)).not.toContain("monthly_minutes");
+    expect(data.items.find(p => p.id === "school-step")).toMatchObject({ name: "סטארט", sessions_per_week: 3,price_ils:59,minutes:60,monthly_minutes:60 });
+    expect(data.items.find(p => p.id === "school-mastery")).toMatchObject({ sessions_per_week: 7, max_payments: 12,price_ils:1490,minutes:150 });
+    expect(data.items.find(p => p.id === "school-step")).not.toHaveProperty("first_month_price_ils");
+    expect(JSON.stringify(data)).not.toContain(SALES_OFFER_PACKAGE);
+  });
+
+  it("only exposes the Start introductory price while the new cohort is enabled, available and priced exactly as approved", async () => {
+    const {enableStartIntro}=await import("./start-intro-fixture");
+    enableStartIntro(db.sql);
+    const request = async () => {
+      const response=await worker.fetch(new Request("https://example.test/v1/public/packages"),env);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      const result=await response.json() as {items:Record<string,any>[]};
+      expect(JSON.stringify(result)).not.toContain("remaining");
+      expect(result.items.filter(p=>p.id!=="school-step").every(p=>p.first_month_price_ils===undefined)).toBe(true);
+      return result.items.find(p=>p.id==="school-step")!;
+    };
+    expect(await request()).toMatchObject({price_ils:59,minutes:180,monthly_minutes:180,first_month_price_ils:25});
+    db.sql.exec("UPDATE start_intro_policy SET enabled=0");
+    expect(await request()).not.toHaveProperty("first_month_price_ils");
+    db.sql.exec("UPDATE start_intro_policy SET enabled=1; UPDATE console_records SET body=json_set(body,'$.monthly_minutes',60) WHERE kind='packages' AND id='school-step';");
+    expect(await request()).not.toHaveProperty("first_month_price_ils");
+    enableStartIntro(db.sql);
+    const insertCustomer=db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)");
+    const insert=db.sql.prepare("INSERT INTO start_intro_quotes(order_id,customer_id,intro,state,created_at) VALUES (?,?,1,'paid',?)");
+    for(let i=0;i<50;i++) {
+      const id="filled-"+i, at="2026-12-03T12:00:00Z";
+      insertCustomer.run(id,at,at);
+      insert.run(id,id,at);
+    }
+    expect(await request()).toMatchObject({price_ils:59,minutes:180,monthly_minutes:180});
+    expect(await request()).not.toHaveProperty("first_month_price_ils");
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("offers service and return when the catalog is empty", async () => {

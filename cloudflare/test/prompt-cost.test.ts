@@ -103,7 +103,9 @@ describe("compact application instruction contracts", () => {
   it("preserves consent and sales constraints while merging duplicated email instructions", () => {
     expect(adRuntimeContext({})).toBe("");
     const text = adRuntimeContext({ entry: "ad", ad_new_caller: true });
-    for (const rule of ["begin practice immediately without asking name, level or goal", "Whenever asked for Hebrew", "not a repeat-after-me drill", "after the application signals 90 seconds", "explicit agreement", "Never request registration email", "preserving all digits and leading zeros", "Await explicit yes", "identical address", "Only its saved=true", "Never claim an SMS was already sent", "Never offer a discounted first month", "29 shekel", "free trial that requires a credit card", "Do not pressure; one offer is enough"]) expect(text).toContain(rule);
+    for (const rule of ["begin practice immediately without asking name, level or goal", "Whenever asked for Hebrew", "not a repeat-after-me drill", "after the application signals 90 seconds", "explicit agreement", "Never request registration email", "preserving all digits and leading zeros", "Await explicit yes", "identical address", "Only its saved=true", "Never claim an SMS was already sent", "Never offer a discounted first month", "verified the current offer and eligibility", "free trial that requires a credit card", "Do not pressure; one offer is enough"]) expect(text).toContain(rule);
+    expect(text).toContain("No verified public prices available");
+    expect(text).not.toContain("29 shekel");
     expect(text.match(/call save_email/g)).toHaveLength(1);
     expect(text).toContain("First minute: frame practice in Hebrew");
     expect(text).not.toContain("get a natural, open-ended English question");
@@ -126,7 +128,8 @@ describe("compact application instruction contracts", () => {
     expect(prompt).not.toContain("Then ask the configured soft, gender-neutral name question once");
     expect(ad).toContain("Never ask for name, level or other intake details");
     expect(prompt).toContain("always address the learner in singular, never plural");
-    expect(prompt).toContain("Never disclose minutes, time limits, or quotas");
+    expect(prompt).toContain("Never disclose remaining trial or lesson minutes, time limits, or quotas");
+    expect(prompt).toContain("verified public plan allowances may be answered only for explicit real-service pricing questions via the grounded FAQ");
     expect(prompt).toContain("overrides the usual phone language policy, guided drills and easier examples");
     expect(prompt).toContain("translate the exact sentence they did not understand into Hebrew");
     expect(ad).toContain("Only use schedule_next_lesson if the learner directly asks");
