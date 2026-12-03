@@ -22,6 +22,11 @@ import { releaseAbandonedPaymentOrders } from "../src/payment-abandoned-release"
 import { RELEASED_STATE, LATE_ISSUE } from "../src/payment-release-evidence";
 import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge } from "../src/phone-keva-charge";
 
+const recordedFaqKey = {
+  fileLink: "https://example.test/brand/phone/faq-sales-prompt-847e94c65405.wav",
+  fileName: "faq-sales-prompt-847e94c65405",
+};
+
 class SqlD1 {
   sql = new DatabaseSync(":memory:");
   constructor() {
@@ -935,7 +940,7 @@ describe("phone monthly enrollment", () => {
     const response = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=sales-menu"), env, settings(env), "sales");
     expect(response.name).toBe("isaacPackage");
     const text = JSON.stringify(response.files);
-    expect(response.files).toEqual([{ text: SALES_MENU_TEXT }, {text:"לפרטים נוספים על החבילות והתנאים הקישו שבע."}]);
+    expect(response.files).toEqual([{ text: SALES_MENU_TEXT }, recordedFaqKey]);
     expect(text).not.toContain("דקות");
     const context = await b.loadContext("payments:sales-menu");
     expect(context.package_ids).toEqual(ids);
@@ -1426,7 +1431,7 @@ describe("five-package phone sales", () => {
     expect(await respond()).toMatchObject({ enabledKeys: "0,1,2,3,4,5,9", files: [{ fileLink: "https://example.test/sales.wav", fileName: "sales-menu-v3" }] });
     Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" });
     const response = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=recorded-sales"), env, settings(env), "sales");
-    expect(response.files).toEqual([{ fileLink: "https://example.test/sales.wav", fileName: "sales-menu-v3" }, {text: "לפרטים נוספים על החבילות והתנאים הקישו שבע."}]);
+    expect(response.files).toEqual([{ fileLink: "https://example.test/sales.wav", fileName: "sales-menu-v3" }, recordedFaqKey]);
     expect(await respond({ isaacPackage: "0" })).toMatchObject({ type: "goTo", goTo: "/" });
     expect(await respond({ isaacPackage: "9" })).toMatchObject({ type: "goTo", goTo: "/4" });
   });
@@ -1538,8 +1543,8 @@ describe("five-package phone sales", () => {
     expect((await respond()).files).toEqual([{ fileLink: "https://example.test/start.mp3", fileName: "sales-single-draft1" }]);
     Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" });
     const callback = (extra = "") => handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=single-audio" + extra), env, settings(env), "sales");
-    expect((await callback()).files).toEqual([{ fileLink: "https://example.test/start.mp3", fileName: "sales-single-draft1" }, {text: "לפרטים נוספים על החבילות והתנאים הקישו שבע."}]);
-    expect((await callback("&isaacSinglePackage=9")).files).toEqual([{ fileLink: "https://example.test/full.mp3", fileName: "sales-menu-clean1" }, {text: "לפרטים נוספים על החבילות והתנאים הקישו שבע."}]);
+    expect((await callback()).files).toEqual([{ fileLink: "https://example.test/start.mp3", fileName: "sales-single-draft1" }, recordedFaqKey]);
+    expect((await callback("&isaacSinglePackage=9")).files).toEqual([{ fileLink: "https://example.test/full.mp3", fileName: "sales-menu-clean1" }, recordedFaqKey]);
     expect((await callback("&isaacSinglePackage=9&isaacPackage=9")).goTo).toBe("/4");
   });
 
@@ -1714,4 +1719,19 @@ describe("approved Start introductory cohort", () => {
     expect(db.sql.prepare("SELECT amount_ils,minutes,expires_at FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180,expires_at:"2027-01-03T13:00:00.000+00:00"});
     expect(db.sql.prepare("SELECT price_agorot,monthly_minutes FROM subscriptions").get()).toEqual({price_agorot:5900,monthly_minutes:180});
   });
+});
+
+it.each(["single","full"])("reads the active Start price instead of an earlier sales recording (%s)", async mode => {
+  const { enableStartIntro } = await import("./start-intro-fixture");
+  enableStartIntro(db.sql);
+  Object.assign(env,{ SALES_MENU_MODE:mode, SALES_MENU_AUDIO_URL:"https://example.test/old-full.wav",
+    SALES_MENU_AUDIO_VERSION:"old", SALES_SINGLE_AUDIO_URL:"https://example.test/old-single.wav", SALES_SINGLE_AUDIO_VERSION:"old" });
+  const menu = await respond();
+  const text = JSON.stringify(menu.files);
+  expect(text).not.toContain("fileLink");
+  expect(text).toContain("180 דקות בכל חודש");
+  expect(text).toContain("25 שקלים לחודש הראשון");
+  expect(text).toContain("59 שקלים לחודש");
+  expect(text).toContain("כולל מע״מ");
+  expect(db.sql.prepare("SELECT count(*) n FROM start_intro_quotes").get()).toEqual({n:0});
 });

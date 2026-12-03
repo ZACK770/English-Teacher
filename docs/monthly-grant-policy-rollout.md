@@ -24,7 +24,7 @@ Migration 0039 installs the Start policy disabled, with no cutoff, and leaves th
 UPDATE start_intro_policy SET enabled=1 WHERE id=1 AND enabled=0;
 ```
 
-The activation trigger verifies the regular price, sets the package and plan allowance, exposes the introductory price and records the first activation timestamp in the same database statement. Read back the two effective dates, regular and introductory prices, and both allowance fields. A repeat leaves the original cutoff intact. Verify that already-issued quotes retain their saved amounts and that the recorded customer cohort comprises at most 50 distinct customers. Do not open the audio gate as part of this database operation.
+The activation trigger verifies the regular price, sets the package and plan allowance, exposes the introductory price and records the first activation timestamp in the same database statement. Read back the two effective dates, regular and introductory prices, and both allowance fields. A repeat leaves the original cutoff intact. Verify that already-issued quotes retain their saved amounts and that the recorded customer cohort comprises at most 50 distinct customers. The reviewed inbound service clips have separate exact-content bindings. Database activation does not alter any audio approval or open an outbound channel.
 
 If the caller explicitly withdraws a still-pending cancellation request in the same verified call, the durable withdrawal applies only to that case. It never reenables a previously cancelled standing order; a charge known or possibly made during the pending interval remains subject to reconciliation. A new request following withdrawal must be independently verified.
 

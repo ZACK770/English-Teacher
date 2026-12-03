@@ -1,4 +1,4 @@
-import { START_PACKAGE, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, isStartIntroOrder, startIntroEnabled, cancelExpiredStartSelections } from "./start-intro";
+import { START_PACKAGE, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, isStartIntroOrder, startIntroAvailability, startIntroEnabled, cancelExpiredStartSelections } from "./start-intro";
 import { BusinessStore, PackageSchema } from "./business";
 import { purchaseAttribution } from "./analytics";
 import { CheckoutStore } from "./checkout";
@@ -10,7 +10,7 @@ import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge, guardPhoneKeva
 import { visiblePhone } from "./phone";
 import { withFailureRecording } from "./phone-audio";
 import { notifyPhonePaymentRefusal } from "./payment-refusal-voice";
-import { boundSalesOffer, isSalesOfferPackage, phoneFirstPrice, recordedOfferMenu, salesOfferTerms } from "./sales-offer-product";
+import { boundSalesOffer, isSalesOfferPackage, isPhonePromotionPackage, phoneFirstPrice, recordedOfferMenu, salesOfferTerms } from "./sales-offer-product";
 import { HANUKKAH_DETAILS, HANUKKAH_INSTALLMENTS, HANUKKAH_PACKAGE, HANUKKAH_PAYMENT_COUNT, HANUKKAH_TERM_MONTHS, HANUKKAH_TOTAL, MONTH_AD, MONTH_DETAILS, PROMOTION_SUCCESS } from "./phone-promotion-copy";
 import { subscriptionCancellationResponse } from "./subscription-cancel";
 import { canPurchaseAutomatically } from "../../src/pricing";
@@ -516,6 +516,24 @@ const selectionMenu = (name: string, text: string, keys = "0,9") => ({
   type: "simpleMenu", name, enabledKeys: keys, times: 2, timeout: 10, errorReturn: "ERROR", post: true, files: [{ text }],
 });
 
+function spokenPurchaseChoice(pkg: Record<string, any>, key: number, intro: boolean): string {
+  const name = customerPackageName(pkg.name);
+  const minutes = pkg.monthly_minutes || pkg.minutes;
+  const validity = pkg.billing === "monthly" || pkg.duration_months ? "בכל חודש" : `למשך ${pkg.validity_days} ימים`;
+  const allowance = `${minutes} דקות ${validity}`;
+  if (pkg.billing === "monthly") {
+    const eligible = intro && pkg.id === START_PACKAGE && pkg.price_ils === START_RENEWAL_PRICE &&
+      pkg.first_month_price_ils === START_INTRO_PRICE && pkg.minutes === START_MINUTES && minutes === START_MINUTES;
+    const price = eligible
+      ? `לזכאים ובכפוף למקום במבצע בעת ההצטרפות, ${START_INTRO_PRICE} שקלים לחודש הראשון ולאחר מכן ${pkg.price_ils} שקלים לחודש`
+      : `${pkg.price_ils} שקלים לחודש`;
+    return `למנוי ${name}, ${allowance}, ${price}, כולל מע״מ. המנוי מתחדש בהוראת קבע. לבחירה הקישו ${key}.`;
+  }
+  const term = pkg.duration_months ? `למשך ${pkg.duration_months} חודשים, ` : "";
+  const installments = pkg.duration_months && pkg.max_payments > 1 ? `עד ${pkg.max_payments} תשלומים` : "בתשלום אחד";
+  return `למסלול ${name}, ${term}${allowance}. ${pkg.price_ils} שקלים בסך הכול, כולל מע״מ, ${installments}. לבחירה הקישו ${key}.`;
+}
+
 async function boundMonthPromotion(b: BusinessStore, callId: string, customerId: string, env?: Env) {
   return env?.PHONE_PROMOTIONS === "on" && (await b.loadContext(callId)).month_offer === customerId;
 }
@@ -641,7 +659,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     }
     if (promotion) return selectionMenu("isaacPayConfirm", promotion === "month" ? MONTH_DETAILS : HANUKKAH_DETAILS, "0,1");
     if (isSalesOfferPackage(order.package_id)) return selectionMenu("isaacPayConfirm", salesOfferTerms(order.amount_agorot / 100, pkg.price_ils), "0,1");
-    if (order.package_id === START_PACKAGE && await startIntroEnabled(env.DB)) return selectionMenu("isaacPayConfirm", `מנוי סטארט, ${pkg.minutes} דקות בחודש. החודש הראשון ${order.amount_agorot / 100} שקלים, לאחר מכן ${pkg.price_ils} שקלים לחודש בחיוב אוטומטי. אפשר לבטל לפני החידוש. לאישור ולהמשך לתשלום הקישו 1. לביטול הקישו 0.`, "0,1");
+    if (order.package_id === START_PACKAGE && await startIntroEnabled(env.DB)) return selectionMenu("isaacPayConfirm", `מנוי סטארט, ${pkg.minutes} דקות בחודש. החודש הראשון ${order.amount_agorot / 100} שקלים, לאחר מכן ${pkg.price_ils} שקלים לחודש בחיוב אוטומטי. המחירים כוללים מע״מ. אפשר לבטל לפני החידוש. לאישור ולהמשך לתשלום הקישו 1. לביטול הקישו 0.`, "0,1");
     const stepText = single ? SINGLE_TERMS_STEP_TEXT : TERMS_STEP_TEXT;
     const terms = selectionMenu("isaacPayConfirm", stepText, "0,1,2");
     if (params.isaacPayConfirm === "2") terms.files = [{ text: single ? SINGLE_TERMS_TEXT : TERMS_TEXT + `במסלול שנבחר עד ${pkg.monthly_minutes ?? pkg.minutes} דקות בחודש.` }, { text: stepText }];
@@ -680,6 +698,11 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
         if (!available) return unavailable("החבילה אינה זמינה לרכישה.");
         choice = String(packageIds.indexOf("school-step") + 1);
       } else if (available) {
+        if (await startIntroEnabled(env.DB) || start.minutes !== 60 || start.monthly_minutes !== 60) {
+          const intro = await startIntroAvailability(env.DB, customerId);
+          return selectionMenu("isaacSinglePackage", spokenPurchaseChoice({...start, id:START_PACKAGE}, 1, intro.available) +
+            " לכל החבילות הקישו 9. להנהלת חשבונות ושירות לקוחות הקישו 8. לחזרה הקישו 0.", "0,1,8,9");
+        }
         return {
           ...selectionMenu("isaacSinglePackage", SALES_SINGLE_TEXT, "0,1,8,9"),
           files: env.SALES_SINGLE_AUDIO_URL && env.SALES_SINGLE_AUDIO_VERSION
@@ -702,11 +725,13 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     }
     return paymentResponse(store, env, base, params, customerId, packageIds);
   }
-  const all = (await store.business.list("packages")).filter(p => !isSalesOfferPackage(p.id));
+  const all = (await store.business.list("packages")).filter(p => !isPhonePromotionPackage(p.id));
   const packages = Object.fromEntries(all.map((p) => [p.id, p]));
   const quotedPrices = [59, 119, 199, 690, 1490];
   const quotedPayments = [1, 1, 1, 6, 12];
-  if (SCHOOL_SALES_PACKAGE_IDS.every((id, i) => packageIds[i] === id && packages[id]?.active && packages[id]?.phone_enabled && canPurchaseByPhone(packages[id]) &&
+  const pricingActive = await startIntroEnabled(env.DB);
+  const legacyMinutes = [60, 200, 300, 150, 150];
+  if (!pricingActive && SCHOOL_SALES_PACKAGE_IDS.every((id, i) => packages[id]?.minutes === legacyMinutes[i] && packageIds[i] === id && packages[id]?.active && packages[id]?.phone_enabled && canPurchaseByPhone(packages[id]) &&
     packages[id].price_ils === quotedPrices[i] && (packages[id].max_payments ?? 1) === quotedPayments[i])) {
     return {
       ...selectionMenu("isaacPackage", SALES_MENU_TEXT, "0,1,2,3,4,5,9"),
@@ -716,11 +741,13 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     };
   }
   const term = (p: Record<string, any>) => p.duration_months === 6 ? "לחצי שנה" : p.duration_months === 12 ? "לשנה" : p.duration_months ? `ל-${p.duration_months} חודשים` : `ל-${p.validity_days} ימים`;
+  const introQuote = pricingActive ? await startIntroAvailability(env.DB, customerId) : null;
   const lines: string[] = [];
   packageIds.forEach((id, index) => {
     const p = packages[id];
     if (p && p.active && canPurchaseByPhone(p) && p.price_ils > 0 && (p.phone_enabled ?? true)) {
-      lines.push(p.billing === "monthly"
+      if (pricingActive) lines.push(spokenPurchaseChoice({...p,id}, index + 1, !!introQuote?.available));
+      else lines.push(p.billing === "monthly"
         ? `למנוי ${customerPackageName(p.name)}: ${p.price_ils} שקלים לחודש בהוראת קבע באשראי, הקישו ${index + 1}.`
         : `לרכישה מיידית של ${customerPackageName(p.name)}: תוקף ${term(p)}, ב-${p.price_ils} שקלים ${p.duration_months && p.max_payments > 1 ? `עד ${p.max_payments} תשלומים באשראי` : "בתשלום אחד באשראי"}, הקישו ${index + 1}.`);
     }
