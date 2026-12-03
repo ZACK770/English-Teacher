@@ -79,7 +79,7 @@ export async function recordServiceIntake(db:D1Database,input:ServiceIntakeInput
       AND json_extract(console_records.body,'$.service_kind')=json_extract(excluded.body,'$.service_kind')`)
     .bind(id,JSON.stringify(body),now,now)];
   if(phone) {
-    const callbackBody={id:callbackId,customer:customerId,kind:"callback",title:"בקשה מאומתת לשיחה חוזרת מנציג למספר "+phone,
+    const callbackBody={id:callbackId,customer:customerId,kind:"callback",title:"בקשת שיחה חוזרת מנציג. המספר שאישר המתקשר ודורש בדיקת נציג הוא "+phone,
       due:now,by:"phone-service",source:"service-intake",call_id:callId,callback_phone:phone,callback_confirmed_at:now,case_id:id};
     // One manual callback per call; the first explicitly confirmed number is
     // stable. A different number or a closed task is not reported as queued.
