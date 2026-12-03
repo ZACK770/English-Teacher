@@ -1,6 +1,6 @@
-import { crmPayments } from "./crm-payments";
+﻿import { crmPayments } from "./crm-payments";
 import { crmBehavior } from "./crm-behavior";
-﻿import { ACTIVE_SCHOOL_PACKAGE_ID_SQL, BusinessStore } from "./business";
+﻿import { ACTIVE_SCHOOL_PACKAGE_ID_SQL, ACTIVE_SCHOOL_START_MINUTES_SQL, BusinessStore } from "./business";
 import { practiceInternal } from "./practice";
 import { type Env, HttpError } from "./env";
 import { visiblePhone } from "./phone";
@@ -65,7 +65,7 @@ async function load(env: Env) {
     "SELECT customer_id,day,seconds FROM practice_days",
     "SELECT customer_id,day,sent_at,responded_at,status FROM practice_reminder_events WHERE day >= date('now','-31 days')",
     "SELECT id,body FROM console_records WHERE kind='packages'",
-    `SELECT candidate.customer_id, ${ACTIVE_SCHOOL_PACKAGE_ID_SQL} AS package_id FROM (SELECT id AS customer_id, ? AS at FROM customers) candidate`,
+    `SELECT candidate.customer_id, ${ACTIVE_SCHOOL_PACKAGE_ID_SQL} AS package_id, ${ACTIVE_SCHOOL_START_MINUTES_SQL} AS start_minutes FROM (SELECT id AS customer_id, ? AS at FROM customers) candidate`,
     "SELECT * FROM payment_orders ORDER BY created_at",
   ];
   const [results, economics] = await Promise.all([env.DB.batch<Row>(queries.map((q, i) => i === 18 ? env.DB.prepare(q).bind(new Date().toISOString()) : env.DB.prepare(q))), new BusinessStore(env.DB).economics()]);
@@ -75,7 +75,10 @@ async function load(env: Env) {
   for (const [rows, map] of [[results[15].results, daysByCustomer], [results[16].results, remindersByCustomer]] as const) for (const row of rows) { const rows = map.get(row.customer_id) || []; rows.push(row); map.set(row.customer_id, rows); }
   const practice = new Map(typed.map(p => [p.id, practiceMetrics(daysByCustomer.get(p.id) as any || [], remindersByCustomer.get(p.id) as any || [], today)]));
   const packages = new Map<string, Row>(results[17].results.map(p => [p.id, { ...parse(p.body), id: p.id }]));
-  const activePackages = new Map(results[18].results.map(r => [r.customer_id, packages.get(r.package_id)]));
+  const activePackages = new Map(results[18].results.map(r => {
+    const pkg=packages.get(r.package_id);
+    return [r.customer_id,pkg?.id==="school-step" && r.start_minutes!=null ? {...pkg,monthly_minutes:r.start_minutes} : pkg];
+  }));
   for (const sub of subscriptions) sub.standing_orders = standingOrders.filter(o => o.entitlement_id === sub.id);
   const botRows = new Map(bots.map(b => [b.id, b]));
   // This CRM belongs to the English school. Unknown legacy sessions are retained,
@@ -266,7 +269,7 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
     const saved = customer ? await env.DB.prepare(query + " AND json_extract(body,'$.customer')=?").bind(customer).all<{body:string}>()
       : await env.DB.prepare(query).all<{body:string}>();
     const stored = saved.results.map(row => JSON.parse(row.body) as CareItem);
-    const records = new Map(stored.filter(i => i.kind !== "callback" || i.closed).map(i => [i.id,i]));
+    const records = new Map(stored.filter(i => i.kind !== "callback" || i.closed || i.id.startsWith("service-intake-callback:")).map(i => [i.id,i]));
     const overrides = new Map(stored.filter(i => i.kind === "callback").map(i => [i.id,i]));
     const add = (id:string, person:string, at:string) => {
       const key = "callback:" + id;
@@ -290,7 +293,7 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
     }
     const items = [...records.values()];
     const respond = (value:unknown) => Response.json(value,{headers:{"Cache-Control":"no-store"}});
-    if (request.method === "POST" && customer && actor) return respond(await saveCare(request,env,customer,actor.username,items));
+    if (request.method === "POST" && customer && actor) return respond(await saveCare(request,env,customer,actor.username,items,actor.role));
     if (request.method !== "GET") throw new HttpError(405, "פעולה לא נתמכת");
     const day = (value:string) => value.length === 10 ? value : new Date(value).toLocaleDateString("en-CA",{timeZone:"Asia/Jerusalem"});
     const today = day(new Date().toISOString());

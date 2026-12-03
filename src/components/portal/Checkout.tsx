@@ -4,10 +4,12 @@ import { ProChoices } from "./ProBadge";
 import { CreditCard, Lock } from "lucide-react";
 import { portalRequest, topics } from "./portalApi";
 import { PRICING_PACKAGES } from "../../pricing";
+import { checkoutPaymentTerms, planMinutesText } from "../../planPresentation";
 
 type Step = { kind: "charge" | "keva"; id: string };
 type Order = {
   id: string; state: string; package_name: string; minutes: number; validity_days: number; amount_ils: number; installments: number;
+  billing?: string; duration_months?: number | null;
   subscription: { id: string; state: string; monthly_ils: number; next_date: string; verify_keva_id?: string } | null; steps: Step[]; iframe_url: string;
 };
 
@@ -98,11 +100,14 @@ export function Checkout({ token, packageId, onDone }: { token: string; packageI
   const sub = order.subscription;
   const pkg = PRICING_PACKAGES.find(p => p.id === packageId);
   const packageName = pkg?.name || order.package_name;
+  const allowance = planMinutesText({minutes:order.minutes, billing:sub ? "monthly" : order.billing,
+    duration_months:order.duration_months ?? (pkg?.validity_days === order.validity_days ? pkg.duration_months : undefined), validity_days:order.validity_days});
   return <section className="sk-step-card sk-checkout" dir="rtl">
     <h2>{done ? "ההצטרפות הושלמה · " + packageName : "מסלול " + packageName}</h2>
-    {done ? <><p>התשלום אושר והמסלול זמין.{sub ? " החיוב החודשי יתחדש אוטומטית." : ""}</p><button className="sk-primary" onClick={onDone}>להתחיל לדבר</button></> : <>
+    {done ? <><p>התשלום אושר והמסלול זמין. {allowance}.{sub ? " החיוב החודשי יתחדש אוטומטית." : ""}</p><button className="sk-primary" onClick={onDone}>להתחיל לדבר</button></> : <>
       {pkg && <p>{pkg.tagline}</p>}
-      <p>{sub ? <>₪{sub.monthly_ils} לחודש בהוראת קבע: החודש הראשון עכשיו, והחיוב הבא ב-{sub.next_date}. אפשר לבטל בכל עת.</> : order.installments > 1 ? <>₪{order.amount_ils}, עד {order.installments} תשלומים בכרטיס אשראי.</> : <>₪{order.amount_ils}, תשלום אחד.</>} תוקף המסלול: {order.validity_days} ימים.</p>
+      <p><strong>{allowance}</strong></p>
+      <p>{checkoutPaymentTerms(order)} תוקף המסלול: {order.validity_days} ימים.</p>
       <div className="sk-card-frame"><iframe ref={frame} id="NedarimFrame" title="פרטי כרטיס אשראי" src={order.iframe_url} scrolling="no" style={{ width: "100%", height, border: 0, display: "block" }} onLoad={() => post({ Name: "GetHeight" })} /></div>
       {error && <p role="alert" className="sk-access is-empty">{error}</p>}
       <button className="sk-primary" disabled={busy || verificationUnavailable || (!verifyId&&!order.steps.length)} onClick={pay}><CreditCard size={18} />{busy ? "מאשרים מול חברת האשראי…" : verifyId ? "בדיקת אישור הוראת הקבע" : "לתשלום ₪" + order.amount_ils}</button>

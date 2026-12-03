@@ -628,17 +628,21 @@ describe("lesson callback scheduling", () => {
   });
 });
 
-it("serves root options, mode and bots routes and the quota learning key", async () => {
+it("serves root options, mode and bots routes and a quota menu with no exhausted-lesson loop", async () => {
   const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" } as Env;
   const call = (route: string, path: string, extra = "") => handleCallback(new Request(`https://x/v1/technoline/ivr/${route}?key=cb&PBXcallId=journeys&PBXnum=0765673575&PBXextensionPath=${encodeURIComponent(path)}&PBXphone=0500000001${extra}`), pbxEnv, settings(pbxEnv), route);
-  expect(await call("quota", QUOTA_EXTENSION_PATH)).toMatchObject({ type: "simpleMenu", name: "isaacQuota", enabledKeys: "0,1,2",
-    times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [{ fileId: "1486276", extensionId: "14279" }] });
+  // A stale saved quota copy does not authorize replay of the old native
+  // trial-only clip or announce a route back to an exhausted lesson.
+  await b.putSetting("ivr-copy", { quota: "שיעורי הניסיון הסתיימו. ללמידה הקישו 2." });
+  const quota = { type: "simpleMenu", name: "isaacQuota", enabledKeys: "0,1,4", removeParams: ["isaacQuota"],
+    times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [{ text: "הגישה לשיעור אינה זמינה כרגע. לחבילות הקישו אחת. לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס." }] };
+  expect(await call("quota", QUOTA_EXTENSION_PATH)).toMatchObject(quota);
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=1")).toMatchObject({ goTo: "/3" });
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=0")).toMatchObject({ goTo: "/" });
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=4")).toMatchObject({ goTo: "/4" });
-  expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=2")).toMatchObject({ goTo: "/1" });
+  expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=2")).toMatchObject(quota);
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=ERROR")).toEqual({ type: "hangup" });
-  expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=7")).toMatchObject({ type: "simpleMenu", files: [{ fileId: "1486276", extensionId: "14279" }] });
+  expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=7")).toMatchObject(quota);
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&PBXcallStatus=HANGUP")).toEqual({ type: "hangup" });
   expect(await call("options", "/2", "&isaacOptions=1")).toMatchObject({ goTo: "/2/1" });
   expect(await call("options", "/2", "&isaacOptions=2")).toMatchObject({ goTo: "/2/2" });
@@ -779,14 +783,27 @@ it("restricts Channel 14 live and Patriots archive to Isaac's phone only", async
   expect(sock.send).toHaveBeenCalledWith(JSON.stringify({ type: "hangup" }));
 });
 
-it("keeps the card-decline instructions when payment blocks a lesson", async () => {
-  vi.spyOn(BusinessStore.prototype, "schoolPaymentBlocked").mockResolvedValue(true);
-  const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", PUBLIC_BASE_URL: "https://x" } as Env;
-  const request = new Request("https://x/v1/technoline/ivr/quota?key=cb&PBXcallId=declined&PBXnum=0765673575&PBXextensionPath=%2F88&PBXphone=0500000001");
-  expect(await handleCallback(request, pbxEnv, settings(pbxEnv), "quota")).toMatchObject({
-    type: "simpleMenu", enabledKeys: "0,4",
-    files: [{ text: "התשלום לא הצליח. אפשר להשתמש בכרטיס אשראי אחר או לפנות לתמיכה. לתמיכה הקישו 4. לתפריט הראשי הקישו 0." }],
-  });
+it("keeps payment-blocked quota callbacks in 0/4 only, including stale keys after a status change", async () => {
+  const blocked = vi.spyOn(BusinessStore.prototype, "schoolPaymentBlocked").mockResolvedValue(false);
+  const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" } as Env;
+  const call = (extra = "") => handleCallback(new Request("https://x/v1/technoline/ivr/quota?key=cb&PBXcallId=declined&PBXnum=0765673575&PBXextensionPath=%2F88&PBXphone=0500000001" + extra), pbxEnv, settings(pbxEnv), "quota");
+  expect(await call()).toMatchObject({ type: "simpleMenu", enabledKeys: "0,1,4" });
+  blocked.mockResolvedValue(true);
+  const onlySupport = { type: "simpleMenu", enabledKeys: "0,4", removeParams: ["isaacQuota"],
+    files: [{ text: "התשלום לא הצליח. אפשר להשתמש בכרטיס אשראי אחר או לפנות לתמיכה. לתמיכה הקישו ארבע. לתפריט הראשי הקישו אפס." }] };
+  expect(await call()).toMatchObject(onlySupport);
+  for (const key of ["1", "2", "7"]) expect(await call("&isaacQuota=" + key)).toMatchObject(onlySupport);
+  expect(await call("&isaacQuota=4")).toMatchObject({ type: "goTo", goTo: "/4" });
+  expect(await call("&isaacQuota=0")).toMatchObject({ type: "goTo", goTo: "/" });
+  expect(await call("&isaacQuota=ERROR")).toEqual({ type: "hangup" });
+  expect(await call("&PBXcallStatus=HANGUP&isaacQuota=1")).toEqual({ type: "hangup" });
+  blocked.mockRejectedValue(new Error("configuration unavailable"));
+  expect(await call("&isaacQuota=1")).toMatchObject({ type: "simpleMenu", enabledKeys: "0,4",
+    files: [{ text: "לא ניתן לאמת כרגע את מצב הגישה. לתמיכה הקישו ארבע. לתפריט הראשי הקישו אפס." }] });
+  expect(await call("&isaacQuota=4")).toMatchObject({ type: "goTo", goTo: "/4" });
+  expect(await call("&isaacQuota=0")).toMatchObject({ type: "goTo", goTo: "/" });
+  expect(db.sql.prepare("SELECT COUNT(*) n FROM usage_allocations").get()?.n).toBe(0);
+  expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_orders").get()?.n).toBe(0);
 });
 
 it("blocks browser, PBX, and text calls at the shared budget without connecting to Gemini", async () => {
@@ -1190,7 +1207,9 @@ describe("approved pricing catalog", () => {
     expect(await b.record("policies", "custom")).toMatchObject({ opening_seconds: 180 });
     expect(await b.record("policies", "translator")).toMatchObject({ opening_seconds: 600 });
   });
-  it("seeds the approved school catalog and mirrors accurate billing types", async () => {
+  it("activates the approved school catalog and mirrors accurate billing types", async () => {
+    const { enableStartIntro } = await import("./start-intro-fixture");
+    enableStartIntro(db.sql);
     for (const pkg of PRICING_PACKAGES.filter(p => p.product === "school")) {
       expect(PackageSchema.parse(await b.record("packages", pkg.id))).toEqual(PackageSchema.parse(pkg));
       const plan = db.sql.prepare("SELECT * FROM plans WHERE id=?").get(pkg.id)!;
@@ -2240,13 +2259,14 @@ describe("real learner portal", () => {
     const expired = ["portal-ring:phone:abc:2027-01-01T10:14", "portal-ring:phone:abc:2027-01-01T09", "portal-ring:ip:abc:2026-12-31T23", "portal-ring:day:2026-12-31"];
     const active = ["portal-ring:phone:abc:2027-01-01T10:15", "portal-ring:phone:abc:2027-01-01T10", "portal-ring:ip:abc:2027-01-01T10", "portal-ring:day:2027-01-01", "portal-ring:ip:abc:2027-01-01T11", "portal-voice-preview", "gemini"];
     for (const key of [...expired, ...active]) db.sql.prepare("INSERT INTO api_quota VALUES (?,?,?)").run("2026-12", key, 3);
+    const initialSettings = db.sql.prepare("SELECT id FROM console_settings").all().map(row => row.id);
     await b.putSetting("portal-auth:expired", { expires: now - 1 });
     await b.putSetting("voice-ticket:expired", { expires: now - 1 });
     await b.putSetting("portal-auth:current", { expires: now + 60000 });
     await cleanupPortalAuth(env);
     expect(db.sql.prepare("SELECT api FROM api_quota").all().map(r => r.api).sort()).toEqual(active.sort());
     expect(db.sql.prepare("SELECT SUM(used) AS used FROM api_quota").get()?.used).toBe(active.length * 3);
-    expect(db.sql.prepare("SELECT id FROM console_settings").all().map(r => r.id)).toEqual(["portal-auth:current"]);
+    expect(db.sql.prepare("SELECT id FROM console_settings").all().map(r => r.id).sort()).toEqual([...initialSettings, "portal-auth:current"].sort());
   });
   it("serves authenticated JSON before the static SPA fallback", async () => {
     const r = await request("/v1/portal/me");
@@ -2535,8 +2555,8 @@ describe("real learner portal", () => {
     expect(await quickOpening(b, "ad-1")).toContain("Do not mention a duration");
     expect(await quickOpening(b, "ad-1")).not.toContain("עשר הדקות");
     const runtime = await runtimeContext(b, "ad-1");
-    expect(runtime).toContain("59 ש\"ח לחודש");
-    expect(runtime).toContain("1,490 ש\"ח");
+    expect(runtime).toContain("No verified public prices available");
+    expect(runtime).not.toContain("59 ש\"ח לחודש");
     expect(runtime).toContain("Never offer a discounted first month");
     expect(runtime).toContain("preserving all digits and leading zeros");
     expect(runtime).toContain("Do not offer to email the lesson summary or collect an email address unprompted.");
@@ -2567,7 +2587,7 @@ describe("real learner portal", () => {
     await b.save("packages", {...PRICING_PACKAGES.find(p=>p.id==="school-pace")!,price_ils:127}, "school-pace");
     await b.save("packages", PRICING_PACKAGES.find(p=>p.id==="school-step")!, "school-step");
     expect(await recordSalesTool(b, customerId, "ad-1", "request_payment_link", { plan_id: "school-pace", channel: "email" }, mail)).toBe(true);
-    expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({text:expect.stringContaining('סמול טוק (127 ש"ח לחודש)')}));
+    expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({text:expect.stringContaining('₪127 כולל מע״מ לחודש. 200 דקות בכל חודש.')}));
 
     expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({ to: "learner001@example42.com", text: expect.stringContaining("https://speakool.net/learn?plan=school-pace&src=ad-radio-news") }));
     expect(await recordSalesTool(b, customerId, "ad-1", "request_payment_link", { plan_id: "school-step", channel: "sms" }, mail)).toBe(true);
@@ -2584,6 +2604,19 @@ describe("real learner portal", () => {
     expect(report.followups).toHaveLength(2);
     expect(report.followups.every((f) => f.phone === "0501112233")).toBe(true);
     expect(report.followups.find((f) => f.type === "payment_link")).toMatchObject({ channel: "sms", link: "https://speakool.net/learn?plan=school-step&src=ad-radio-news", status: "pending" });
+    // Requested payment-link email only; mock mailbox, never send a real message.
+    const {enableStartIntro}=await import("./start-intro-fixture");
+    enableStartIntro(db.sql);
+    expect(await recordSalesTool(b,customerId,"ad-1","request_payment_link",{plan_id:"school-step",channel:"email"},mail)).toBe(true);
+    expect(mail.send).toHaveBeenLastCalledWith(expect.objectContaining({text:expect.stringContaining("₪25 כולל מע״מ")}));
+    const introText=String((vi.mocked(mail.send).mock.calls.at(-1)![0] as any).text);
+    expect(introText).toContain("₪59 כולל מע״מ לחודש");
+    expect(introText).toContain("180 דקות בכל חודש");
+    expect(introText).toContain("המחיר הסופי יוצג לפני התשלום");
+    expect(introText).not.toContain("נותרו");
+    db.sql.exec("UPDATE start_intro_policy SET enabled=0");
+    expect(await recordSalesTool(b,customerId,"ad-1","request_payment_link",{plan_id:"school-step",channel:"email"},mail)).toBe(true);
+    expect(String((vi.mocked(mail.send).mock.calls.at(-1)![0] as any).text)).not.toContain("₪25");
   });
   it("uses the active teacher's name without inventing a learner name", () => {
     expect(wordsEmail([], "", "יוסף").text[0]).toBe("שלום, זה יוסף מצוות ההוראה של ספיקול.");

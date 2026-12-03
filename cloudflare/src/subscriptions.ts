@@ -1,3 +1,5 @@
+import { serviceCancellationHoldSql } from "./service-cancellation-policy";
+import { START_PACKAGE, START_MINUTES, startIntroEnabled } from "./start-intro";
 import { z } from "zod";
 import { BusinessStore, normalizedPhone } from "./business";
 import { type Env, HttpError, randomHex, sha256Hex } from "./env";
@@ -16,6 +18,18 @@ export function addMonths(at: string, months: number) {
   const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
   d.setUTCDate(Math.min(day, last));
   return iso(d);
+}
+/** New monthly grants expire at their own paid period end after the
+ * approved cutover. A previously agreed quote or certain historical payment
+ * retains the original expiry; no stored receipt is rewritten. */
+export async function monthlyGrantResetEnabled(db:D1Database, policyAt= new Date().toISOString()) {
+  const row=await db.prepare("SELECT body FROM console_settings WHERE id='monthly-grant-policy:v1'").first<{body:string}>();
+  const policy=JSON.parse(row?.body??"{}");
+  const basis=Date.parse(policyAt),cutover=Date.parse(policy.effective_at??"");
+  return policy.carry_months===0 && Number.isFinite(basis) && Number.isFinite(cutover) && basis>=cutover;
+}
+export async function monthlyGrantExpiry(db:D1Database,periodEnd:string,policyAt:string,termMonths?:number|null) {
+  return !termMonths && await monthlyGrantResetEnabled(db,policyAt) ? iso(periodEnd) : addMonths(periodEnd,1);
 }
 const shift = (at: string, ms: number) => iso(new Date(Date.parse(at) + ms));
 function yearStart(start: string, at: string) {
@@ -54,7 +68,7 @@ export class SubscriptionStore {
     return (await this.db.prepare(`SELECT DISTINCT s.* FROM subscriptions s LEFT JOIN subscription_members m ON m.subscription_id=s.id AND m.removed_at IS NULL ${customerId ? "WHERE s.customer_id=? OR m.customer_id=?" : ""} ORDER BY s.created_at DESC`)
       .bind(...(customerId ? [customerId, customerId] : [])).all<Subscription>()).results;
   }
-  async create(customerId: string, planId: string, at = new Date().toISOString(), domains?: Domain[], source?: { id: string; priceAgorot: number; monthlyMinutes: number; termMonths: number | null; receiptId?: string; chargeAgorot?: number; vatRate?: number; grantFirstPeriod?: boolean; period?: { number: number; start: string; end: string }; statements?: D1PreparedStatement[]; guarantee?: boolean }) {
+  async create(customerId: string, planId: string, at = new Date().toISOString(), domains?: Domain[], source?: { id: string; priceAgorot: number; monthlyMinutes: number; termMonths: number | null; receiptId?: string; chargeAgorot?: number; vatRate?: number; grantFirstPeriod?: boolean; monthlyPolicyAt?:string; period?: { number: number; start: string; end: string }; statements?: D1PreparedStatement[]; guarantee?: boolean }) {
     at = iso(at);
     const plan = await this.db.prepare("SELECT * FROM plans WHERE id=? AND (active=1 OR ?=1) AND product='school'").bind(planId, source ? 1 : 0).first<Subscription>();
     const pkg = await new BusinessStore(this.db).record("packages", planId);
@@ -70,19 +84,20 @@ export class SubscriptionStore {
     await this.db.batch([
       this.db.prepare(`INSERT OR IGNORE INTO subscriptions(id,customer_id,plan_id,status,price_agorot,started_at,current_period_start,current_period_end,created_at,updated_at,term_months,pause_year_start,guarantee_status,domains_json,monthly_minutes,term_end,period_number)
         VALUES (?,?,?,'active',?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, customerId, planId, source?.priceAgorot ?? plan.price_agorot, at, source?.period?.start ?? at, end, at, at, term, at, guarantee ? "pending" : null, JSON.stringify(selected), minutes, term ? addMonths(at, term) : null, source?.period?.number ?? 1),
-      ...(source?.grantFirstPeriod === false ? [] : [this.grantStatement({ id, customer_id: customerId, plan_id: planId, monthly_minutes: minutes, current_period_start: at, current_period_end: end, receipt_id: source?.receiptId, charge_agorot: source?.chargeAgorot, vat_rate: source?.vatRate }, at)]),
+      ...(source?.grantFirstPeriod === false ? [] : [await this.grantStatement({ id, customer_id: customerId, plan_id: planId, term_months:term, monthly_minutes: minutes, current_period_start: at, current_period_end: end, receipt_id: source?.receiptId, charge_agorot: source?.chargeAgorot, vat_rate: source?.vatRate }, at,source?.monthlyPolicyAt??at)]),
       ...(source?.statements ?? []),
     ]);
     return this.get(id);
   }
-  private grantStatement(sub: Subscription, at: string) {
+  private async grantStatement(sub: Subscription, at: string, policyAt=at) {
+    const expires=await monthlyGrantExpiry(this.db,sub.current_period_end,policyAt,sub.term_months);
     return this.db.prepare(`INSERT OR IGNORE INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at,subscription_id,valid_from)
-      SELECT ?,?,?,'school',?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND current_period_start=? AND status IN ('active','paused','past_due'))`).bind(sub.receipt_id ?? randomHex(10), sub.customer_id, sub.plan_id, `subscription:${sub.id}:${sub.current_period_start}`, (sub.charge_agorot ?? 0) / 100, sub.vat_rate ?? 0, sub.monthly_minutes, addMonths(sub.current_period_end, 1), at, sub.id, sub.current_period_start, sub.id, sub.current_period_start);
+      SELECT ?,?,?,'school',?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND current_period_start=? AND status IN ('active','paused','past_due'))`).bind(sub.receipt_id ?? randomHex(10), sub.customer_id, sub.plan_id, `subscription:${sub.id}:${sub.current_period_start}`, (sub.charge_agorot ?? 0) / 100, sub.vat_rate ?? 0, sub.monthly_minutes, expires, at, sub.id, sub.current_period_start, sub.id, sub.current_period_start);
   }
   async grantPeriod(id: string, at = new Date().toISOString()) {
     const sub = await this.get(id);
     if (sub.status !== "active") throw new Error("Subscription is not active");
-    await this.grantStatement(sub, iso(at)).run();
+    await (await this.grantStatement(sub, iso(at))).run();
     return this.get(id);
   }
   async renewalAmount(id: string) {
@@ -90,7 +105,7 @@ export class SubscriptionStore {
     const count = await this.db.prepare("SELECT COUNT(*) AS n FROM subscription_members WHERE subscription_id=? AND removed_at IS NULL").bind(id).first<{ n: number }>();
     return sub.price_agorot + sub.family_addon_agorot * (count?.n ?? 0);
   }
-  async recordRenewal(id: string, at: string, reference: string, charge?: { amountAgorot: number; vatRate: number; keva?: { id: string; confirmedAt: string | null }; statements?: D1PreparedStatement[] }) {
+  async recordRenewal(id: string, at: string, reference: string, charge?: { amountAgorot: number; vatRate: number; policyAt?:string; cancellationObservedAt?:string; cancellationEarliestAt?:string|null; keva?: { id: string; confirmedAt: string | null }; statements?: D1PreparedStatement[] }) {
     if (!reference.trim() || reference.length > 150) throw new Error("Invalid renewal reference");
     const existing = await this.db.prepare("SELECT subscription_id FROM subscription_renewals WHERE reference=?").bind(reference).first<{ subscription_id: string }>();
     if (existing) {
@@ -103,15 +118,17 @@ export class SubscriptionStore {
     const pausedMs = Date.parse(start) - Date.parse(addMonths(sub.started_at, sub.period_number));
     const end = shift(addMonths(sub.started_at, sub.period_number + 1), pausedMs);
     if (sub.term_months && sub.period_number >= sub.term_months + sub.extension_months) throw new Error("Term has ended");
+    const renewalMinutes = sub.plan_id === START_PACKAGE && !sub.term_months && await startIntroEnabled(this.db) ? Math.max(sub.monthly_minutes,START_MINUTES) : sub.monthly_minutes;
     try {
       const changes = await this.db.batch([
         this.db.prepare(`INSERT INTO subscription_renewals(reference,subscription_id,period_start,created_at)
           VALUES (?1,(SELECT id FROM subscriptions WHERE id=?2 AND status=?3 AND current_period_end=?4
           AND (?5 IS NULL OR EXISTS (SELECT 1 FROM standing_orders WHERE id=?5 AND state IN ('active','past_due')
-            AND (last_refusal_at IS NULL OR last_refusal_at<?6) AND (?6 IS NULL OR last_charge_at IS NULL OR last_charge_at<?6)))),?7,?8)`)
-          .bind(reference, id, sub.status, sub.current_period_end, charge?.keva?.id ?? null, charge?.keva?.confirmedAt ?? null, start, iso(at)),
-        this.db.prepare("UPDATE subscriptions SET current_period_start=?,current_period_end=?,period_number=period_number+1,status=CASE WHEN status='past_due' THEN 'active' ELSE status END,resume_status='active',updated_at=? WHERE id=? AND status=? AND current_period_end=? RETURNING id").bind(start, end, iso(at), id, sub.status, sub.current_period_end),
-        this.grantStatement({ ...sub, current_period_start: start, current_period_end: end, charge_agorot: charge?.amountAgorot, vat_rate: charge?.vatRate }, iso(at)),
+            AND (last_refusal_at IS NULL OR last_refusal_at<?6) AND (?6 IS NULL OR last_charge_at IS NULL OR last_charge_at<?6)
+            AND (?9 IS NULL OR NOT ${serviceCancellationHoldSql("standing_orders.customer_id","standing_orders.id","?9","?10")})))),?7,?8)`)
+          .bind(reference, id, sub.status, sub.current_period_end, charge?.keva?.id ?? null, charge?.keva?.confirmedAt ?? null, start, iso(at),charge?.cancellationObservedAt??null,charge?.cancellationEarliestAt??null),
+        this.db.prepare("UPDATE subscriptions SET current_period_start=?,current_period_end=?,monthly_minutes=?,period_number=period_number+1,status=CASE WHEN status='past_due' THEN 'active' ELSE status END,resume_status='active',updated_at=? WHERE id=? AND status=? AND current_period_end=? RETURNING id").bind(start, end, renewalMinutes, iso(at), id, sub.status, sub.current_period_end),
+        await this.grantStatement({ ...sub, monthly_minutes:renewalMinutes, current_period_start: start, current_period_end: end, charge_agorot: charge?.amountAgorot, vat_rate: charge?.vatRate }, iso(at),charge?.policyAt??charge?.keva?.confirmedAt??iso(at)),
         ...(charge?.statements ?? []),
       ]);
       if (!changes[1].results.length) throw new Error("Subscription status changed");

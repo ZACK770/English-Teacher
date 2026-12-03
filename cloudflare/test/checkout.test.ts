@@ -277,6 +277,8 @@ it("attributes signed purchases to the stored checkout even without a browser an
 });
 beforeEach(async () => {
   db = new SqlD1();
+  // Historical baseline for prior payment/entitlement regression cases.
+  db.sql.exec("UPDATE start_intro_policy SET enabled=0; UPDATE plans SET included_minutes=60 WHERE id='school-step'; UPDATE console_records SET body=json_remove(json_set(body,'$.minutes',60,'$.monthly_minutes',60),'$.first_month_price_ils') WHERE kind='packages' AND id='school-step';");
   env = { DB: db, ADMIN_BEARER_SECRET: "a", NEDARIM_MOSAD_ID: "7019554", NEDARIM_API_KEY: "npk_x", NEDARIM_WEBHOOK_SECRET: "whsec_test", NEDARIM_API_VALID: "valid12345" } as unknown as Env;
   b = new BusinessStore(env.DB);
   await b.save("customers", { name: "Dana", phone: "0500000001", source: "test", preferred_bot: "", notes: "" }, "c1");
@@ -334,6 +336,105 @@ describe("website checkout", () => {
     expect((await req("/v1/portal/checkout/" + o.id + "/keva", { keva_id: "4242" })).status).toBe(200);
     return { o, store: new SubscriptionStore(env.DB, env) };
   }
+
+  it("holds a renewal charged after a recorded cancellation request for reconciliation without renewing or refunding automatically",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o,store}=await monthly();
+    const {recordServiceIntake}=await import("../src/service-intake");
+    vi.setSystemTime(new Date("2026-12-20T10:00:00Z"));
+    db.sql.prepare("INSERT INTO call_customers VALUES ('cancel-call','c1','service','phone',?)").run(new Date().toISOString());
+    const intake=await recordServiceIntake(env.DB,{customerId:"c1",callId:"cancel-call",kind:"cancel_request"});
+    const pending=JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE kind='crm-care' AND id=?").get(intake.id)?.body));
+    expect(pending).toMatchObject({billing_status:"pending_provider_confirmation",cancellation_scope:"single_candidate",cancellation_candidates:[{standing_id:o.subscription.id}]});
+    const providerCalls=calls.length;
+    vi.setSystemTime(new Date("2027-01-03T13:00:00Z"));
+    // Even if a request commits after the webhook's first read, the renewal
+    // transaction refuses to grant a fresh period.
+    await expect(store.recordRenewal(o.id,new Date().toISOString(),"race-guard",{
+      amountAgorot:5900,vatRate:0,keva:{id:o.subscription.id,confirmedAt:"2027-01-03T10:00:00Z"},cancellationObservedAt:"2027-01-03T10:00:00Z"
+    })).rejects.toThrow();
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM subscription_renewals").get()?.n).toBe(0);
+    const renewal={MosadNumber:"7019554",TransactionId:"101",Confirmation:"6",Amount:"59",Currency:"1",KevaId:"4242",TransactionTime:"03/01/2027 12:00"};
+    expect(await (await hook(renewal)).json()).toEqual({review:true});
+    expect(await (await hook(renewal)).json()).toEqual({review:true});
+    expect(calls.length).toBe(providerCalls);
+    expect((await store.get(o.id)).period_number).toBe(1);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM sales_receipts").get()?.n).toBe(1);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues WHERE kind='service_cancellation_charge_review'").get()?.n).toBe(1);
+    expect(JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE id=?").get(intake.id)?.body)).billing_status).toBe("charge_reconciliation_required");
+  });
+  it("does not treat an authenticated earlier charge as a late cancellation charge merely because its webhook was delayed",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o,store}=await monthly();
+    const {recordServiceIntake}=await import("../src/service-intake");
+    vi.setSystemTime(new Date("2027-01-04T13:00:00Z"));
+    db.sql.prepare("INSERT INTO call_customers VALUES ('cancel-later','c1','service','phone',?)").run(new Date().toISOString());
+    await recordServiceIntake(env.DB,{customerId:"c1",callId:"cancel-later",kind:"cancel_request"});
+    const earlier={MosadNumber:"7019554",TransactionId:"101",Confirmation:"6",Amount:"59",Currency:"1",KevaId:"4242",TransactionTime:"03/01/2027 12:00"};
+    expect(await (await hook(earlier)).json()).toMatchObject({paid:true});
+    expect((await store.get(o.id)).period_number).toBe(2);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues WHERE kind='service_cancellation_charge_review'").get()?.n).toBe(0);
+  });
+  it("a verified same-call withdrawal releases only future holds, not pre-withdrawal charge evidence",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o,store}=await monthly();
+    const {recordServiceIntake,withdrawServiceCancellation}=await import("../src/service-intake");
+    const {serviceCancellationHoldSql}=await import("../src/service-cancellation-policy");
+    vi.setSystemTime(new Date("2026-12-20T10:00:00Z"));
+    db.sql.prepare("INSERT INTO call_customers VALUES ('cancel-withdraw','c1','service','phone',?)").run(new Date().toISOString());
+    const input={customerId:"c1",callId:"cancel-withdraw",kind:"cancel_request" as const};
+    const initial=await recordServiceIntake(env.DB,input);
+    vi.setSystemTime(new Date("2026-12-21T10:00:00Z"));
+    expect(await withdrawServiceCancellation(env.DB,input)).toEqual({withdrawn:true});
+    expect(await withdrawServiceCancellation(env.DB,input)).toEqual({withdrawn:true});
+    expect((await recordServiceIntake(env.DB,input)).state).toBe("closed");
+    // Prior transaction remains subject to review; exact later charge is not.
+    const held=(at:string,earliest:string|null)=>db.sql.prepare("SELECT "+serviceCancellationHoldSql("?1","?2","?3","?4")+" AS held").get("c1",o.subscription.id,at,earliest)?.held;
+    expect(held("2026-12-20T11:00:00Z","2026-12-20T11:00:00Z")).toBe(1);
+    expect(held("2027-01-03T11:00:00Z",null)).toBe(1);
+    expect(held("2027-01-03T11:00:00Z","2027-01-03T11:00:00Z")).toBe(0);
+    const renewal={MosadNumber:"7019554",TransactionId:"101",Confirmation:"6",Amount:"59",Currency:"1",KevaId:"4242",TransactionTime:"03/01/2027 12:00"};
+    vi.setSystemTime(new Date("2027-01-03T13:00:00Z"));
+    expect(await (await hook(renewal)).json()).toMatchObject({paid:true});
+    expect((await store.get(o.id)).period_number).toBe(2);
+    expect(JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE id=?").get(initial.id)?.body)).billing_status).toBe("withdrawn");
+  });
+  it("only the owner's explicitly verified scope resolution can release one candidate without releasing another case",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o,store}=await monthly();
+    const other=await store.create("c1","school-pace");
+    db.sql.prepare(`INSERT INTO standing_orders(id,customer_id,package_id,snapshot,monthly_agorot,first_order_id,state,keva_id,entitlement_id,created_at,updated_at)
+      VALUES ('second-standing','c1','school-pace','{}',11900,'synthetic-other','active','4243',?,?,?)`).run(other.id,new Date().toISOString(),new Date().toISOString());
+    const {recordServiceIntake}=await import("../src/service-intake");
+    const {serviceCancellationHoldSql}=await import("../src/service-cancellation-policy");
+    vi.setSystemTime(new Date("2026-12-20T10:00:00Z"));
+    for(const call of ["scope-one","scope-two"]) db.sql.prepare("INSERT INTO call_customers VALUES (?,'c1','service','phone',?)").run(call,new Date().toISOString());
+    const first=await recordServiceIntake(env.DB,{customerId:"c1",callId:"scope-one",kind:"cancel_request"});
+    const resolve=(id:string,targets:string[],extra={})=>worker.fetch(new Request("https://speakcall.app/v1/admin/crm/care/c1",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer a"},body:JSON.stringify({action:"confirm_cancellation_scope",id,targetStandingIds:targets,confirm:true,...extra})}),env);
+    expect((await resolve(first.id,["not-owned"])).status).toBe(409);
+    expect((await resolve(first.id,["second-standing"],{confirm:false})).status).toBe(422);
+    expect((await resolve(first.id,["second-standing"])).status).toBe(200);
+    const held=(standing:string)=>db.sql.prepare("SELECT "+serviceCancellationHoldSql("?1","?2","?3","?3")+" AS held").get("c1",standing,"2027-01-03T11:00:00Z")?.held;
+    expect(held(o.subscription.id)).toBe(0);
+    expect(held("second-standing")).toBe(1);
+    const second=await recordServiceIntake(env.DB,{customerId:"c1",callId:"scope-two",kind:"cancel_request"});
+    expect(held(o.subscription.id)).toBe(1);
+    expect((await resolve(second.id,[],{confirmNone:true})).status).toBe(200);
+    expect(held(o.subscription.id)).toBe(0);
+    expect(held("second-standing")).toBe(1);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM subscription_renewals").get()?.n).toBe(0);
+    expect(db.sql.prepare("SELECT state FROM standing_orders WHERE id='second-standing'").get()?.state).toBe("active");
+  });
+  it("records provider acknowledgment only after the existing confirmed cancellation path succeeds",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o}=await monthly();
+    const {recordServiceIntake}=await import("../src/service-intake");
+    db.sql.prepare("INSERT INTO call_customers VALUES ('cancel-confirm','c1','service','phone',?)").run(new Date().toISOString());
+    const intake=await recordServiceIntake(env.DB,{customerId:"c1",callId:"cancel-confirm",kind:"cancel_request"});
+    expect((await req("/v1/portal/subscriptions/"+o.subscription.id+"/cancel",{})).status).toBe(200);
+    expect(calls.at(-1)).toMatchObject({Action:"DeleteKeva",KevaId:"4242"});
+    expect(JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE id=?").get(intake.id)?.body)).billing_status).toBe("provider_cancellation_acknowledged");
+  });
 
   it("updates the same Keva's locked family price using partial updates and accepts matching renewals without collection issues", async () => {
     const { o, store } = await monthly();
@@ -701,4 +802,83 @@ describe("website checkout", () => {
     delete env.NEDARIM_API_VALID;
     expect((await req("/v1/portal/checkout", { package_id: "school-step" })).status).toBe(503);
   });
+});
+
+describe("approved Start cohort",()=>{
+  it("charges website intro 25 and establishes 59 renewal without exposing a second enrollment",async()=>{
+    const {enableStartIntro}=await import("./start-intro-fixture");
+    enableStartIntro(db.sql);
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
+    db.sql.prepare("UPDATE console_settings SET body=? WHERE id='monthly-grant-policy:v1'").run(JSON.stringify({effective_at:"2026-12-03T00:00:00Z",carry_months:0}));
+    const r=await req("/v1/portal/checkout",{package_id:"school-step"});
+    expect(r.status).toBe(200);
+    const o=await r.json() as any;
+    expect(o).toMatchObject({amount_ils:25,minutes:180,subscription:{monthly_ils:59}});
+    expect(calls.slice(0,2).map(c=>[c.PaymentType,c.Amount])).toEqual([["Ragil","25"],["HK","59"]]);
+    await expect(new PaymentStore(b).create("phone-other","c1","school-step",false,env)).rejects.toThrow();
+    expect((await req("/v1/portal/checkout",{package_id:"school-step"})).status).toBe(200);
+    expect(calls.filter(c=>c.url.includes("CreateTransaction"))).toHaveLength(2);
+    expect((await hook({MosadNumber:"7019554",TransactionId:"10",Confirmation:"5",Amount:"25",Currency:"1",Groupe:"dibura-"+o.id})).status).toBe(200);
+    expect(db.sql.prepare("SELECT state,intro FROM start_intro_quotes").get()).toEqual({state:"paid",intro:1});
+    expect(db.sql.prepare("SELECT amount_ils,minutes,expires_at FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180,expires_at:"2027-01-03T13:00:00.000+00:00"});
+    expect(db.sql.prepare("SELECT price_agorot,monthly_minutes FROM subscriptions").get()).toEqual({price_agorot:5900,monthly_minutes:180});
+  });
+  it("uses a shared atomic cap for paid and reserved across channels, prevents a second same-customer quote, and falls back to regular", async()=>{
+    const {enableStartIntro}=await import("./start-intro-fixture");
+    const {startIntroAvailability,claimStartQuote,releaseUnexposedStartQuote}=await import("../src/start-intro");
+    enableStartIntro(db.sql);
+    for(let i=0;i<50;i++) await b.save("customers",{name:"synthetic",phone:"050"+String(1000000+i)}, "bulk-"+i);
+    for(let i=0;i<49;i++) {
+      expect(await claimStartQuote(env.DB,"bulk-"+i,"quote-"+i)).toEqual({intro:true});
+      if(i%2===0)db.sql.prepare("UPDATE start_intro_quotes SET state='paid' WHERE order_id=?").run("quote-"+i);
+    }
+    expect(await startIntroAvailability(env.DB,"c1")).toEqual({available:true,remaining:1});
+    const [a,bResult]=await Promise.all([claimStartQuote(env.DB,"c1","last-web"),claimStartQuote(env.DB,"bulk-49","last-phone")]);
+    expect([a?.intro,bResult?.intro].filter(Boolean)).toHaveLength(1);
+    expect(await claimStartQuote(env.DB,"c1","double")).toBeNull();
+    expect(await startIntroAvailability(env.DB,"c1")).toMatchObject({available:false,remaining:0});
+    await releaseUnexposedStartQuote(env.DB,a?.intro?"last-web":"last-phone");
+    expect((await startIntroAvailability(env.DB,"c1")).remaining).toBe(1);
+    const next=await claimStartQuote(env.DB,a?.intro?"c1":"bulk-49","new-safe");
+    expect(next).toEqual({intro:true});
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM start_intro_quotes WHERE intro=1 AND state IN ('paid','reserved')").get()).toEqual({n:50});
+  });
+});
+
+it("quotes the regular Start price on phone and web after all introductory places are taken", async () => {
+  const { enableStartIntro } = await import("./start-intro-fixture");
+  enableStartIntro(db.sql);
+  for (let index = 0; index < 50; index++) {
+    const customerId = "previous-buyer-" + index;
+    await b.save("customers", { name: "Synthetic buyer", phone: "050" + String(1000200 + index) }, customerId);
+    db.sql.prepare("INSERT INTO start_intro_quotes VALUES (?, ?, 1, 'paid', datetime('now'))")
+      .run("taken-" + index, customerId);
+  }
+
+  await b.save("customers", { name: "Synthetic phone learner", phone: "0500000002" }, "cap-phone");
+  const phone = await new PaymentStore(b).create("cap-call", "cap-phone", "school-step", false, env);
+  expect(phone.amount_agorot).toBe(5900);
+
+  const response = await req("/v1/portal/checkout", { package_id: "school-step" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ amount_ils: 59, subscription: { monthly_ils: 59 } });
+  expect(calls.slice(0, 2).map(call => [call.PaymentType, call.Amount])).toEqual([["Ragil", "59"], ["HK", "59"]]);
+  expect(db.sql.prepare("SELECT count(*) AS n FROM start_intro_quotes WHERE intro = 1").get()).toEqual({ n: 50 });
+});
+
+it("installs the cohort closed and activates the catalog and cutoff together only at a verified regular price", async () => {
+  const { enableStartIntro } = await import("./start-intro-fixture");
+  expect(db.sql.prepare("SELECT enabled,effective_at FROM start_intro_policy").get()).toEqual({enabled:0,effective_at:null});
+  expect((await b.record("packages","school-step"))?.minutes).toBe(60);
+  db.sql.exec("UPDATE plans SET price_agorot=6100 WHERE id='school-step'");
+  expect(() => enableStartIntro(db.sql)).toThrow("catalog requires review");
+  expect(db.sql.prepare("SELECT enabled,effective_at FROM start_intro_policy").get()).toEqual({enabled:0,effective_at:null});
+  expect((await b.record("packages","school-step"))?.minutes).toBe(60);
+  db.sql.exec("UPDATE plans SET price_agorot=5900 WHERE id='school-step'");
+  enableStartIntro(db.sql);
+  const state = db.sql.prepare("SELECT enabled,effective_at FROM start_intro_policy").get();
+  expect(state).toMatchObject({enabled:1,effective_at:expect.any(String)});
+  expect(await b.record("packages","school-step")).toMatchObject({minutes:180,first_month_price_ils:25});
+  enableStartIntro(db.sql);
+  expect(db.sql.prepare("SELECT enabled,effective_at FROM start_intro_policy").get()).toEqual(state);
 });

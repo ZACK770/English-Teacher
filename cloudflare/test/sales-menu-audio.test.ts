@@ -1,0 +1,162 @@
+import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync,readdirSync} from "node:fs";
+import {URL as FileURL} from "node:url";
+import {BasicTranslator} from "../src/basic";
+import {BusinessStore} from "../src/business";
+import {settings,type Env} from "../src/env";
+import {markPublicSalesMenu,publicPackageForSalesAudio,salesAudioChunks,withPublicSalesGoogleAudio} from "../src/sales-menu-audio";
+import {enableStartIntro} from "./start-intro-fixture";
+import worker from "../src/index";
+
+class DB {
+  sql=new DatabaseSync(":memory:");
+  constructor(){for(const file of readdirSync(new FileURL("../migrations/",import.meta.url)).filter(f=>f.endsWith(".sql")).sort())this.sql.exec(readFileSync(new FileURL("../migrations/"+file,import.meta.url),"utf8"));}
+  prepare(query:string){
+    let args:any[]=[];
+    const statement={bind:(...values:any[])=>{args=values;return statement;},first:async()=>this.sql.prepare(query).get(...args)??null,
+      all:async()=>({results:this.sql.prepare(query).all(...args),success:true}),run:async()=>({success:true,meta:{changes:Number(this.sql.prepare(query).run(...args).changes)}})};
+    return statement;
+  }
+  async batch(statements:any[]){this.sql.exec("BEGIN");try{const result=[];for(const s of statements)result.push(await s.all());this.sql.exec("COMMIT");return result;}catch(e){this.sql.exec("ROLLBACK");throw e;}}
+}
+let db:DB,env:Env,b:BusinessStore;
+let jobs:Promise<unknown>[],ctx:ExecutionContext;
+const pcm=new Uint8Array(3200).fill(1);
+beforeEach(async()=>{
+  db=new DB();jobs=[];ctx={waitUntil:(p:Promise<unknown>)=>jobs.push(p)} as unknown as ExecutionContext;
+  env={DB:db,TLIVR_CALLBACK_SECRET:"synthetic-callback-token",TLIVR_PROJECT_ENABLED:"true",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",
+    TLIVR_ROUTER_CHANNEL:"synthetic-router",PUBLIC_BASE_URL:"https://example.test",SALES_MENU_MODE:"single",SALES_GOOGLE_AUDIO_MODE:"on",
+    NEDARIM_PHONE_ENABLED:"true",NEDARIM_PHONE_TERMINAL:"synthetic",NEDARIM_MOSAD_ID:"7019554",NEDARIM_API_KEY:"synthetic",NEDARIM_WEBHOOK_SECRET:"synthetic",GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"} as unknown as Env;
+  b=new BusinessStore(env.DB);await b.save("customers",{name:"Synthetic caller account",phone:"0500000001"},"synthetic-customer");
+  enableStartIntro(db.sql);
+  vi.spyOn(BasicTranslator.prototype,"speak").mockResolvedValue(pcm);
+});
+afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();db.sql.close();});
+const url=(call:string,params:Record<string,string>={})=>"https://example.test/v1/technoline/ivr/sales?"+new URLSearchParams({
+  key:"synthetic-callback-token",PBXnum:"0765673575",PBXextensionPath:"/3",PBXphone:"0500000001",PBXcallId:call,...params
+});
+async function callback(call:string,params:Record<string,string>={}){
+  const response=await worker.fetch(new Request(url(call,params)),env,ctx);
+  expect(response.status).toBe(200);
+  return response.json() as Promise<Record<string,any>>;
+}
+const count=(table:string)=>Number(db.sql.prepare("SELECT COUNT(*) AS n FROM "+table).get()?.n);
+const googleLink=(data:Record<string,any>)=>data.files.find((f:Record<string,any>)=>f.fileLink?.includes("/sales-audio/"));
+
+describe("protected exact Google public sales audio",()=>{
+  it("normal HTTP /3 cold→warm→signed GET and HEAD, with actual WAV bytes, eligibility and unchanged keys",async()=>{
+    const cold=await callback("cold");
+    expect(cold.name).toBe("isaacSinglePackage");
+    expect(cold.files[0].text).toContain("25 שקלים");
+    expect(cold.files[0].text).toContain("59 שקלים");
+    expect(cold.files[0].text).toContain("180 דקות");
+    expect(cold.files[0].text).toContain("הקישו 1");
+    expect(googleLink(cold)).toBeUndefined();
+    expect(jobs.length).toBeGreaterThan(0);
+    await Promise.all(jobs);
+    const synth=vi.mocked(BasicTranslator.prototype.speak);
+    expect(synth.mock.calls[0]).toEqual([cold.files[0].text,"he-IL","Chirp3-HD-Charon",false]);
+    const warm=await callback("warm");
+    expect(warm.enabledKeys).toBe(cold.enabledKeys);
+    expect(warm.name).toBe(cold.name);
+    const file=googleLink(warm);
+    expect(file).toBeTruthy();
+    expect(file.fileLink).not.toContain("Synthetic");
+    expect(file.fileLink).not.toContain("0500000001");
+    expect(file.fileLink).not.toContain("synthetic-customer");
+    const get=await worker.fetch(new Request(file.fileLink),env,ctx);
+    expect(get.status).toBe(200);
+    expect(get.headers.get("Content-Type")).toBe("audio/wav");
+    expect(get.headers.get("Cache-Control")).toBe("private, no-store");
+    const bytes=new Uint8Array(await get.arrayBuffer());
+    expect(String.fromCharCode(...bytes.subarray(0,4))).toBe("RIFF");
+    expect(new DataView(bytes.buffer).getUint32(24,true)).toBe(8000);
+    expect(bytes.subarray(44)).toEqual(pcm);
+    const head=await worker.fetch(new Request(file.fileLink,{method:"HEAD"}),env,ctx);
+    expect(head.status).toBe(200);expect((await head.arrayBuffer()).byteLength).toBe(0);
+    const changed=file.fileLink.replace(/([a-f0-9])\.wav$/,(_match:string,c:string)=> (c==="a"?"b":"a")+".wav");
+    expect((await worker.fetch(new Request(changed),env,ctx)).status).toBe(404);
+    // IVR diagnostic records must not retain the signed media capability.
+    const log=JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE kind='ivr-events' AND json_extract(body,'$.call_id')='warm'").get()?.body));
+    expect(log.output.files[0]).toMatchObject({source:"cached-google-public-menu"});
+    expect(JSON.stringify(log)).not.toContain("/sales-audio/");
+    vi.useFakeTimers({toFake:["Date"]});
+    vi.setSystemTime(new Date(Date.now()+301000));
+    expect((await worker.fetch(new Request(file.fileLink),env,ctx)).status).toBe(404);
+    expect(count("payment_orders")).toBe(0);
+    expect(count("usage_allocations")).toBe(0);
+  });
+  it("full sales and FAQ routes use the same exact current public menu rendering",async()=>{
+    await callback("full");
+    const full=await callback("full",{isaacSinglePackage:"9"});
+    expect(full.name).toBe("isaacPackage");
+    const text=full.files[0].text;
+    expect(text).toContain("25 שקלים");expect(text).toContain("119 שקלים");expect(text).toContain("199 שקלים");expect(text).toContain("690 שקלים");expect(text).toContain("1490 שקלים");
+    expect(text).toContain("הקישו 5");
+    await Promise.all(jobs);
+    const warmed=await callback("full",{isaacSinglePackage:"9"});
+    expect(warmed.enabledKeys).toBe(full.enabledKeys);
+    expect(googleLink(warmed)).toBeTruthy();
+    await callback("faq");
+    expect((await callback("faq",{isaacSinglePackage:"7"})).name).toBe("isaacSalesFaq");
+    const faq=await callback("faq",{isaacSalesFaq:"1"});
+    expect(faq.name).toBe("isaacSalesFaqBack");
+    expect(faq.files[0].text).toContain("180 דקות");
+    expect(faq.files[0].text).toContain("25 שקלים");
+    await Promise.all(jobs);
+    const faqWarm=await callback("faq",{isaacSalesFaq:"1"});
+    expect(googleLink(faqWarm)).toBeTruthy();
+    expect(faqWarm.enabledKeys).toBe(faq.enabledKeys);
+    expect(count("payment_orders")).toBe(0);
+  });
+  it("long exact menu never truncates the last amount/key; same cache miss only renders once",async()=>{
+    const text=Array.from({length:15},(_,i)=>"מסלול לימוד "+i+" עולה 119 שקלים כולל מע״מ. לבחירה הקישו "+(i+1)+".").join(" ");
+    expect(text.length).toBeGreaterThan(600);
+    const chunks=salesAudioChunks(text);
+    expect(chunks.join(" ")).toBe(text);
+    expect(chunks.every(c=>c.length<=450)).toBe(true);
+    const make=()=>markPublicSalesMenu({type:"simpleMenu",name:"isaacPackage",enabledKeys:"0,1,2,3,4,5,9",files:[{text}]});
+    const results=await Promise.all([withPublicSalesGoogleAudio(make(),env,settings(env),ctx),withPublicSalesGoogleAudio(make(),env,settings(env),ctx)]);
+    expect(results.every(r=>r.files[0].text===text||r.files[0].fileLink?.includes("/sales-audio/"))).toBe(true);
+    await Promise.all(jobs);
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls.map(c=>c[0])).toEqual(chunks);
+    const warm=await withPublicSalesGoogleAudio(make(),env,settings(env),ctx);
+    expect(warm.files[0].fileLink).toContain("/sales-audio/");
+    const differentKeys=markPublicSalesMenu({...make(),enabledKeys:"0,1,2,9"});
+    expect((await withPublicSalesGoogleAudio(differentKeys,env,settings(env))).files[0].text).toBe(text);
+  });
+  it("private payment/outcome text, custom plans, unmarked inputs and outage never render; old links are preserved",async()=>{
+    const privateText="פרטי חשבון פרטיים של לקוח";
+    const before=jobs.length;
+    const privateMenu=markPublicSalesMenu({type:"simpleMenu",name:"isaacPayConfirm",enabledKeys:"0,1",files:[{text:privateText}]});
+    expect((await withPublicSalesGoogleAudio(privateMenu,env,settings(env),ctx)).files[0].text).toBe(privateText);
+    expect((await withPublicSalesGoogleAudio({type:"simpleMenu",name:"isaacPackage",enabledKeys:"0,1",files:[{text:privateText}]},env,settings(env),ctx)).files[0].text).toBe(privateText);
+    expect(publicPackageForSalesAudio({id:"school-step",product:"school",name:"אדם פרטי"})).toBe(false);
+    expect(publicPackageForSalesAudio({id:"private-plan",product:"school",name:"סטארט"})).toBe(false);
+    const fixed=markPublicSalesMenu({type:"simpleMenu",name:"isaacSalesFaq",enabledKeys:"0,1",files:[{fileLink:"https://example.test/reviewed.wav",fileName:"reviewed"}]});
+    expect((await withPublicSalesGoogleAudio(fixed,env,settings(env),ctx)).files).toEqual(fixed.files);
+    expect(jobs.length).toBe(before);
+    vi.mocked(BasicTranslator.prototype.speak).mockRejectedValue(new Error("Google unavailable"));
+    const cold=await callback("outage");
+    await Promise.all(jobs);
+    expect(count("narration_audio")).toBe(0);
+    expect((await callback("still-outage")).files[0].text).toBe(cold.files[0].text);
+  });
+  it("a changed current price or eligibility gets new exact text, never stale cached audio",async()=>{
+    const cold=await callback("offer-before");await Promise.all(jobs);
+    expect(googleLink(await callback("offer-warm"))).toBeTruthy();
+    // Exhaust the new cohort with synthetic reservations, not payment events.
+    for(let i=0;i<50;i++){
+      const c="cohort-"+i;
+      db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)").run(c,"2026-12-03","2026-12-03");
+      db.sql.prepare("INSERT INTO start_intro_quotes(order_id,customer_id,intro,state,created_at) VALUES (?,?,1,'reserved',?)").run("q-"+i,c,"2026-12-03");
+    }
+    const regular=await callback("offer-exhausted");
+    expect(regular.files[0].text).not.toContain("25 שקלים");
+    expect(regular.files[0].text).toContain("59 שקלים");
+    expect(googleLink(regular)).toBeUndefined();
+    await Promise.all(jobs);
+    expect(googleLink(await callback("regular-warm"))).toBeTruthy();
+  });
+});

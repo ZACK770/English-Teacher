@@ -1,4 +1,5 @@
-﻿import { type Env, HttpError } from "./env";
+﻿import { confirmServiceCancellationScope } from "./service-cancellation-policy";
+import { type Env, HttpError } from "./env";
 
 export interface CareItem {
   id: string;
@@ -11,8 +12,12 @@ export interface CareItem {
   outcome?: string;
 }
 
-export async function saveCare(request: Request, env: Env, customer: string, by: string, items: CareItem[]) {
+export async function saveCare(request: Request, env: Env, customer: string, by: string, items: CareItem[], role?:string) {
   const input = await request.json() as Record<string, unknown>;
+  if(input.action==="confirm_cancellation_scope"){
+    if(role!=="owner")throw new HttpError(403,"רק בעל החשבון רשאי לאשר היקף ביטול לאחר בירור.");
+    return confirmServiceCancellationScope(env.DB,{caseId:String(input.id??""),customerId:customer,targetStandingIds:input.targetStandingIds,actor:by,confirmed:input.confirm,confirmNone:input.confirmNone});
+  }
   const title = String(input.title || "").trim();
   const due = String(input.due || "");
   const validDay = /^\d{4}-\d{2}-\d{2}$/.test(due) && Number.isFinite(Date.parse(due)) && new Date(due).toISOString().startsWith(due);

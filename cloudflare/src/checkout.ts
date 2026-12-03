@@ -1,3 +1,5 @@
+import { cancellationChargeConflict, acknowledgeServiceCancellation } from "./service-cancellation-policy";
+import { START_PACKAGE, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, startIntroEnabled } from "./start-intro";
 import { z } from "zod";
 import { conversion } from "./analytics";
 import { BusinessStore, PackageSchema } from "./business";
@@ -88,7 +90,17 @@ export class CheckoutStore {
     if (unfinished) return this.view(unfinished.id, customerId);
     const orderId = randomHex(16);
     const subscriptionId = terms.monthly ? randomHex(16) : null;
-    const amount = agorot(terms.now);
+    let amount = agorot(terms.now);
+    const startMonthly = !!subscriptionId && await startIntroEnabled(this.db);
+    let intro = false;
+    if (startMonthly) {
+      if (packageId === START_PACKAGE && (pkg.price_ils !== START_RENEWAL_PRICE || pkg.minutes !== START_MINUTES)) throw new HttpError(503,"המסלול עדיין לא זמין.");
+      const quote = await claimStartQuote(this.db,customerId,orderId,packageId);
+      if (!quote) throw new HttpError(409,"בקשת רכישה קודמת נמצאת בבדיקה. אין לשלם שוב לפני בירור.");
+      intro = quote.intro;
+      if (intro) amount = START_INTRO_PRICE*100;
+    }
+    try {
     const payer = { FirstName: String(customer.name ?? "").slice(0, 50), Phone: String(customer.phone ?? "").replace(/\D/g, "").slice(0, 20) };
     const charge = await createTransaction(env, {
       ...payer, PaymentType: "Ragil", Amount: String(amount / 100), Tashlumim: String(terms.installments),
@@ -106,7 +118,7 @@ export class CheckoutStore {
     const statements = [
       this.db.prepare(
         "INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at,channel,installments,provider_ref,subscription_id) VALUES (?,?,?,?,?,?,?,'issued',?,?,'web',?,?,?)",
-      ).bind(orderId, "web-" + orderId, customerId, packageId, JSON.stringify({ ...pkg, guarantee_domain: domain }), amount, vat, now, now, terms.installments, charge, subscriptionId),
+      ).bind(orderId, "web-" + orderId, customerId, packageId, JSON.stringify({ ...pkg, guarantee_domain: domain, ...(intro ? { start_intro:true } : {}) }), amount, vat, now, now, terms.installments, charge, subscriptionId),
     ];
     if (subscriptionId) {
       statements.push(this.db.prepare(
@@ -114,6 +126,10 @@ export class CheckoutStore {
       ).bind(subscriptionId, customerId, packageId, JSON.stringify(pkg), agorot(terms.monthly), orderId, keva, now, now));
     }
     await this.db.batch(statements);
+    } catch (error) {
+      if (startMonthly) await releaseUnexposedStartQuote(this.db,orderId);
+      throw error;
+    }
     await this.business.audit("payment:web_checkout", orderId);
     return this.view(orderId, customerId);
   }
@@ -130,7 +146,7 @@ export class CheckoutStore {
       throw new HttpError(409, "בקשת רכישה קודמת נמצאת בבדיקה. אין לשלם שוב לפני בירור.");
     }
     return {
-      id: order.id, state: order.state, package_id: order.package_id, package_name: customerPackageName(pkg.name), minutes: pkg.minutes, validity_days: pkg.validity_days,
+      id: order.id, state: order.state, package_id: order.package_id, package_name: customerPackageName(pkg.name), minutes: pkg.minutes, validity_days: pkg.validity_days, billing: pkg.billing, duration_months: pkg.duration_months ?? null,
       amount_ils: order.amount_agorot / 100, installments: order.installments,
       subscription: sub ? { id: sub.id, state: sub.state, monthly_ils: sub.monthly_agorot / 100, next_date: sub.next_date ?? standingOrderStart(new Date(sub.created_at)).StartFrom, ...(sub.state==="pending"&&sub.keva_id?{verify_keva_id:sub.keva_id}:{}) } : null,
       steps, iframe_url: IFRAME_URL + "?Picture=Hide" + (order.installments > 1 ? "&MaxPayments=" + order.installments : ""),
@@ -265,6 +281,13 @@ export class CheckoutStore {
     const expected = await subscriptions.renewalAmount(sub.entitlement_id);
     const now = nowIso();
     const confirmedAt = providerTime(data.TransactionTime);
+    const chargedAt = confirmedAt || providerDay(data.TransactionTime) || now;
+    const dayOnly=providerDay(data.TransactionTime);
+    const cancellationObservedAt=confirmedAt || (dayOnly?providerTime(String(data.TransactionTime)+" 23:59:59"):"") || now;
+    const cancellationEarliestAt=confirmedAt || (dayOnly?providerTime(String(data.TransactionTime)+" 00:00:00"):"") || null;
+    const checkCancellation=()=>cancellationChargeConflict(this.db,{customerId:sub.customer_id,standingId:sub.id,firstOrderId:sub.first_order_id,
+      transactionId,amountAgorot:amount,chargedAt:cancellationObservedAt,earliestAt:cancellationEarliestAt,confirmedAt,now});
+    if (await checkCancellation()) return {review:true};
     if (sub.state === "cancelled") throw new Error("Subscription is not renewable");
     if ((sub.last_refusal_at && (!confirmedAt || confirmedAt <= sub.last_refusal_at)) ||
       (confirmedAt && sub.last_charge_at && confirmedAt <= sub.last_charge_at)) {
@@ -273,7 +296,6 @@ export class CheckoutStore {
         .bind(id, sub.first_order_id, "keva_charge_review", `חיוב הוראת קבע דורש שיוך לתקופה: עסקה ${transactionId}, ${amount / 100} ₪. יש לאמת מול נדרים פלוס.`, now).run();
       return { review: true };
     }
-    const chargedAt = confirmedAt || providerDay(data.TransactionTime) || now;
     const initial=await this.db.prepare("SELECT created_at,updated_at,channel FROM payment_orders WHERE id=?").bind(sub.first_order_id).first<Record<string,any>>();
     let webEarly=false;
     if(initial?.channel==="web"&&!await this.db.prepare("SELECT 1 FROM subscription_renewals WHERE subscription_id=? LIMIT 1").bind(sub.entitlement_id).first()){
@@ -291,12 +313,17 @@ export class CheckoutStore {
     const nextDate=initial?.channel==="web"
       ? suppliedNext>chargedDay?String(data.NextDate):webEarly&&providerDay(sub.next_date)>chargedDay?sub.next_date:standingOrderStart(new Date(chargedAt)).StartFrom
       : ddmmyyyy(new Date(Date.now()+30*86400_000));
-    const renewed = await subscriptions.recordRenewal(sub.entitlement_id, now, reference, { amountAgorot: amount, vatRate: (await this.business.economics()).vat_rate,
-      keva: { id: sub.id, confirmedAt: confirmedAt || null }, statements: [
+    let renewed:Record<string,any>;
+    try { renewed = await subscriptions.recordRenewal(sub.entitlement_id, now, reference, { amountAgorot: amount, vatRate: (await this.business.economics()).vat_rate,
+      policyAt:chargedAt,cancellationObservedAt,cancellationEarliestAt, keva: { id: sub.id, confirmedAt: confirmedAt || null }, statements: [
       ...(amount === expected ? [] : [this.db.prepare("INSERT OR IGNORE INTO payment_issues(id,order_id,kind,message,created_at) VALUES (?,?,?,?,?)").bind((await sha256Hex("subscription_amount_difference:" + reference)).slice(0, 32), sub.first_order_id, "subscription_amount_difference", `הפרש גבייה במנוי: נדרש ${expected / 100} ₪, חויב ${amount / 100} ₪, יתרה להסדרה ${(expected - amount) / 100} ₪`, now)]),
       this.db.prepare("UPDATE standing_orders SET state='active',last_charge_at=?,last_refusal_at=NULL,next_date=?,updated_at=? WHERE id=?").bind(chargedAt, nextDate, now, sub.id),
       this.db.prepare("INSERT INTO console_audit(action,entity_id,created_at) VALUES (?,?,?)").bind("payment:keva_charge", sub.id, now),
-    ] });
+    ] }); } catch(error) {
+      // A request committed between the first read and the renewal batch.
+      if(await checkCancellation())return {review:true};
+      throw error;
+    }
     const receipt = await this.db.prepare("SELECT r.id FROM subscription_renewals n JOIN sales_receipts r ON r.reference='subscription:'||n.subscription_id||':'||n.period_start WHERE n.reference=?").bind(reference).first<{ id: string }>();
     return { paid: true, receipt_id: receipt?.id, customer_id: sub.customer_id, subscription_id: renewed.id };
   }
@@ -362,6 +389,7 @@ export class CheckoutStore {
     if (!sub) throw new HttpError(404, "המנוי לא נמצא.");
     if (sub.state === "cancelled") {
       if (sub.entitlement_id) await new SubscriptionStore(this.db).cancel(sub.entitlement_id);
+      await acknowledgeServiceCancellation(this.db,customerId,sub.id,nowIso());
       return { cancelled: true };
     }
     if (!sub.keva_id) throw new HttpError(409, "הוראת הקבע עוד לא הוקמה. אם בוצע חיוב, אפשר לפנות אלינו לביטול ידני.");
@@ -373,6 +401,7 @@ export class CheckoutStore {
     if (sub.entitlement_id) await new SubscriptionStore(this.db).cancel(sub.entitlement_id, now);
     await this.db.prepare("UPDATE standing_orders SET state='cancelled',cancelled_at=?,updated_at=? WHERE id=?").bind(now, now, sub.id).run();
     await this.business.audit("payment:keva_cancelled", sub.id);
+    await acknowledgeServiceCancellation(this.db,customerId,sub.id,now);
     return { cancelled: true };
   }
 

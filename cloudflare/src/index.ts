@@ -1,3 +1,4 @@
+import { salesGoogleAudioDownload } from "./sales-menu-audio";
 import { menuNarrationPreview, processMenuPreviewQueue } from "./ivr-menu-preview";
 import { directLab } from "./nedarim-direct-lab";
 import { type Env, bearer, secureEqual, settings, HttpError } from "./env";
@@ -13,6 +14,7 @@ import { syncCrm } from "./crm";
 import { cleanupCallbackQuota, dispatchCallbacks, submitCallback } from "./callbacks";
 import { selectSalesOffers } from "./sales-offer";
 import { isPhonePromotionPackage } from "./sales-offer-product";
+import { startIntroAvailability, START_PACKAGE, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES } from "./start-intro";
 import { learnerVoice } from "./learner";
 import { cleanupPortalAuth, phoneAuthStatus, portalAuth } from "./portal-auth";
 import { legalBasePath, legalPageForPath } from "../../src/legalRoutes";
@@ -76,6 +78,8 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
   if (path.startsWith("/v1/technoline/ivr/")) {
     return Response.json(await handleCallback(request, await withRuntimeSettings(env), s, path.slice("/v1/technoline/ivr/".length), ctx));
   }
+  const generalSalesAudio=path.match(/^\/v1\/technoline\/sales-audio\/(sales-google-[a-f0-9]{64})\/([a-f0-9]{64})\/(\d{1,12})\/([a-f0-9]{64})\.wav$/);
+  if(generalSalesAudio&&["GET","HEAD"].includes(request.method))return salesGoogleAudioDownload(request,env,generalSalesAudio[1],generalSalesAudio[2],generalSalesAudio[3],generalSalesAudio[4]);
   const narration = path.match(/^\/v1\/technoline\/narrations\/([^/]+)\/([a-f0-9]{64})\.wav$/);
   if (narration && request.method === "GET") return publicNarration(env, decodeURIComponent(narration[1]), narration[2]);
   if (path === "/v1/payments/nedarim/webhook" && request.method === "POST") return Response.json(await handleWebhook(request, env));
@@ -124,12 +128,20 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
   }
   if (path === "/v1/public/callback" && request.method === "POST") return submitCallback(request, env);
   if (path === "/v1/public/packages" && request.method === "GET") {
+    // A public visitor is not individually eligible. Expose only the terms
+    // of an actually available cohort, never a guessed remaining count.
+    const intro = await startIntroAvailability(env.DB, "anonymous-public").catch(() => null);
     const items = (await new BusinessStore(env.DB).list("packages")).filter(p => !isPhonePromotionPackage(p.id) && p.active && p.product === "school").map(p => ({
       id: p.id, name: p.name, price_ils: p.price_ils, billing: p.billing, duration_months: p.duration_months,
       sessions_per_week: p.sessions_per_week ?? 7, tagline: p.tagline, recommended: p.recommended,
       max_payments: p.max_payments ?? 1, phone_enabled: p.phone_enabled,
+      minutes: p.minutes, monthly_minutes: p.monthly_minutes, validity_days: p.validity_days,
+      annual_price_ils: p.annual_price_ils, anchor_price_ils: p.anchor_price_ils, automated_purchase: p.automated_purchase,
+      ...(intro && intro.remaining > 0 && p.id === START_PACKAGE && p.billing === "monthly" && p.price_ils === START_RENEWAL_PRICE &&
+        p.minutes === START_MINUTES && p.monthly_minutes === START_MINUTES && p.first_month_price_ils === START_INTRO_PRICE
+        ? {first_month_price_ils: START_INTRO_PRICE} : {}),
     }));
-    return Response.json({ items });
+    return Response.json({ items }, {headers:{"Cache-Control":"no-store"}});
   }
   const turn = path.match(/^\/v1\/bots\/([a-z][a-z0-9-]{1,62})\/turn$/);
   if (turn && request.method === "POST") return webTurn(request, env, s, turn[1]);

@@ -1,4 +1,8 @@
 import { TutorSession } from "./session";
+import { ServiceVoiceSession } from "./service-voice-session";
+import { consumeServiceVoiceAdmission } from "./service-voice-admission";
+import { parseStartFrame, transferCommand } from "./technoline";
+import { extensionPath } from "./env";
 import { type Env, settings, randomHex, secureEqual } from "./env";
 import { pilotLog } from "./pbx-pilot-log";
 import { controlsFromSettings } from "./controls";
@@ -26,7 +30,7 @@ const GOOGLE_KEY = "pilot-google-tts-key";
 const settingsHeaders = { "Cache-Control": "no-store" };
 
 export class CallSession {
-  private session: TutorSession | null = null;
+  private session: TutorSession | ServiceVoiceSession | null = null;
   private pilotPending = false;
   private browserTrial = false;
 
@@ -457,25 +461,53 @@ export class CallSession {
         return;
       }
       trace("start_received");
-      const session = new TutorSession(server, callEnv, s, this.ctx.id.toString(), request.headers.get("Authorization"), undefined, cascade);
-      this.session = session;
-      this.ctx.waitUntil(session.run(event.data, profile, shared).catch(() => {
-        try { server.close(1011, "Call failed"); } catch { /* peer closed */ }
-      }).finally(() => { this.session = null; }));
+      const raw = event.data;
+      // Resolve a server-issued service admission before constructing a tutor.
+      // Buffer subsequent frames behind this short routing promise so no
+      // audio or close event is raced into the wrong persona/session.
+      const newTutor = () => new TutorSession(server, callEnv, s, this.ctx.id.toString(), request.headers.get("Authorization"), undefined, cascade);
+      const sharedSession = async () => {
+        const start = parseStartFrame(raw, s.routerChannels);
+        const choice = await consumeServiceVoiceAdmission(callEnv, start);
+        if (expired) return null;
+        if (choice.kind === "none") return newTutor();
+        const base = choice.kind === "accepted" ? choice.admission.base : choice.base;
+        if (!s.systems.some(system => system.base === base)) {
+          server.close(1008, "Invalid service route");
+          return null;
+        }
+        if (choice.kind === "denied") {
+          server.send(transferCommand(extensionPath(base, "/4")));
+          server.close(1000, "service unavailable");
+          return null;
+        }
+        return new ServiceVoiceSession(server, callEnv, s, this.ctx.id.toString(), start, choice.admission);
+      };
+      const ready = shared && !isPilot
+        ? sharedSession().then(session => this.session = expired ? null : session)
+        : Promise.resolve(this.session = newTutor());
+      // The lifecycle below closes the transport on admission failure. A
+      // rejected independent input queue must not escape the request.
+      incoming = ready.then(() => {}, () => {});
+      this.ctx.waitUntil(ready.then(session=>session?.run(raw,profile,shared)).catch(()=>{
+        try { server.close(1011,"Call failed"); } catch { /* peer closed */ }
+      }).finally(()=>{this.session=null;}));
     });
     server.addEventListener("close", event => {
       clearTimeout(timeout);
       trace("socket_closed", { code: event.code, start_received: started });
       if (expired) return;
       if (isPilot && !started) this.pilotPending = false;
-      else this.session?.pbxClosed(event);
+      else if(this.session)this.session.pbxClosed(event);
+      else expired=true;
     });
     server.addEventListener("error", () => {
       clearTimeout(timeout);
       trace("socket_error", { start_received: started });
       if (expired) return;
       if (isPilot && !started) this.pilotPending = false;
-      else this.session?.stop("pbx_transport_error", true);
+      else if(this.session)this.session.stop("pbx_transport_error",true);
+      else expired=true;
     });
     return new Response(null, { status: 101, webSocket: client });
   }

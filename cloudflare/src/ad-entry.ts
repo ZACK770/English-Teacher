@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { schoolFaqCatalog, schoolFaqPrompt, schoolPlanPrice, type SchoolFaq } from "./school-faq";
+import { schoolFaqCatalog, schoolFaqPrompt, type SchoolFaq } from "./school-faq";
+import { startIntroAvailability, START_PACKAGE, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, START_INTRO_CAP } from "./start-intro";
+import { planMinutesText, vatPrice } from "../../src/planPresentation";
 import { BusinessStore } from "./business";
 import { type Env, nowIso, randomHex, sha256Hex, type Settings } from "./env";
 import { enqueueLessonCallback, followupLessonTime, SPEAKCALL_PHONE, tomorrowAt } from "./callbacks";
@@ -15,11 +17,11 @@ export const SALES_SITE = "https://speakool.net";
 export const SALES_SENDER = "noreply@speakcall.app";
 
 export const SALES_PLANS = {
-  "school-step": { name: "סטארט", price: "59 ש\"ח לחודש" },
-  "school-pace": { name: "סמול טוק", price: "119 ש\"ח לחודש" },
-  "school-fluent": { name: "פרו", price: "199 ש\"ח לחודש" },
-  "school-foundations": { name: "מקס", price: "690 ש\"ח" },
-  "school-mastery": { name: "מאסטר", price: "1,490 ש\"ח" },
+  "school-step": { name: "סטארט" },
+  "school-pace": { name: "סמול טוק" },
+  "school-fluent": { name: "פרו" },
+  "school-foundations": { name: "מקס" },
+  "school-mastery": { name: "מאסטר" },
 } as const;
 type PlanId = keyof typeof SALES_PLANS;
 const PLAN_IDS = Object.keys(SALES_PLANS) as [PlanId, ...PlanId[]];
@@ -92,7 +94,7 @@ export const AD_EMAIL_GUIDANCE = '- Do not offer to email the lesson summary or 
 
 export function adRuntimeContext(context: Record<string, any>, sceneLeads = false, nameKnown = false, trial = false, faq?: SchoolFaq): string {
   if (context.entry !== "ad") return "";
-  const plans = faq ? schoolFaqPrompt(faq) : (Object.entries(SALES_PLANS) as [PlanId, { name: string; price: string }][]).map(([id, p]) => `${p.name} (${id}): ${p.price}`).join("; ");
+  const plans = faq ? schoolFaqPrompt(faq) : "No verified public prices available; direct to speakool.net and do not quote any price";
   if (trial) return [
     "Ad trial flow: start practice immediately with one achievable exchange. Never ask for name, level or other intake details. Adapt the difficulty from real answers; save level only if volunteered or explicitly changed (goal other unless volunteered).",
     "- Call start_ad_practice once after the first actual English-practice response, never during intake.",
@@ -115,7 +117,7 @@ export function adRuntimeContext(context: Record<string, any>, sceneLeads = fals
     PHONE_TUTOR_PITCH,
     `- If asked about pricing, answer briefly and recommend at most one relevant plan with its price and one reason to subscribe: ${plans}. All plans are at speakool.net. Do not announce a session length or assume free minutes remain.`,
     "- At the end, you may invite them to keep practising (one reason tied to what the caller just practised or their stated goal). Never quote a price unless asked. A concise invitation to continue progress is better than another drill or a long sales monologue. Only if the learner asks for a payment link by email or SMS, call request_payment_link for that channel. Never claim an SMS was already sent.",
-    "- Never offer a discounted first month, a 29 shekel price, a free trial that requires a credit card, or any price or benefit not listed here. Do not pressure; one offer is enough.",
+    "- Never offer a discounted first month unless the grounded application FAQ has verified the current offer and eligibility. Never invent any price, a free trial that requires a credit card, or a benefit not listed here. Do not pressure; one offer is enough.",
     "- Say goodbye once and call end_session.",
   ].join("\n");
 }
@@ -307,7 +309,17 @@ export async function recordSalesTool(b: BusinessStore, customerId: string, call
     const record = await b.record("packages", parsed.data.plan_id);
     const plan = schoolFaqCatalog(record ? [{...record, id: parsed.data.plan_id}] : [], false).plans[0];
     if (!plan) return false;
-    const sent = parsed.data.channel === "email" && await sendMail(mail, email, `קישור להצטרפות למסלול ${plan.name} בספיקול`, ["שלום מספיקול,", `זה הקישור שביקשו מאיתנו לשלוח להצטרפות למסלול ${plan.name} (${schoolPlanPrice(plan)}):`, link, "אם יש שאלה, אפשר פשוט לענות למייל או להתקשר."]);
+    // A requested link is not a reservation. Never promise an introductory
+    // amount from metadata alone; checkout must determine the frozen charge.
+    const introEligible = parsed.data.channel === "email" && plan.id === START_PACKAGE && plan.billing === "monthly" &&
+      plan.price_ils === START_RENEWAL_PRICE && plan.minutes === START_MINUTES && record?.monthly_minutes === START_MINUTES &&
+      record?.first_month_price_ils === START_INTRO_PRICE && (await startIntroAvailability(b.db,customerId).catch(()=>null))?.available === true;
+    const period = plan.billing === "monthly" ? " לחודש" : plan.duration_months ? ` בסך הכול ל־${plan.duration_months} חודשים` : " ברכישה חד־פעמית";
+    const lines = ["שלום מספיקול,", `זה הקישור שביקשו מאיתנו לשלוח להצטרפות למסלול ${plan.name}:`,
+      `${vatPrice(plan.price_ils)}${period}. ${planMinutesText(plan)}.`,
+      ...(introEligible ? [`ל־${START_INTRO_CAP} המצטרפים החדשים הראשונים הזכאים, החודש הראשון עשוי לעלות ${vatPrice(START_INTRO_PRICE)}, ולאחר מכן ${vatPrice(START_RENEWAL_PRICE)} לחודש. ${START_MINUTES} דקות בכל חודש, גם בחודש הראשון וגם בהמשך. ההטבה בכפוף לזכאות ולזמינות בעת ההצטרפות; המחיר הסופי יוצג לפני התשלום.`] : []),
+      link, "אם יש שאלה, אפשר פשוט לענות למייל או להתקשר."];
+    const sent = parsed.data.channel === "email" && await sendMail(mail, email, `קישור להצטרפות למסלול ${plan.name} בספיקול`, lines);
     await b.save(SALES_FOLLOWUPS, { ...base, type: "payment_link", ...parsed.data, ...(parsed.data.channel === "email" ? { email } : {}), link, status: sent ? "sent" : "pending" });
     return true;
   }

@@ -43,6 +43,8 @@ const receipts = () => db.sql.prepare("SELECT * FROM sales_receipts ORDER BY exp
 beforeEach(async () => {
   vi.useFakeTimers(); date(at);
   db = new SqlD1();
+  // Historical baseline for prior payment/entitlement regression cases.
+  db.sql.exec("UPDATE start_intro_policy SET enabled=0; UPDATE plans SET included_minutes=60 WHERE id='school-step'; UPDATE console_records SET body=json_remove(json_set(body,'$.minutes',60,'$.monthly_minutes',60),'$.first_month_price_ils') WHERE kind='packages' AND id='school-step';");
   store = new SubscriptionStore(db as unknown as D1Database);
   b = new BusinessStore(db as unknown as D1Database);
   await b.save("customers", { name: "Owner", phone: "0501111111" }, "owner");
@@ -341,4 +343,36 @@ describe("subscription promises against production SQL", () => {
       expect(legacy.prepare("SELECT price_agorot FROM subscriptions WHERE id='legacy-sub'").get()?.price_agorot).toBe(5900);
     } finally { legacy.close(); }
   });
+});
+
+it("keeps existing Start paid period unchanged and grants 180 only at next renewal, retaining locked price",async()=>{
+  const sub=await store.create("owner","school-step",at);
+  expect(sub.monthly_minutes).toBe(60);
+  const {enableStartIntro}=await import("./start-intro-fixture");
+  enableStartIntro(db.sql);
+  expect((await store.get(sub.id)).monthly_minutes).toBe(60);
+  expect(receipts()[0].minutes).toBe(60);
+  expect(await b.activeSchoolPackage("owner",at)).toMatchObject({monthly_minutes:60});
+  await store.recordRenewal(sub.id,addMonths(at,1),"intro-policy-renewal",{amountAgorot:5900,vatRate:0});
+  expect((await store.get(sub.id))).toMatchObject({monthly_minutes:180,price_agorot:5900});
+  expect(receipts().map(r=>[r.minutes,r.amount_ils])).toEqual([[60,0],[180,59]]);
+  expect(await b.activeSchoolPackage("owner",addMonths(at,1))).toMatchObject({monthly_minutes:180});
+  await store.recordRenewal(sub.id,addMonths(at,1),"intro-policy-renewal",{amountAgorot:5900,vatRate:0});
+  expect(receipts()).toHaveLength(2);
+});
+
+it("resets only prospective monthly grants at their paid end, preserving prior paid rollover promises", async()=>{
+  const cutoff="2026-02-01T00:00:00.000+00:00";
+  db.sql.prepare("UPDATE console_settings SET body=? WHERE id='monthly-grant-policy:v1'").run(JSON.stringify({effective_at:cutoff,carry_months:0}));
+  const old=await store.create("owner","school-step",at);
+  const prior=receipts()[0];
+  expect(prior.expires_at).toBe(addMonths(at,2));
+  await store.recordRenewal(old.id,cutoff,"after-cutover");
+  const grants=receipts();
+  expect(grants).toHaveLength(2);
+  expect(grants.find(r=>r.id===prior.id)).toEqual(prior);
+  expect(grants.find(r=>r.valid_from===cutoff)?.expires_at).toBe(addMonths(cutoff,1));
+  date(addMonths(cutoff,1));
+  expect((await store.summary("owner"))[0].rollover_minutes).toBe(0);
+  expect((await b.reserveCall("owner","teacher","after-expiry",60)).mode).toBe("blocked");
 });

@@ -1,3 +1,5 @@
+import { markPublicSalesMenu,carryPublicSalesMenu,publicPackageForSalesAudio } from "./sales-menu-audio";
+import { START_PACKAGE, START_INTRO_CAP, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, isStartIntroOrder, startIntroAvailability, startIntroEnabled, cancelExpiredStartSelections } from "./start-intro";
 import { BusinessStore, PackageSchema } from "./business";
 import { purchaseAttribution } from "./analytics";
 import { CheckoutStore } from "./checkout";
@@ -9,7 +11,7 @@ import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge, guardPhoneKeva
 import { visiblePhone } from "./phone";
 import { withFailureRecording } from "./phone-audio";
 import { notifyPhonePaymentRefusal } from "./payment-refusal-voice";
-import { boundSalesOffer, isSalesOfferPackage, phoneFirstPrice, recordedOfferMenu, salesOfferTerms } from "./sales-offer-product";
+import { boundSalesOffer, isSalesOfferPackage, isPhonePromotionPackage, phoneFirstPrice, recordedOfferMenu, salesOfferTerms } from "./sales-offer-product";
 import { HANUKKAH_DETAILS, HANUKKAH_INSTALLMENTS, HANUKKAH_PACKAGE, HANUKKAH_PAYMENT_COUNT, HANUKKAH_TERM_MONTHS, HANUKKAH_TOTAL, MONTH_AD, MONTH_DETAILS, PROMOTION_SUCCESS } from "./phone-promotion-copy";
 import { subscriptionCancellationResponse } from "./subscription-cancel";
 import { canPurchaseAutomatically } from "../../src/pricing";
@@ -24,7 +26,7 @@ export const TERMS_STEP_TEXT = "המשך התהליך מהווה הסכמה לת
 export const TERMS_TEXT = `תקנון המנוי, בקצרה.
 המנויים החודשיים, סטארט, סמול טוק ופרו, מתחדשים מדי חודש בהוראת קבע באשראי, ואפשר לבטל בכל עת, בלי התחייבות.
 מסלול מקס לחצי שנה ומסלול מאסטר לשנה משולמים מראש, בתשלום אחד או בתשלומים.
-כדי לשמור על שיעורים איכותיים וזמינים לכולם, לכל מנוי יש היקף שיחה חודשי: בסטארט עד 60 דקות בחודש, בסמול טוק עד 200, בפרו עד 300, ובמקס ובמאסטר עד 150 דקות בחודש.
+לכל מנוי יש היקף שיחה חודשי לפי המסלול שנבחר.
 התשלום מאובטח ומתבצע דרך נדרים פלוס.
 לשאלות, לעזרה או לביטול, צוות השירות שלנו תמיד כאן בשבילכם.
 `;
@@ -328,7 +330,7 @@ export class PaymentStore {
     if (existing) {
       if (existing.customer_id !== customerId) throw new Error("Customer mismatch");
       if (existing.state === "cancelled" && existing.package_id === packageId && salesOffer &&
-          (JSON.parse(existing.snapshot).promotion_month === true) === dedicatedMonth) {
+          (JSON.parse(existing.snapshot).promotion_month === true) === dedicatedMonth && !await startIntroEnabled(this.db)) {
         const block = await this.monthlyEnrollmentBlock(customerId);
         if (block) throw new ExistingMonthlyEnrollmentError(block);
         await this.db.prepare("UPDATE payment_orders SET state='selected',updated_at=? WHERE id=? AND state='cancelled'")
@@ -337,6 +339,8 @@ export class PaymentStore {
       }
       return existing;
     }
+    const introEnabled = await startIntroEnabled(this.db);
+    if (salesOffer && introEnabled) throw new Error("The previous offer has ended");
     if (packageId === HANUKKAH_PACKAGE && await this.db.prepare(`SELECT 1 FROM payment_issues i
       JOIN payment_orders o ON o.id=i.order_id WHERE o.customer_id=? AND o.package_id=?
       AND i.kind LIKE 'hanukkah_installments%' AND i.status='open'`).bind(customerId, packageId).first()) {
@@ -348,14 +352,24 @@ export class PaymentStore {
     const pkg = PackageSchema.parse(body);
     if (!(allowHidden ? canPurchaseAutomatically(pkg) : canPurchaseByPhone(pkg))) throw new Error("ההצטרפות למסלול זה דרך נציג");
     if (!pkg.active || (!allowHidden && !pkg.phone_enabled)) throw new Error("Inactive package");
-    const amount = agorot(phoneFirstPrice(packageId, pkg));
+    let amount = agorot(phoneFirstPrice(packageId, pkg));
     const orderId = randomHex(16);
     const now = nowIso();
     const monthly = !allowHidden && pkg.billing === "monthly";
     const phone = monthly ? visiblePhone(customer.phone) : "";
     if (monthly && !phone) throw new Error("A recognized phone is required");
+    if (monthly && introEnabled) await cancelExpiredStartSelections(this.db);
     const block = monthly && await this.monthlyEnrollmentBlock(customerId);
     if (block) throw new ExistingMonthlyEnrollmentError(block);
+    let intro = false;
+    const startMonthly = introEnabled && monthly;
+    if (startMonthly) {
+      if (packageId === START_PACKAGE && (pkg.price_ils !== START_RENEWAL_PRICE || pkg.minutes !== START_MINUTES)) throw new Error("Start catalog not ready");
+      const quote = await claimStartQuote(this.db, customerId, orderId,packageId);
+      if (!quote) throw new ExistingMonthlyEnrollmentError("pending");
+      intro = quote.intro;
+      if (intro) amount = START_INTRO_PRICE * 100;
+    }
     try {
       await this.db.batch([
         ...(packageId === HANUKKAH_PACKAGE ? [this.db.prepare(`UPDATE payment_orders SET state='failed',updated_at=?
@@ -365,12 +379,14 @@ export class PaymentStore {
         this.db
         .prepare("INSERT INTO payment_orders (id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'selected',?,?)")
         .bind(orderId, callId, customerId, packageId, JSON.stringify({ ...pkg,
+          ...(intro ? { start_intro: true } : {}),
           ...(boundOffer && boundOffer.test ? { test_payment: true } : {}),
           ...(dedicatedMonth ? { promotion_month: true } : {}),
         }), amount, (await this.business.economics()).vat_rate, now, now),
         ...(monthly ? [this.db.prepare("INSERT INTO phone_keva_enrollments(order_id,phone) VALUES (?,?)").bind(orderId, phone)] : []),
       ]);
     } catch (error) {
+      if (startMonthly) await releaseUnexposedStartQuote(this.db, orderId);
       const racedBlock = monthly && await this.monthlyEnrollmentBlock(customerId);
       if (racedBlock) throw new ExistingMonthlyEnrollmentError(racedBlock);
       throw error;
@@ -390,9 +406,10 @@ export class PaymentStore {
         OR EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=payment_orders.id AND i.kind='phone_keva_delete_failed' AND i.status='open')
         OR (EXISTS (SELECT 1 FROM console_records g WHERE g.kind='phone-keva-renewal-guard' AND g.id=payment_orders.id)
           AND NOT EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state='declined')))))
+      UNION ALL SELECT 'pending' block FROM start_intro_quotes q WHERE q.customer_id=? AND q.state='reserved'
       UNION ALL SELECT 'pending' block FROM payment_orders p WHERE p.customer_id=? AND ${releasedLateHoldSql("p.customer_id")}
       ) ORDER BY CASE block WHEN 'active' THEN 0 WHEN 'existing' THEN 1 ELSE 2 END LIMIT 1`)
-      .bind(customerId, customerId, customerId, customerId).first<{ block: MonthlyEnrollmentBlock }>();
+      .bind(customerId, customerId, customerId, customerId, customerId).first<{ block: MonthlyEnrollmentBlock }>();
     return row?.block;
   }
 
@@ -476,7 +493,7 @@ export class PaymentStore {
     if ((order.channel === "web" && pkg.billing === "monthly") || pkg.duration_months) {
       await new SubscriptionStore(this.db).create(order.customer_id, order.package_id, now,
         pkg.duration_months === 12 && JSON.parse(order.snapshot).guarantee_domain ? [{ domain: "everyday", levels: ["beginner"] }, { domain: "everyday", levels: ["intermediate", "fluent"] }, { domain: JSON.parse(order.snapshot).guarantee_domain }] : undefined,
-        { id: order.id, priceAgorot: agorot(pkg.price_ils), monthlyMinutes: pkg.minutes, termMonths: pkg.duration_months ?? null, receiptId, chargeAgorot: amount, vatRate: order.vat_rate,
+        { id: order.id, priceAgorot: agorot(pkg.price_ils), monthlyMinutes: pkg.minutes, termMonths: pkg.duration_months ?? null, monthlyPolicyAt:order.created_at, receiptId, chargeAgorot: amount, vatRate: order.vat_rate,
           guarantee: order.package_id !== HANUKKAH_PACKAGE,
           statements: [
             ...settlement,
@@ -499,6 +516,24 @@ export class PaymentStore {
 const selectionMenu = (name: string, text: string, keys = "0,9") => ({
   type: "simpleMenu", name, enabledKeys: keys, times: 2, timeout: 10, errorReturn: "ERROR", post: true, files: [{ text }],
 });
+
+function spokenPurchaseChoice(pkg: Record<string, any>, key: number, intro: boolean): string {
+  const name = customerPackageName(pkg.name);
+  const minutes = pkg.monthly_minutes || pkg.minutes;
+  const validity = pkg.billing === "monthly" || pkg.duration_months ? "בכל חודש" : `למשך ${pkg.validity_days} ימים`;
+  const allowance = `${minutes} דקות ${validity}`;
+  if (pkg.billing === "monthly") {
+    const eligible = intro && pkg.id === START_PACKAGE && pkg.price_ils === START_RENEWAL_PRICE &&
+      pkg.first_month_price_ils === START_INTRO_PRICE && pkg.minutes === START_MINUTES && minutes === START_MINUTES;
+    const price = eligible
+      ? `למצטרפים חדשים ב־${START_INTRO_CAP} המקומות הראשונים, בכפוף לזכאות ולזמינות בעת ההצטרפות, ${START_INTRO_PRICE} שקלים לחודש הראשון ולאחר מכן ${pkg.price_ils} שקלים לחודש`
+      : `${pkg.price_ils} שקלים לחודש`;
+    return `למנוי ${name}, ${allowance}, ${price}, כולל מע״מ. המנוי מתחדש בהוראת קבע. לבחירה הקישו ${key}.`;
+  }
+  const term = pkg.duration_months ? `למשך ${pkg.duration_months} חודשים, ` : "";
+  const installments = pkg.duration_months && pkg.max_payments > 1 ? `עד ${pkg.max_payments} תשלומים` : "בתשלום אחד";
+  return `למסלול ${name}, ${term}${allowance}. ${pkg.price_ils} שקלים בסך הכול, כולל מע״מ, ${installments}. לבחירה הקישו ${key}.`;
+}
 
 async function boundMonthPromotion(b: BusinessStore, callId: string, customerId: string, env?: Env) {
   return env?.PHONE_PROMOTIONS === "on" && (await b.loadContext(callId)).month_offer === customerId;
@@ -594,7 +629,7 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     if (params.isaacPayConfirm === "1") {
       const current = PackageSchema.safeParse(await store.business.record("packages", order.package_id));
       if (!current.success || !current.data.active || !current.data.phone_enabled || !canPurchaseByPhone(current.data) ||
-        agorot(phoneFirstPrice(order.package_id, current.data)) !== order.amount_agorot ||
+        (isStartIntroOrder(order) ? current.data.price_ils !== START_RENEWAL_PRICE || current.data.minutes !== START_MINUTES || !await env.DB.prepare("SELECT 1 FROM start_intro_quotes WHERE order_id=? AND customer_id=? AND intro=1 AND state='reserved'").bind(order.id,customerId).first() : agorot(phoneFirstPrice(order.package_id, current.data)) !== order.amount_agorot) ||
         (promotion === "month" && (order.amount_agorot !== 2000 || pkg.billing !== "monthly" || pkg.price_ils !== 59)) ||
         (order.package_id === HANUKKAH_PACKAGE && (promotion !== "hanukkah" || env.PHONE_PROMOTIONS !== "on" ||
           order.amount_agorot !== HANUKKAH_TOTAL * 100 || pkg.billing !== "one_time" ||
@@ -625,9 +660,10 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     }
     if (promotion) return selectionMenu("isaacPayConfirm", promotion === "month" ? MONTH_DETAILS : HANUKKAH_DETAILS, "0,1");
     if (isSalesOfferPackage(order.package_id)) return selectionMenu("isaacPayConfirm", salesOfferTerms(order.amount_agorot / 100, pkg.price_ils), "0,1");
+    if (order.package_id === START_PACKAGE && await startIntroEnabled(env.DB)) return selectionMenu("isaacPayConfirm", `מנוי סטארט, ${pkg.minutes} דקות בחודש. החודש הראשון ${order.amount_agorot / 100} שקלים, לאחר מכן ${pkg.price_ils} שקלים לחודש בחיוב אוטומטי. המחירים כוללים מע״מ. אפשר לבטל לפני החידוש. לאישור ולהמשך לתשלום הקישו 1. לביטול הקישו 0.`, "0,1");
     const stepText = single ? SINGLE_TERMS_STEP_TEXT : TERMS_STEP_TEXT;
     const terms = selectionMenu("isaacPayConfirm", stepText, "0,1,2");
-    if (params.isaacPayConfirm === "2") terms.files = [{ text: single ? SINGLE_TERMS_TEXT : TERMS_TEXT }, { text: stepText }];
+    if (params.isaacPayConfirm === "2") terms.files = [{ text: single ? SINGLE_TERMS_TEXT : TERMS_TEXT + `במסלול שנבחר עד ${pkg.monthly_minutes ?? pkg.minutes} דקות בחודש.` }, { text: stepText }];
     return terms;
   }
   let choice = params.isaacPackage ?? "";
@@ -645,7 +681,8 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
       if (["0", "ERROR"].includes(serviceChoice)) {
         const back = { ...params };
         for (const name of singleParams) delete back[name];
-        return { ...await paymentResponse(store, env, base, back, customerId, packageIds), removeParams: singleParams };
+        const menu=await paymentResponse(store,env,base,back,customerId,packageIds);
+        return carryPublicSalesMenu(menu,{...menu,removeParams:singleParams});
       }
       return {
         ...selectionMenu("isaacSalesService", SALES_SERVICE_TEXT, "0,1,2,3"),
@@ -663,12 +700,18 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
         if (!available) return unavailable("החבילה אינה זמינה לרכישה.");
         choice = String(packageIds.indexOf("school-step") + 1);
       } else if (available) {
-        return {
+        if (await startIntroEnabled(env.DB) || start.minutes !== 60 || start.monthly_minutes !== 60) {
+          const intro = await startIntroAvailability(env.DB, customerId);
+          const menu=selectionMenu("isaacSinglePackage", spokenPurchaseChoice({...start, id:START_PACKAGE}, 1, intro.available) +
+            " לכל החבילות הקישו 9. להנהלת חשבונות ושירות לקוחות הקישו 8. לחזרה הקישו 0.", "0,1,8,9");
+          return publicPackageForSalesAudio({...start,id:START_PACKAGE})?markPublicSalesMenu(menu):menu;
+        }
+        return markPublicSalesMenu({
           ...selectionMenu("isaacSinglePackage", SALES_SINGLE_TEXT, "0,1,8,9"),
           files: env.SALES_SINGLE_AUDIO_URL && env.SALES_SINGLE_AUDIO_VERSION
             ? [{ fileLink: env.SALES_SINGLE_AUDIO_URL, fileName: "sales-single-" + env.SALES_SINGLE_AUDIO_VERSION }]
             : [{ text: SALES_SINGLE_TEXT }],
-        };
+        });
       }
     }
   }
@@ -685,25 +728,29 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     }
     return paymentResponse(store, env, base, params, customerId, packageIds);
   }
-  const all = (await store.business.list("packages")).filter(p => !isSalesOfferPackage(p.id));
+  const all = (await store.business.list("packages")).filter(p => !isPhonePromotionPackage(p.id));
   const packages = Object.fromEntries(all.map((p) => [p.id, p]));
   const quotedPrices = [59, 119, 199, 690, 1490];
   const quotedPayments = [1, 1, 1, 6, 12];
-  if (SCHOOL_SALES_PACKAGE_IDS.every((id, i) => packageIds[i] === id && packages[id]?.active && packages[id]?.phone_enabled && canPurchaseByPhone(packages[id]) &&
+  const pricingActive = await startIntroEnabled(env.DB);
+  const legacyMinutes = [60, 200, 300, 150, 150];
+  if (!pricingActive && SCHOOL_SALES_PACKAGE_IDS.every((id, i) => packages[id]?.minutes === legacyMinutes[i] && packageIds[i] === id && packages[id]?.active && packages[id]?.phone_enabled && canPurchaseByPhone(packages[id]) &&
     packages[id].price_ils === quotedPrices[i] && (packages[id].max_payments ?? 1) === quotedPayments[i])) {
-    return {
+    return markPublicSalesMenu({
       ...selectionMenu("isaacPackage", SALES_MENU_TEXT, "0,1,2,3,4,5,9"),
       files: env.SALES_MENU_AUDIO_URL && env.SALES_MENU_AUDIO_VERSION
         ? [{ fileLink: env.SALES_MENU_AUDIO_URL, fileName: "sales-menu-" + env.SALES_MENU_AUDIO_VERSION }]
         : [{ text: SALES_MENU_TEXT }],
-    };
+    });
   }
   const term = (p: Record<string, any>) => p.duration_months === 6 ? "לחצי שנה" : p.duration_months === 12 ? "לשנה" : p.duration_months ? `ל-${p.duration_months} חודשים` : `ל-${p.validity_days} ימים`;
+  const introQuote = pricingActive ? await startIntroAvailability(env.DB, customerId) : null;
   const lines: string[] = [];
   packageIds.forEach((id, index) => {
     const p = packages[id];
     if (p && p.active && canPurchaseByPhone(p) && p.price_ils > 0 && (p.phone_enabled ?? true)) {
-      lines.push(p.billing === "monthly"
+      if (pricingActive) lines.push(spokenPurchaseChoice({...p,id}, index + 1, !!introQuote?.available));
+      else lines.push(p.billing === "monthly"
         ? `למנוי ${customerPackageName(p.name)}: ${p.price_ils} שקלים לחודש בהוראת קבע באשראי, הקישו ${index + 1}.`
         : `לרכישה מיידית של ${customerPackageName(p.name)}: תוקף ${term(p)}, ב-${p.price_ils} שקלים ${p.duration_months && p.max_payments > 1 ? `עד ${p.max_payments} תשלומים באשראי` : "בתשלום אחד באשראי"}, הקישו ${index + 1}.`);
     }
@@ -722,7 +769,11 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     plans.length ? "ההצטרפות למנוי או למסלול נעשית באתר ספיקול או באמצעות נציג. להשארת פרטים ונציג יחזור אליכם, הקישו 9." : "לשירות הקישו 9.",
   ].filter(Boolean).join(" ");
   if (!lines.length) return selectionMenu("isaacPayExit", intro + " לחזרה לתפריט הראשי הקישו 0.");
-  return selectionMenu("isaacPackage", [intro, ...lines, "לחזרה לתפריט הראשי הקישו 0."].join(" "), ["0", "9", ...packageIds.map((_, i) => String(i + 1))].join(","));
+  const menu=selectionMenu("isaacPackage", [intro, ...lines, "לחזרה לתפריט הראשי הקישו 0."].join(" "), ["0", "9", ...packageIds.map((_, i) => String(i + 1))].join(","));
+  // Only known public plan IDs and canonical names may enter the protected
+  // general-purpose Google cache; private/custom rows retain ordinary text.
+  const rendered=all.filter(p=>p.active&&p.price_ils>0&&(packageIds.includes(p.id)||plans.includes(p)));
+  return rendered.every(publicPackageForSalesAudio)?markPublicSalesMenu(menu):menu;
 }
 
 export async function handleWebhook(request: Request, env: Env): Promise<Record<string, unknown>> {

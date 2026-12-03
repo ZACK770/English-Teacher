@@ -1,4 +1,5 @@
 import { BusinessStore } from "./business";
+import { startIntroEnabled } from "./start-intro";
 import { fromLocal, localDate, nextCallingSlot, normalizePhone } from "./callbacks";
 import { type Env, HttpError, extensionPath, nowIso } from "./env";
 import { ExistingMonthlyEnrollmentError, monthlyEnrollmentMessage, PaymentStore, paymentResponse } from "./payments";
@@ -153,7 +154,7 @@ function scheduleAt(at: Date) {
 }
 
 async function queueOffer(b: BusinessStore, env: Env, customerId: string, phone: string, droppedAt: string, schedule: { at: string; expires: string }, now: Date, rolling = false) {
-  if (!salesOfferOutboundEnabled(env)) return null;
+  if (!salesOfferOutboundEnabled(env) || await startIntroEnabled(b.db).catch(() => true)) return null;
   if (!await b.db.prepare(`SELECT 1 WHERE ${SALES_OFFER_CAP_SQL}`).first()) return null;
   if (await isQaCustomer(b.db, customerId) || await isContactSuppressed(b.db, phone, customerId)) return null;
   const test = salesOfferTestPhone(env, phone);
@@ -174,7 +175,7 @@ async function queueOffer(b: BusinessStore, env: Env, customerId: string, phone:
 }
 
 export async function queueTestSalesOffer(env: Env, rawPhone: string, at: Date) {
-  if (!salesOfferOutboundEnabled(env)) throw new HttpError(403, "Outbound sales offers paused");
+  if (!salesOfferOutboundEnabled(env) || await startIntroEnabled(env.DB).catch(()=>true)) throw new HttpError(403, "Outbound sales offers paused");
   const phone = normalizePhone(rawPhone);
   if (!phone || !salesOfferTestPhone(env, phone)) throw new HttpError(403, "Test phone not enabled");
   if (!Number.isFinite(+at) || +at < Date.now() || +nextCallingSlot(at) !== +at) throw new HttpError(422, "Invalid test calling time");
@@ -196,7 +197,7 @@ export const ENGAGED_SALES_CANDIDATES_SQL = `SELECT customer_id, ?1 AS dropped_a
 ) GROUP BY customer_id HAVING COUNT(*)>=?2 AND SUM(seconds)>=?3`;
 
 export async function selectSalesOffers(env: Env, now = new Date()) {
-  if (!salesOfferOutboundEnabled(env)) return;
+  if (!salesOfferOutboundEnabled(env) || await startIntroEnabled(env.DB).catch(()=>true)) return;
   if (!["on", "allowlist"].includes(env.SALES_OFFER_MODE ?? "")) return;
   const testAt = new Date(env.SALES_OFFER_TEST_AT ?? "");
   if (/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(env.SALES_OFFER_TEST_AT ?? "") && +testAt > +now) {
@@ -266,7 +267,7 @@ export async function selectSalesOffers(env: Env, now = new Date()) {
 }
 
 export async function salesOfferDialError(env: Env, id: string, phone: string, now: Date, returning = false) {
-  if (!returning && !salesOfferOutboundEnabled(env)) return "Outbound sales offers paused";
+  if (!returning && (!salesOfferOutboundEnabled(env) || await startIntroEnabled(env.DB).catch(() => true))) return "Outbound sales offers paused";
   const b = new BusinessStore(env.DB);
   const offer = await b.record("sales-offers", id);
   if (offer && await isQaCustomer(b.db, offer.customer_id)) return "QA test customer excluded";
@@ -288,6 +289,9 @@ export async function salesOfferDialError(env: Env, id: string, phone: string, n
 
 export async function enterSalesOffer(b: BusinessStore, env: Env, callId: string, customerId: string) {
   if ((await b.loadContext(callId)).offer_call) return;
+  // Do not attach a legacy 20-ILS invitation to a new call after the shared
+  // Start introduction policy is enabled. Existing call context is preserved.
+  if (await startIntroEnabled(b.db).catch(() => true)) return;
   const customer = await b.record("customers", customerId);
   const phone = normalizePhone(customer?.phone ?? "");
   if (!phone || !salesOfferAllowed(env, phone)) return;
@@ -337,6 +341,16 @@ export async function salesOfferResponse(b: BusinessStore, env: Env, base: strin
     (!p.PBXphone || visiblePhone(p.PBXphone) === visiblePhone(offer.phone))) {
     await suppressVerifiedCaller(env, offer.phone);
     return contactOptOutConfirmation();
+  }
+  if (await startIntroEnabled(b.db).catch(() => true)) {
+    const legacy = await new PaymentStore(b).orderForCall(p.PBXcallId);
+    if (legacy?.package_id === SALES_OFFER_PACKAGE && legacy.customer_id === customerId &&
+        ["selected", "issued", "awaiting_settlement", "paid", "failed"].includes(legacy.state)) return pay();
+    // The old outbound menu may receive a late callback. Keep explicit opt-out
+    // handling above, but never open a new old-price order or replay its ad.
+    await b.saveContext(p.PBXcallId, { offer_call: null });
+    return p.PBXcallStatus === "HANGUP" ? {type:"hangup"} : {
+      type:"goTo", goTo:extensionPath(base,"/3"), removeParams:["isaacOffer","isaacOfferUnavailable","isaacPayConfirm","isaacPayExit"]};
   }
   if (!offer || offer.customer_id !== customerId || offer.call_id !== p.PBXcallId || offer.expires_at <= nowIso() ||
     !salesOfferAllowed(env, offer.phone) || await isContactSuppressed(b.db, offer.phone, customerId) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId)) return null;
@@ -390,6 +404,16 @@ export async function dedicatedOfferResponse(b: BusinessStore, env: Env, base: s
   const ad = () => offerMenu(month ? MONTH_AD : HANUKKAH_AD, choice);
   const store = new PaymentStore(b);
   const context = await b.loadContext(callId);
+  if (month && await startIntroEnabled(b.db).catch(() => true)) {
+    const legacy = await store.orderForCall(callId);
+    if (legacy?.package_id === packageId && legacy.customer_id === customerId &&
+        ["selected", "issued", "awaiting_settlement", "paid", "failed"].includes(legacy.state)) {
+      return paymentResponse(store, env, base, p, customerId, [packageId], promotion);
+    }
+    await b.saveContext(callId, { [binding]: null });
+    return p.PBXcallStatus === "HANGUP" ? {type:"hangup"} : {
+      type:"goTo", goTo:extensionPath(base,"/3"), removeParams:[choice,unavailable,"isaacPayConfirm","isaacPayExit"]};
+  }
   if (context[binding] === customerId) {
     if (p[unavailable] && p.PBXcallStatus !== "HANGUP") {
       if (p[unavailable] !== "0") return { type: "hangup" };

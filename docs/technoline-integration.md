@@ -161,9 +161,9 @@ between website and phone. Hidden callers remain isolated.
 
 ## Copy, audio and logs
 
-### Approved quota-end recording (/88)
+### Historical quota-end recording (/88; retired from new menu)
 
-The quota menu uses Technoline file ID `1486276` from extension `14279` (`/88`),
+The previous quota menu used Technoline file ID `1486276` from extension `14279` (`/88`),
 display name `quota-charon2-49b7392d8dbf`, instead of TTS or a console narration
 binding. This is Isaac's approved `Charon2.wav`, resampled to PCM16, 8 kHz mono
 (12.651 seconds, 202494 bytes); the provider stores uploads as 24 kbps / 8 kHz
@@ -173,13 +173,20 @@ The upload did not change extension settings or the PBX tree.
 
 The recording says: "וואו, היה כיף! שיעורי הניסיון הסתיימו. כדי להמשיך ללמוד אנגלית כל יום, אפשר להצטרף עכשיו למנוי חודשי. למעבר לתפריט המנויים ולתשלום באשראי, מקישים 1."
 
-Key 1 still transfers to `/3` (Isaac's native card extensions). Keys 0/2,
-the support target 4, repeat count, timeout and error handling remain unchanged.
-The separate payment-failure support notice is unchanged. No new PBX routing
-setting is required: `/88` already calls `/v1/technoline/ivr/quota` with POST/chain
-and body callback authentication. Merging/deploying the Worker is a separate
-step; explicit D1 `blocked_extension` overrides still take precedence and must
-be reviewed separately for cutover.
+The current quota menu **must not replay** this historical, trial-only recording:
+paid callers and exhausted per-call limits can also reach this extension. The
+new exact neutral script is: "הגישה לשיעור אינה זמינה כרגע. לחבילות הקישו אחת.
+לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס." Only keys 0/1/4 are
+accepted; key 1 transfers to `/3`, key 4 to `/4`, and key 0 to the root. Key 2 is
+not announced or accepted because another lesson can loop back to quota. A
+payment-blocked caller receives the distinct payment-failure support notice
+and keys 0/4 on every callback, including stale selections. Invalid/stale
+choices repeat the appropriate menu. No provider file is selected until an
+exact replacement is reviewed and mapped. No new PBX routing setting is
+required: `/88` already calls `/v1/technoline/ivr/quota` with POST/chain and
+body callback authentication. Merging/deploying the Worker is a separate step;
+explicit D1 `blocked_extension` overrides still take precedence and must be
+reviewed separately for cutover.
 
 Telephone call recording is enabled in production by `RECORD_PHONE_CALLS="1"`
 in `cloudflare/wrangler.toml`; without it phone calls are not recorded. Portal

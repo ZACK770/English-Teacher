@@ -15,7 +15,7 @@ export function PracticeCard({ practice: p }: { practice: Practice }) {
 }
 type ReturningPerson = { id: string; name: string; phone: string; package: { name: string } | null; current_streak: number; best_streak: number; last_practice_day: string; practice_days_7: number; practice_days_30: number; practiced_week: boolean; reminders_sent: number; reminders_responded: number; minutes_month: number; monthly_minutes: number | null };
 type Returning = { items: ReturningPerson[]; totals: { returning: number; today: number; week: number; streaks: number; reminder_rate: number } };
-const packages = [['school-step', 'סטארט', 60], ['school-pace', 'סמול טוק', 200], ['school-fluent', 'פרו', 300], ['school-foundations', 'מקס', 150], ['school-mastery', 'מאסטר', 150]] as const;
+const packages = [['school-step', 'סטארט', 180], ['school-pace', 'סמול טוק', 200], ['school-fluent', 'פרו', 300], ['school-foundations', 'מקס', 150], ['school-mastery', 'מאסטר', 150]] as const;
 export async function savePackageQuota(request: Requester, id: string, monthlyMinutes: number) {
   const { items } = await request<{ items: Record<string, unknown>[] }>('/v1/admin/business/packages');
   const current = items.find(p => p.id === id);

@@ -1,6 +1,43 @@
 import type { IVRResponse } from "./pbx";
+import { wavToPcm } from "./audio";
+import { sha256Hex, type Env } from "./env";
 import { noticeFile, type PhoneNotice } from "./phone-notice";
 import { HANUKKAH_AD, HANUKKAH_DETAILS, HANUKKAH_INSTALLMENTS, MONTH_AD, MONTH_DETAILS, PROMOTION_SUCCESS, YIDDISH_NOTICE } from "./phone-promotion-copy";
+
+import review from "../../docs/phone-faq-audio-review-20261203.json";
+
+type ReviewedVoiceRecording = { file: string; sha256: string };
+const inboundMenuRecordings = new Map<string, string>();
+const inboundVoiceRecordings = new Map<string, ReviewedVoiceRecording>();
+for (const [slug, clip] of Object.entries(review)) {
+  if (clip.status !== "approved_inbound_service_navigation" || !clip.asr_verified_exact) continue;
+  const file = `${slug}-${clip.sha256.slice(0, 12)}.wav`;
+  if (clip.ivr_static_map_candidate) inboundMenuRecordings.set(clip.text, file);
+  if (clip.voice_session_map_candidate) inboundVoiceRecordings.set(clip.text, {file, sha256:clip.sha256});
+}
+export function reviewedMenuRecordingForText(text: string): string | undefined {
+  return inboundMenuRecordings.get(text.trim());
+}
+export function reviewedVoiceRecordingForText(text: string): ReviewedVoiceRecording | undefined {
+  return inboundVoiceRecordings.get(text.trim());
+}
+
+// Only the already-persisted, appropriate service receipt/answer is chosen by
+// the caller. A text match does not itself save a request or approve a refund.
+// The asset is local; the exact owner-review WAV hash must match even after
+// authorization, otherwise the voice session continues via ordinary TTS.
+export async function approvedServiceVoiceRecording(text: string, env: Env): Promise<Uint8Array | null> {
+  const clip = reviewedVoiceRecordingForText(text);
+  if (!clip || !env.ASSETS) return null;
+  try {
+    const response = await env.ASSETS.fetch(new Request(`https://assets.invalid/brand/phone/${clip.file}`));
+    if (!response.ok) return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength < 44 || bytes.byteLength > 1024 * 1024 || await sha256Hex(bytes) !== clip.sha256) return null;
+    const pcm = wavToPcm(bytes);
+    return pcm.byteLength && pcm.byteLength % 2 === 0 ? pcm : null;
+  } catch { return null; }
+}
 
 const recordings = new Map<string, string>([
   [MONTH_AD, "call-month-ad-isaac-1796040983124.wav"],
@@ -22,11 +59,12 @@ const recordings = new Map<string, string>([
   ["שלום, הגעתם לספיקול. לא ניתן להשתמש בשירות ממספר חסוי. אנא התקשרו ממספר גלוי. תודה.", "hidden_caller-84c1d772f23b.wav"],
 ]);
 
-export function withRecordedAudio(result: IVRResponse, publicBaseUrl?: string): IVRResponse {
+export function withRecordedAudio(result: IVRResponse, publicBaseUrl?: string, inboundService = false): IVRResponse {
   if (!publicBaseUrl || !Array.isArray(result.files)) return result;
   const base = publicBaseUrl.replace(/\/$/, "");
   result.files = result.files.map((file: { text?: string }) => {
-    const name = file.text && recordings.get(file.text.trim());
+    const name = file.text && (recordings.get(file.text.trim()) ??
+      (inboundService ? reviewedMenuRecordingForText(file.text) : undefined));
     return name ? { fileLink: `${base}/brand/phone/${name}`, fileName: name.replace(/\.wav$/, "") } : file;
   });
   return result;

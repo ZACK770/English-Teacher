@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { URL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { withRecordedAudio } from "../src/phone-audio";
+import { approvedServiceVoiceRecording, reviewedMenuRecordingForText, reviewedVoiceRecordingForText, withRecordedAudio } from "../src/phone-audio";
 import { HIDDEN_CALLER_MESSAGE } from "../src/phone";
 import { wavToPcm } from "../src/audio";
 import { noticeFile, noticePcm, type PhoneNotice } from "../src/phone-notice";
@@ -57,5 +58,48 @@ describe("options menu prompt", () => {
     const text = "לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0. לשירותים נוספים הקישו 6.";
     const result = withRecordedAudio({ type: "simpleMenu", files: [{ text }] }, "https://example.test/");
     expect(result.files).toEqual([{ fileLink: "https://example.test/brand/phone/options_all-975042e435c2.wav", fileName: "options_all-975042e435c2" }]);
+  });
+});
+
+
+describe("reviewed inbound recording boundary", () => {
+  const review = JSON.parse(readFileSync(new URL("../../docs/phone-faq-audio-review-20261203.json", import.meta.url), "utf8")) as Record<string, { text: string; sha256: string; text_sha256: string; asr_verified_exact: boolean; ivr_static_map_candidate: boolean; voice_session_map_candidate: boolean; status: string }>;
+  it("uses reviewed bytes only in the inbound service scope", () => {
+    for (const [slug, clip] of Object.entries(review)) {
+      const file = {text:clip.text};
+      expect(withRecordedAudio({files:[file]}, "https://example.test/").files).toEqual([file]);
+      const approved = withRecordedAudio({files:[file]}, "https://example.test/", true).files[0];
+      if (clip.ivr_static_map_candidate) expect(approved.fileLink).toContain(slug + "-" + clip.sha256.slice(0,12));
+      else expect(approved).toEqual(file);
+    }
+  });
+  it("rejects altered PCM assets and plays only the verified voice recording", async () => {
+    const clip=review["service-voice-intro"];
+    const file="service-voice-intro-"+clip.sha256.slice(0,12)+".wav";
+    const bytes=readFileSync(new URL("../../public/brand/phone/"+file,import.meta.url));
+    const fetch=vi.fn().mockResolvedValueOnce(new Response(bytes)).mockResolvedValueOnce(new Response(new Uint8Array(64)));
+    const env={ASSETS:{fetch}} as unknown as Env;
+    expect(Buffer.from((await approvedServiceVoiceRecording(clip.text,env))!)).toEqual(Buffer.from(wavToPcm(bytes)));
+    expect(await approvedServiceVoiceRecording(clip.text,env)).toBeNull();
+  });
+  it.each(Object.entries(review))("verifies the owner-review bytes and exact wording of %s", (slug, record) => {
+    const bytes = readFileSync(new URL(`../../public/brand/phone/${slug}-${record.sha256.slice(0,12)}.wav`, import.meta.url));
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe(record.sha256);
+    expect(createHash("sha256").update(record.text, "utf8").digest("hex")).toBe(record.text_sha256);
+    expect(bytes.readUInt16LE(20)).toBe(1);
+    expect(bytes.readUInt16LE(22)).toBe(1);
+    expect(bytes.readUInt32LE(24)).toBe(8000);
+    expect(bytes.readUInt16LE(34)).toBe(16);
+    expect(record.asr_verified_exact).toBe(true);
+    expect(record.status).toBe("approved_inbound_service_navigation");
+    expect(reviewedMenuRecordingForText(record.text)).toBe(record.ivr_static_map_candidate ? `${slug}-${record.sha256.slice(0,12)}.wav` : undefined);
+    expect(reviewedMenuRecordingForText(record.text + " מחיר חדש.")).toBeUndefined();
+    expect(reviewedVoiceRecordingForText(record.text)).toEqual(record.voice_session_map_candidate ? { file: `${slug}-${record.sha256.slice(0,12)}.wav`, sha256: record.sha256 } : undefined);
+    expect(reviewedVoiceRecordingForText(record.text + " מחיר חדש.")).toBeUndefined();
+    if (record.voice_session_map_candidate) {
+      const pcm = wavToPcm(bytes);
+      expect(pcm.length).toBeGreaterThan(0);
+      expect(pcm.length % 2).toBe(0);
+    }
   });
 });
