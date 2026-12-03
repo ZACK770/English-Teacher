@@ -472,6 +472,21 @@ export class BusinessStore {
     return { customer, receipts: receipts.results, calls: calls.results, access: await this.accessSummary(customerId, receipts.results) };
   }
 
+  /** A current, real-money school reservation, not gifted/expired minutes or
+   * a generic paid-access flag. Prepaid subscription periods may have amount 0. */
+  async hasPaidSchoolReservation(callId: string, at = nowIso()) {
+    return !!await this.db.prepare(`SELECT 1 FROM usage_allocations u
+      JOIN sales_receipts r ON r.id=u.receipt_id
+      WHERE u.call_id=? AND u.product='school' AND r.product='school'
+      AND u.reserved_seconds>0 AND u.billed_seconds IS NULL
+      AND r.expires_at>? AND (r.valid_from IS NULL OR r.valid_from<=?)
+      AND NOT ${receiptOnHold}
+      AND (r.amount_ils>0 OR (r.subscription_id IS NOT NULL AND EXISTS
+        (SELECT 1 FROM sales_receipts p WHERE p.subscription_id=r.subscription_id AND p.product='school'
+         AND p.amount_ils>0 AND p.payment_reversed_at IS NULL))) LIMIT 1`)
+      .bind(callId, at, at).first();
+  }
+
   async hasPaidAccess(customerId: string, at = nowIso()) {
     const receipt = await this.db.prepare(`SELECT r.id FROM sales_receipts r
       WHERE (r.customer_id=? OR r.subscription_id IN

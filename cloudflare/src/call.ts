@@ -7,6 +7,7 @@ import { pilotLab } from "./pbx-pilot-lab";
 import { withRuntimeSettings } from "./runtime-settings";
 
 import { googlePilotVoices, googleVoiceModel, isGoogleChirpVoice, synthesizeGoogleStandard } from "./pbx-pilot-google";
+import type { SchoolVoiceTiers, SchoolVoiceTier, SchoolVoiceSettingsEnvelope } from "./school-voice-tiers";
 import { fallbackVoicesInput, type FallbackVoice } from "./tts-fallback";
 import { cascadeForMix, managerMode, pilotActive, pilotCallEnv, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix, type VoiceMix } from "./voice-mix";
 
@@ -19,6 +20,7 @@ const SCHOOL_DEFAULT_FALLBACKS: FallbackVoice[] = [
   { provider: "google", voice: "he-IL-Standard-B" },
 ];
 const SCHOOL_PREVIOUS = "school-teacher-previous";
+const SCHOOL_TIERS = "school-teacher-voice-tiers";
 const GOOGLE_KEY = "pilot-google-tts-key";
 const settingsHeaders = { "Cache-Control": "no-store" };
 
@@ -42,7 +44,15 @@ export class CallSession {
       const production = await this.ctx.storage.get<VoiceMix>(SCHOOL_SETTINGS);
       if (new URL(request.url).pathname === "/v1/internal/school-voice") {
         const fallbackVoices = (await this.ctx.storage.get<FallbackVoice[] | null>(SCHOOL_FALLBACKS)) ?? SCHOOL_DEFAULT_FALLBACKS;
-        return Response.json(production ? cascadeForMix(this.env, { ...production, fallbackVoices }, await this.googleKey()) : null, { headers: settingsHeaders });
+        const googleKey = await this.googleKey();
+        const config = production ? cascadeForMix(this.env, { ...production, fallbackVoices }, googleKey) : null;
+        const tiers = await this.ctx.storage.get<SchoolVoiceTiers>(SCHOOL_TIERS);
+        if (tiers?.enabled && new URL(request.url).searchParams.get("include_tiers") === "1") {
+          const effective = (mix?:VoiceMix) => mix ? cascadeForMix(this.env, {...mix,fallbackVoices},googleKey) : null;
+          const envelope:SchoolVoiceSettingsEnvelope = {default:config,tiers:{interest:effective(tiers.interest),paid:effective(tiers.paid)}};
+          return Response.json(envelope,{headers:settingsHeaders});
+        }
+        return Response.json(config, { headers: settingsHeaders });
       }
       const active = pilotActive(versions.active);
       const headers = settingsHeaders;
@@ -95,6 +105,41 @@ export class CallSession {
         }
         await transaction.put(SCHOOL_FALLBACKS, parsed.data);
         return Response.json(await this.productionStatus(transaction, await transaction.get<VoiceMix>(SCHOOL_SETTINGS)), { headers: settingsHeaders });
+      });
+    }
+    if (mode === "tier-save" || mode === "tier-enable" || mode === "tier-disable") {
+      return this.ctx.storage.transaction(async transaction => {
+        const production = await transaction.get<VoiceMix>(SCHOOL_SETTINGS);
+        const current = await transaction.get<SchoolVoiceTiers>(SCHOOL_TIERS) ?? {enabled:false};
+        let next = current;
+        const googleKey = await transaction.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY;
+        if (mode === "tier-save") {
+          const tier = body?.tier;
+          if (tier !== "interest" && tier !== "paid") return Response.json({error:"בחר קהל לתמהיל."},{status:400,headers:settingsHeaders});
+          if (current.enabled) return Response.json({error:"כבה את החלוקה לפני עריכת תמהיל, כדי לא לשנות שיחות חיות ללא אישור."},{status:409,headers:settingsHeaders});
+          const saved = await transaction.get<PilotVersions>(PILOT_SETTINGS_KEY);
+          const active = resolveVoiceMix(saved?.active ?? defaults);
+          const expected = voiceMixInput.safeParse(body?.expectedMix);
+          if (!expected.success || JSON.stringify(resolveVoiceMix(expected.data)) !== JSON.stringify(active))
+            return Response.json({error:"שמור ובדוק קודם את תמהיל 888."},{status:409,headers:settingsHeaders});
+          const mix = resolveVoiceMix({...active,fallbackVoices:undefined});
+          if (!cascadeForMix(this.env,mix,googleKey))
+            return Response.json({error:"חסר חיבור לספק בתמהיל."},{status:409,headers:settingsHeaders});
+          next = {...current,[tier]:mix};
+        } else if (mode === "tier-enable") {
+          const expected = (body?.expectedTiers ?? {}) as Partial<SchoolVoiceTiers>;
+          const unchanged = (tier:SchoolVoiceTier) => {
+            const parsed = voiceMixInput.safeParse(expected[tier]);
+            return parsed.success && !!current[tier] && JSON.stringify(resolveVoiceMix(parsed.data))===JSON.stringify(resolveVoiceMix(current[tier]!));
+          };
+          if (!unchanged("interest") || !unchanged("paid") || !current.interest || !current.paid ||
+            !cascadeForMix(this.env,current.interest,googleKey) || !cascadeForMix(this.env,current.paid,googleKey) ||
+            !production || !cascadeForMix(this.env,production,googleKey))
+            return Response.json({error:"יש לשמור שני תמהילים זמינים וברירת מחדל פעילה לפני חלוקה. בדוק את שני התמהילים בחיוג 888."},{status:409,headers:settingsHeaders});
+          next = {...current,enabled:true};
+        } else next = {...current,enabled:false};
+        await transaction.put(SCHOOL_TIERS,next);
+        return Response.json(await this.productionStatus(transaction,production),{headers:settingsHeaders});
       });
     }
     if (mode !== undefined && mode !== "cascade" && mode !== "rollback") {
@@ -189,6 +234,7 @@ export class CallSession {
       productionEffective: production && this.effectiveMix(production, googleKey),
       productionCanRollback: !!previous?.mix,
       productionFallbackVoices: await storage.get<FallbackVoice[] | null>(SCHOOL_FALLBACKS) ?? null,
+      productionTiers: await storage.get<SchoolVoiceTiers>(SCHOOL_TIERS) ?? {enabled:false},
     };
   }
 

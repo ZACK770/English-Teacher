@@ -35,6 +35,8 @@ describe("pilot voice lab", () => {
     expect(html).toContain('<option value="ydd">');
     expect(html).toContain('<option value="inworld-tts-2">');
     expect(html).toContain('id="english-settings-panel"');
+    expect(html).toContain('id="tier-save-paid"');
+    expect(html).toContain('id="tier-test-interest"');
     expect(html).toContain('קולות גיבוי · לפי סדר הניסיון');
     expect(html).toContain("save('pilot-fallbacks')");
     expect(html).toContain("save('fallbacks')");
@@ -270,6 +272,41 @@ describe("pilot voice lab", () => {
     values.set("school-teacher-previous", { mix: null });
     expect((await choose("rollback")).status).toBe(409);
     expect(await (await readPrivate()).json()).toMatchObject({ model: "qwen/test", openrouterKey: "test-openrouter" });
+  });
+
+  it("saves independent tier lab snapshots but preserves live default until explicit activation",async()=>{
+    const values=new Map<string,unknown>();
+    const storage={get:async(key:string)=>values.get(key),put:async(key:string,value:unknown)=>{values.set(key,value);},
+      transaction:async<T>(fn:(tx:unknown)=>Promise<T>)=>fn(storage)};
+    const env={...environment(),PBX_PILOT_ADMIN_TOKEN:"test-admin",PBX_PILOT_SONIOX_KEY:"mock-stt",PBX_PILOT_OPENROUTER_KEY:"mock-llm",
+      PBX_PILOT_INWORLD_KEY:"mock-tts",PBX_PILOT_GOOGLE_TTS_KEY:"mock-google"};
+    const session=new CallSession({storage} as unknown as DurableObjectState,env),headers={Authorization:"Bearer test-admin"};
+    const settings=(body?:object)=>session.fetch(new Request(origin+"/v1/admin/pilot/settings",{headers,method:body?"PUT":"GET",body:body?JSON.stringify(body):undefined}));
+    const school=async(include=true)=>(await session.fetch(new Request(origin+"/v1/internal/school-voice"+(include?"?include_tiers=1":""),{headers}))).json<any>();
+    const baseMix={model:"google/gemini-3-flash-preview",voice:"Amos"}, cheap={model:"google/gemini-3.1-flash-lite",voice:"Adrian",speech:"soniox",speed:1},
+      premium={model:"google/gemini-3-flash-preview",voice:"chirp-mix-orus",speech:"google",speed:1};
+    expect((await settings(baseMix)).status).toBe(200);
+    expect((await settings({production:"cascade",expectedMix:baseMix})).status).toBe(200);
+    expect(await school()).toMatchObject({voice:"Amos"});
+    expect((await settings({production:"tier-enable",expectedTiers:{}})).status).toBe(409);
+    expect((await settings(cheap)).status).toBe(200);
+    let active=(await (await settings()).json<any>()).active;
+    expect((await settings({production:"tier-save",tier:"interest",expectedMix:active})).status).toBe(200);
+    expect((await settings(premium)).status).toBe(200);
+    active=(await (await settings()).json<any>()).active;
+    expect((await settings({production:"tier-save",tier:"paid",expectedMix:active})).status).toBe(200);
+    const view=await (await settings()).json<any>();
+    expect(view.productionTiers).toMatchObject({enabled:false,interest:{voice:"Adrian"},paid:{voice:"chirp-mix-orus"}});
+    expect(JSON.stringify(view)).not.toMatch(/mock-(stt|llm|tts|google)/);
+    expect(await school()).toMatchObject({voice:"Amos"});
+    expect((await settings({production:"tier-enable",expectedTiers:{...view.productionTiers,paid:cheap}})).status).toBe(409);
+    expect((await settings({production:"tier-enable",expectedTiers:view.productionTiers})).status).toBe(200);
+    expect(await school()).toMatchObject({default:{voice:"Amos"},tiers:{interest:{voice:"Adrian"},paid:{voice:"chirp-mix-orus"}}});
+    expect(await school(false)).toMatchObject({voice:"Amos"});
+    expect((await settings({production:"tier-save",tier:"paid",expectedMix:active})).status).toBe(409);
+    expect((await settings({production:"tier-disable"})).status).toBe(200);
+    expect(await school()).toMatchObject({voice:"Amos"});
+    expect((await (await settings()).json<any>()).productionTiers).toMatchObject({enabled:false,paid:{voice:"chirp-mix-orus"}});
   });
 
   it("keeps school and pilot fallback settings separate through promotion, saves and resets", async () => {

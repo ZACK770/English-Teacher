@@ -2043,8 +2043,13 @@ describe("real learner portal", () => {
     { lead: "/2 teacher selection", context: {}, primary: true, config: "saved", option: "teachers" },
     { lead: "/2 lesson type", context: {}, primary: true, config: "saved", option: "mode" },
     { lead: "/2 teacher selection", context: {}, primary: true, config: "empty", option: "teachers" },
-  ])("selects voice for a $lead call (primary=$primary, config=$config, basic=$basic)", async ({ context, primary, config, basic, option }) => {
-    const fault = primary && config !== "saved" && !basic;
+    { lead: "paid tier", context: {}, primary: true, config:"tiered", paying:true, reservation:"paid", selectedTier:"paid" },
+    { lead: "expired/gift tier", context: {}, primary: true, config:"tiered", paying:false, reservation:"paid", selectedTier:"interest" },
+    { lead: "prospect tier", context: {}, primary: true, config:"tiered", reservation:"free", selectedTier:"interest" },
+    { lead: "offer exception", context: {offer_call:"offer-id"}, primary:true, config:"tiered", paying:true,reservation:"paid",selectedTier:"default" },
+    { lead: "paid campaign exception", context:{entry:"ad"},primary:true,config:"tiered",paying:true,reservation:"paid",selectedTier:"interest" },
+  ])("selects voice for a $lead call (primary=$primary, config=$config, basic=$basic)", async ({ context, primary, config, basic, option, paying, reservation, selectedTier }) => {
+    const fault = primary && config !== "saved" && config!=="tiered" && !basic;
     vi.useFakeTimers();
     const callId = "school-voice";
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
@@ -2054,6 +2059,8 @@ describe("real learner portal", () => {
     };
     const voiceSettings = vi.fn(async () => {
       if (config === "unavailable") throw new Error("settings service unavailable");
+      if(config==="tiered")return Response.json({default:publishedMix,tiers:{interest:{...publishedMix,model:"google/gemini-3.1-flash-lite",voice:"Adrian",speech:"soniox",speed:1},
+        paid:{...publishedMix,voice:"chirp-mix-orus",speech:"google",googleKey:"mock-google",speed:1}}});
       return Response.json(config === "saved" ? publishedMix : null);
     });
     if (config !== "missing") env.SCHOOL_VOICE_SETTINGS = { fetch: voiceSettings } as unknown as Fetcher;
@@ -2072,7 +2079,8 @@ describe("real learner portal", () => {
       await b.identifyCall("0500000001", callId, "ivr");
       await b.saveContext(callId, { selected_bot: "student", quick_entry: "school", primary_teacher_entry: primary, ...context });
     }
-    vi.spyOn(BusinessStore.prototype, "reserveCall").mockResolvedValue({ seconds: 240, mode: basic ? "basic" : "free" });
+    vi.spyOn(BusinessStore.prototype, "reserveCall").mockResolvedValue({ seconds: 240, mode: basic ? "basic" : reservation??"free" });
+    const reservationProof=vi.spyOn(BusinessStore.prototype,"hasPaidSchoolReservation").mockResolvedValue(paying??false);
     const cascade = vi.spyOn(CascadeLive.prototype, "connect").mockResolvedValue();
     const gemini = vi.spyOn(GeminiLive.prototype, "connect").mockResolvedValue();
     vi.spyOn(CascadeLive.prototype, "startGreeting").mockImplementation(() => {});
@@ -2087,8 +2095,10 @@ describe("real learner portal", () => {
     if (fault) await vi.advanceTimersByTimeAsync(6000);
     await running;
     expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
-    expect(cascade).toHaveBeenCalledTimes(primary && config === "saved" ? 1 : 0);
+    expect(cascade).toHaveBeenCalledTimes(primary && (config === "saved" || config==="tiered") ? 1 : 0);
     if (primary && config === "saved") expect(cascade.mock.contexts[0]).toMatchObject({ config: { ...publishedMix, speed: 1.3 } });
+    if(selectedTier)expect(cascade.mock.contexts[0]).toMatchObject({config:{voice:selectedTier==="paid"?"chirp-mix-orus":selectedTier==="interest"?"Adrian":"Amos",speed:selectedTier==="default"?1.3:1}});
+    if(config==="tiered")expect(reservationProof).toHaveBeenCalledTimes(reservation==="paid"&&!context.offer_call&&!context.entry?1:0);
     expect(gemini).toHaveBeenCalledTimes(primary ? 0 : 1);
     expect(basicListen).toHaveBeenCalledTimes(basic ? 1 : 0);
     expect(speak).not.toHaveBeenCalled();
