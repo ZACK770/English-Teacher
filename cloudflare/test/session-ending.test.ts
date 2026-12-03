@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { controlsFromSettings } from "../src/controls";
 import { type Env, settings } from "../src/env";
+import { explicitLearnerStop, lessonSpeechPrefix, stripSpokenLessonScore } from "../src/lesson-speech-guard";
 import { TutorSession } from "../src/session";
 
 function session() {
@@ -221,4 +222,22 @@ it("flushes a cascade sub-frame tail at turn completion, without waiting for the
   expect(tutor.partial.byteLength).toBe(0);
   expect(tutor.output).toHaveLength(1);
   expect([...tutor.output[0].slice(0,5)]).toEqual([1,2,3,4,0]);
+});
+
+it.each(["אמרתי לסיים.", "אמרתי שאני רוצה לסיים", "I said to stop.", "Please end the call now."])("accepts an explicit finish repair: %s",async text=>{
+  const tutor=session();
+  tutor.controls.ending_policy="learner_only";
+  tutor.meter.transcript.push({role:"learner",text});
+  expect(explicitLearnerStop(text)).toBe(true);
+  expect(await tutor.recordTool(complete)).toBe(true);
+});
+it.each(["goodbye", "stop", "I want to stop working", "איך אומרים אמרתי לסיים?", "I said finish the sentence."])("does not treat possible exercise content as forced hangup: %s",text=>{
+  expect(explicitLearnerStop(text)).toBe(false);
+});
+it("filters case-insensitive quoted tool labels and numeric points without removing ordinary words",()=>{
+  expect(lessonSpeechPrefix('שלום. **SUMMARY_HE**: "private"')).toEqual({text:"שלום.",leaked:true});
+  expect(lessonSpeechPrefix('POINTS: 95')).toEqual({text:"",leaked:true});
+  expect(lessonSpeechPrefix('Two points on the map.')).toEqual({text:'Two points on the map.',leaked:false});
+  expect(stripSpokenLessonScore("You got 2 apples.")).toBe("You got 2 apples.");
+  expect(stripSpokenLessonScore("You got 2 points in basketball.")).toBe("You got 2 points in basketball.");
 });

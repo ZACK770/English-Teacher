@@ -57,7 +57,7 @@ const requestPatterns: [Outcome, RegExp][] = [
   ["too_easy", /(?:קל מדי|פשוט מדי|יותר מדי פשוט|(?:נורא|מאוד|ממש) קל|(?:תתקדם|תתקדמי|תעבור|תעברי).{0,35}(?:קשות|קשים|מאתגר)|תאתגר(?:י|ו)? אותי|תן לי (?:משהו|שאלות) (?:קשה|קשות|מאתגר)|challenge me|harder questions|like i am a little (?:boy|girl)|like i'm a little (?:boy|girl)|אני (?:כבר )?יודע(?:ת)? את (?:זה|המילים האלה)|too easy|already know (?:this|these words))/i],
   ["pace_request", /(?:דבר(?:י|ו)? לאט|תדבר(?:י|ו)? לאט|יותר לאט|slow(?:er| down)|speak more slowly)/i],
   ["feedback_request", /(?:איך האנגלית שלי|האנגלית שלי טובה|איך אני מדבר(?:ת)? באנגלית|how (?:good is my english|is my english)|do i speak english well)/i],
-  ["help", /(?:לא הבנתי|לא מבין(?:ה)?|מה הכוונה|מה זה(?: אומר)?(?:\s|$)|תסביר(?:י|ו)? שוב|i (?:don'?t|didn'?t) understand|what does (?:that|it) mean)/i],
+  ["help", /(?:מבלבל(?:ת)? אותי|אני מבולבל(?:ת)?|לא הבנתי|לא מבין(?:ה)?|מה הכוונה|מה זה(?: אומר)?(?:\s|$)|תסביר(?:י|ו)? שוב|i (?:don'?t|didn'?t) understand|what does (?:that|it) mean)/i],
 ];
 
 const openQuestion = /(?:^|\s)(?:מה (?:המטרה|המשמעות|עשית|אכלת|תעשה|תאמר)|איך (?:היית|אפשר לתאר|תתאר)|למה|מדוע|ספר(?:ו|י)? (?:על|לי)|what (?:did|would|do|is the goal)|why|how (?:would|do)|tell me about|describe)(?:\s|$)/i;

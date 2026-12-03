@@ -1,5 +1,6 @@
 import { fluentDeliverySystem, repeatedSchoolGreeting } from "./english-delivery";
 import { spokenHebrewText } from "./spoken-hebrew";
+import { explicitLearnerStop, lessonSpeechPrefix, stripSpokenLessonScore, confusedLearner, LESSON_SPOKEN_CONTRACT, CONFUSION_GUIDANCE } from "./lesson-speech-guard";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
 import { b64decode, concat, meanSquare } from "./audio";
 import { synthesizeGoogleStandard, estimateGoogleSpeechUsd, googleHebrewNoticeVoice } from "./pbx-pilot-google";
@@ -508,7 +509,7 @@ export class CascadeLive {
     // An optional, separately configured assessor gets only the ambiguous final turn.
     // Shadow never waits; active is bounded and must be separately validated.
     const semanticInput = this.coach?.takeSemanticCandidate();
-    void this.answerWithCoach(text, generation.signal, decision, semanticInput, scopeTopic).catch(error => {
+    void this.answerWithCoach(text, generation.signal, decision, semanticInput, scopeTopic, learner).catch(error => {
       if (!generation.signal.aborted) {
         const message = error instanceof Error ? error.message : "";
         const cause = /^(?:openrouter_(?:\d{3}|stream)|inworld_(?:\d{3}|stream)|google_tts_(?:\d{3}|empty|invalid_audio))$/.test(message) ? message : "cascade_response_failed";
@@ -520,7 +521,23 @@ export class CascadeLive {
     });
   }
 
-  private async answerWithCoach(text: string, signal: AbortSignal, decision?: CoachDecision, input?: SemanticInput, scopeTopic?: ReturnType<typeof restrictedSchoolTopic>) {
+  private async answerWithCoach(text: string, signal: AbortSignal, decision?: CoachDecision, input?: SemanticInput, scopeTopic?: ReturnType<typeof restrictedSchoolTopic>, learner = false) {
+    const toolNames = (this.setup.tools ?? []).flatMap(group => group.functionDeclarations ?? []).map(tool => tool.name);
+    if (learner && toolNames.includes("record_lesson_summary") && toolNames.includes("end_session") && explicitLearnerStop(text) && !signal.aborted) {
+      // Do not generate another exercise or a fabricated recap after a clear
+      // request to stop. Use the existing end_session path and truthful meter
+      // fallback; its already-saved learning evidence remains untouched.
+      const reply = "בסדר, נסיים כאן. להתראות!";
+      this.history.push({role:"user",content:text},{role:"assistant",content:reply});
+      this.events.push({type:"transcript",role:"tutor",text:reply,rawText:reply});
+      await this.speak(reply,signal);
+      if (signal.aborted) return;
+      this.coach?.tutorCompleted(reply);
+      this.events.push({type:"transcript",role:"tutor",text:"",finished:true});
+      await this.waitForTool({id:crypto.randomUUID(),name:"end_session",args:{reason:"caller_requested"}},signal);
+      if (!signal.aborted) this.events.push({type:"turn_complete"});
+      return;
+    }
     if (scopeTopic && !signal.aborted) {
       // Do not give restricted requests to the conversation model or its later
       // history. No extra LLM round-trip, score, or account consequence here.
@@ -568,10 +585,10 @@ export class CascadeLive {
       if (settings.mode === "active" && decision.mode === "active") guidance = [guidance, await observe()].filter(Boolean).join(" ") || undefined;
       else void observe().catch(() => {}); // no extra wait or teacher self-report in shadow
     }
-    if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined);
+    if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined, learner && confusedLearner(text));
   }
 
-  private async answer(text: string, signal: AbortSignal, guidance?: string) {
+  private async answer(text: string, signal: AbortSignal, guidance?: string, confusion = false) {
     const originalSystem = this.setup.systemInstruction?.parts?.map((part) => part.text ?? "").join("\n") ?? "";
     const scopedSystem = this.schoolScope ? originalSystem.replace(SCHOOL_SCOPE_FINAL, "") : originalSystem;
     const system = this.schoolScope && this.coach?.deliveryFluent() ? fluentDeliverySystem(scopedSystem) : scopedSystem;
@@ -579,6 +596,7 @@ export class CascadeLive {
       .map(({ name, description, parameters }) => ({
         type: "function", function: { name, description, parameters: parameters ?? { type: "object" } },
       }));
+    const lessonSpeech = tools.some(tool => tool.function.name === "record_lesson_summary");
     const repeatedIntroduction = !!this.schoolScope && this.history.some(m=>m.role==="assistant" && typeof m.content==="string" && m.content.trim()) &&
       !/(?:מי (?:אתה|את|מדבר|מדברת)|מה (?:השם|שמך)|איך קוראים|איזה (?:בית ספר|שירות)|who (?:are you|is this)|your name|what (?:school|service)|speakcall|ספיקול)/i.test(text);
     if (this.coach?.deliveryFluent() && this.schoolScope) this.schoolScope.level = "fluent";
@@ -589,7 +607,7 @@ export class CascadeLive {
     let limitedSince: number | null = null;
     for (let step = 0; step < 5;) {
       const input = {
-        messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
+        messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(lessonSpeech ? [LESSON_SPOKEN_CONTRACT, ...(confusion ? [CONFUSION_GUIDANCE] : [])] : []), ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
         ...(tools.length ? { tools } : {}),
         temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
         max_tokens: 300,
@@ -612,8 +630,17 @@ export class CascadeLive {
       let filteredText = "";
       let scopeBlocked = false;
       let strippedIdentity = false;
+      let internalSpeechBlocked = false;
+      let safeHistory = "";
       const queueSpeech = (chunk: string) => {
-        if (scopeBlocked) return;
+        if (scopeBlocked || internalSpeechBlocked) return;
+        if (lessonSpeech) {
+          const guarded = lessonSpeechPrefix(chunk);
+          internalSpeechBlocked = guarded.leaked;
+          chunk = stripSpokenLessonScore(guarded.text);
+          if (!chunk.trim()) return;
+        }
+        safeHistory += chunk;
         if (this.schoolScope) {
           if (repeatedIntroduction && (!filteredText || /^(?:שלום|היי)[!,. ]*$/i.test(filteredText))) {
             const clean = repeatedSchoolGreeting(chunk);
@@ -716,6 +743,7 @@ export class CascadeLive {
       await speech;
       if (signal.aborted) return;
       if (this.schoolScope) fullText = filteredText;
+      else if (lessonSpeech) fullText = safeHistory;
       if (scopeBlocked) utterance.content = "[Continue a neutral English exercise.]";
       spokenText += " " + fullText;
       // Preserve explicit ending control; do not persist tool results from a
