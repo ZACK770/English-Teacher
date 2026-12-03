@@ -5,7 +5,7 @@ import { salesFaqResponse } from "./ivr-sales-faq";
 import { startIntroAvailability, startIntroEnabled } from "./start-intro";
 import {issueServiceVoiceAdmission,clearServiceVoiceAdmission,serviceVoiceAvailable,type ServiceVoiceSource} from "./service-voice-admission";
 import { PAYMENT_FAILED_MESSAGE } from "../../src/paymentCopy";
-import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
+import { QUOTA_EXTENSION_PATH, isOwnerPrivatePath } from "../../src/pbx-paths";
 import { adOpening, adRuntimeContext, PHONE_TUTOR_PITCH, registerPirsumfonEntry, startAdEntry } from "./ad-entry";
 import { z } from "zod";
 import { BusinessStore } from "./business";
@@ -86,7 +86,7 @@ export function ivrResponse(route: string, p: Record<string, string>, copy: IVRC
     options: ["isaacOptions", copy.options, ch14Owner ? "0,1,2,3,4,5,6" : "0,1,2,3,4,6", { "0": "", "1": "/2/1", "2": "/2/2", "3": "/3", "4": "/4", ...(ch14Owner ? { "5": "/14" } : {}), "6": "/2/6" }],
     school: ["isaacTeacher", copy.school, "0,1,2,3,9", { "0": "", "1": "/7", "2": "/3", "3": "/4", "9": "/2" }],
     translator: ["isaacTranslation", copy.translator, "0,1,2,9", { "0": "", "1": "/2/1", "2": "/1", "9": "/2/9", START: "/2/1" }],
-    languages: ["isaacLanguage", copy.languages, "0,1,2,3,4,5,6,7", { "0": "/9", ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [String(i), "/2/1"])) }],
+    languages: ["isaacLanguage", copy.languages, "0,1,2,3,4,5,6,7", { "0": "", ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [String(i), "/2/1"])) }],
     sales: ["isaacSales", copy.sales, "0,1", { "0": "", "1": "/4" }],
     mode: ["isaacMode", copy.school_mode, "0,1,2", { "0": "/2", "1": "/1", "2": "/1" }],
     basic: ["isaacBasicMode", copy.school_mode, "0,1,2", { "0": "/1", "1": "/1/1/1", "2": "/1/1/1" }],
@@ -344,6 +344,11 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
       : withRecordedAudio({ ...menu("hiddenCallerEnd", HIDDEN_CALLER_MESSAGE, "0"), times: 1, timeout: 1, errorReturn: "END" }, s.publicBaseUrl);
   }
   s = { ...s, systemPhone: system.phone, projectPath: system.base, publicBaseUrl };
+  // Native owner menu and children require their provider whitelist. This
+  // additional authenticated API guard prevents accidental future API routes
+  // in that subtree from exposing private functions; never infer owner from a key.
+  if (system.phone === SPEAKCALL_PHONE && isOwnerPrivatePath(system.base,path) && !isCh14Owner(p.PBXphone))
+    return p.PBXcallStatus === "HANGUP" ? {type:"hangup"} : {type:"goTo",goTo:extensionPath(system.base),removeParams:REMOVE};
   try {
     if (route === "options" && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
       if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
