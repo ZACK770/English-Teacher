@@ -1693,6 +1693,7 @@ describe("approved Start introductory cohort", () => {
     const {enableStartIntro}=await import("./start-intro-fixture");
     enableStartIntro(db.sql);
     vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
+    db.sql.prepare("UPDATE console_settings SET body=? WHERE id='monthly-grant-policy:v1'").run(JSON.stringify({effective_at:"2026-12-03T00:00:00Z",carry_months:0}));
     const selection=await respond({isaacPackage:"1"});
     expect(JSON.stringify(selection)).toContain("25 שקלים");
     expect(JSON.stringify(selection)).toContain("180 דקות");
@@ -1710,7 +1711,7 @@ describe("approved Start introductory cohort", () => {
     expect(charges[0].get("Amount")).toBe("25");
     expect(detail).toMatchObject({KevaNextDate:"03/01/2027",KevaAmount:"59.00"});
     expect(db.sql.prepare("SELECT state,intro FROM start_intro_quotes").get()).toEqual({state:"paid",intro:1});
-    expect(db.sql.prepare("SELECT amount_ils,minutes FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180});
+    expect(db.sql.prepare("SELECT amount_ils,minutes,expires_at FROM sales_receipts").get()).toEqual({amount_ils:25,minutes:180,expires_at:"2027-01-03T13:00:00.000+00:00"});
     expect(db.sql.prepare("SELECT price_agorot,monthly_minutes FROM subscriptions").get()).toEqual({price_agorot:5900,monthly_minutes:180});
   });
 });

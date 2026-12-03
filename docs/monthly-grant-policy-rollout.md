@@ -1,0 +1,17 @@
+# Monthly minute reset and cancellation reconciliation
+
+The approved monthly policy applies prospectively to new paid grants. Do not rewrite or expire old paid receipts: any previously purchased rollover promise remains valid at the original recorded expiry. Prepaid courses keep their existing expiry policy. The first monthly purchase honors its checkout quote's creation time; verified recurring payments use the provider charge timestamp where available.
+
+Migration 0040 installs a **dormant** policy. After the exact integrated Worker is live and its behavior checked, the authorized release manager may activate in a reviewed D1 transaction:
+
+```sql
+UPDATE console_settings
+SET body=json_set(body,'$.effective_at',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+WHERE id='monthly-grant-policy:v1'
+  AND json_extract(body,'$.effective_at') IS NULL
+  AND json_extract(body,'$.carry_months')=0;
+```
+
+Read back one policy row and its effective time. This is not a payment or customer action. Coordinate with the Start pricing activation (0039) before publishing the updated FAQ. Until activation, the service must not claim the new reset is applied to an account. Never move the effective date backwards.
+
+A conversational cancellation request creates a durable, time-stamped CRM care case with an exact snapshot of the customer's current monthly standing-order candidates. The case is urgent manual work, **not** provider cancellation. The already-existing authenticated cancellation flow may stop the standing order after the customer's explicit scope confirmation and captures the provider acknowledgment. A signed late charge that appears after the request is preserved in an open payment issue for staff reconciliation; automatic renewal is withheld atomically. No new payment, refund or cancellation is initiated by service intake. A human must complete or verify provider cancellation before the next eligible charge: without this workflow, the system cannot guarantee that the provider will not collect. The case must not be described as canceled until provider confirmation and individual scope are verified.
