@@ -1,0 +1,22 @@
+{
+  "native-root": {
+    "file": "native-root-d936e5a1ab9b.wav",
+    "text": "ברוכים הבאים לספיקול. לכניסה למורה הקישו אחת. להגדרות הקישו שתיים. למנויים וחבילות הקישו שלוש. לשירות לקוחות הקישו ארבע.",
+    "text_sha256": "4330cd3d6acb89db1b03d349e206913e42036acff1768f88a4994ccc8146d875",
+    "sha256": "d936e5a1ab9bbac2677ffe18b26f655ab0b4ffa067e417554ae5a9bd18f86e7f",
+    "tts_model": "Google Gemini (edited from existing recorded prompts)",
+    "voice": "Hebrew male voice",
+    "sample_rate": 8000,
+    "bits_per_sample": 16,
+    "channels": 1,
+    "duration_seconds": 13.22,
+    "peak_dbfs": -3.2,
+    "rms_dbfs": -21,
+    "asr_model": "independent transcription of source WAV and uploaded provider export",
+    "asr_text": "ברוכים הבאים לספיקול. לכניסה למורה הקישו אחת. להגדרות הקישו שתיים. למנויים וחבילות הקישו שלוש. לשירות לקוחות הקישו ארבע.",
+    "asr_verified_exact": true,
+    "ivr_static_map_candidate": false,
+    "provenance": "Native Technoline root S2001 selects the provider-managed copy of this file. Source combines existing Google root and sales recordings. The uploaded provider export was transcribed independently. Live public call was not dialed.",
+    "provider_mp3_sha256": "8ce81408bb9472d7d236ea0025f3614e249ae7364ca9b35ae0bc08c7ebc056f7"
+  }
+}
