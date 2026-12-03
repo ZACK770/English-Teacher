@@ -1838,7 +1838,7 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     const newQuote=await callback({[preview.name]:"1"});
     expect(newQuote.name).not.toBe(preview.name);
     expect(newQuote.files[0].text).toContain("המחיר או התנאים השתנו. אנא אשרו מחדש.");
-    expect(newQuote.files[0].text).toContain("59 שקלים לחודש");
+    expect(newQuote.files[1].text).toContain("59 שקלים לחודש");
     expect(await store.orderForCall("buyer")).toMatchObject({amount_agorot:5900,state:"selected"});
     expect(await callback({[preview.name]:"1"})).toMatchObject({name:newQuote.name});
     expect(await callback({isaacPayConfirm:"1"})).toMatchObject({name:newQuote.name});

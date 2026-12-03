@@ -146,19 +146,110 @@ describe("protected exact Google public sales audio",()=>{
     expect(count("narration_audio")).toBe(0);
     expect((await callback("still-outage")).files[0].text).toBe(cold.files[0].text);
   });
-  it("approved new menu uses its exact fixed WAV; price remains authoritative text before separate price renderer",async()=>{
-    const cold=await callback("legacy-cold");await Promise.all(jobs);
-    expect(googleLink(await callback("legacy-warm"))).toBeTruthy();
+  it("current buyer quote renders exact public audio, reused across fresh nonces, never an old quote",async()=>{
     enableStartIntro(db.sql);
     const next=await callback("buyer");
     expect(next).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,1,2,3,4,5,6,7"});
     expect(next.files).toEqual([{fileLink:"https://example.test/brand/phone/ivr-approved-packages-b6c4a45d1263.wav",fileName:"ivr-approved-packages-b6c4a45d1263"}]);
     expect(googleLink(next)).toBeUndefined();
-    const calls=vi.mocked(BasicTranslator.prototype.speak).mock.calls.length;
     const quote=await callback("buyer",{isaacBuyerPackage:"1"});
     expect(quote.files[0].text).toContain("25 שקלים");
     expect(googleLink(quote)).toBeUndefined();
     await Promise.all(jobs);
-    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls.length).toBe(calls);
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls[0][0]).toBe(quote.files[0].text);
+    await callback("buyer-two");
+    const repeat=await callback("buyer-two",{isaacBuyerPackage:"1"});
+    expect(repeat.name).not.toBe(quote.name);
+    const wav=googleLink(repeat);
+    expect(wav).toBeTruthy();
+    expect(wav.fileLink).not.toContain(repeat.name);
+    expect(wav.fileLink).not.toContain("synthetic-customer");
+    expect((await worker.fetch(new Request(wav.fileLink),env,ctx)).status).toBe(200);
+    expect(count("payment_orders")).toBe(0);
+    for(let i=0;i<50;i++){
+      const c="cohort-"+i;
+      db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)").run(c,"2026-12-03","2026-12-03");
+      db.sql.prepare("INSERT INTO start_intro_quotes VALUES (?, ?, 1, 'paid', ?)").run("q-"+i,c,"2026-12-03");
+    }
+    await callback("buyer-three");
+    const regular=await callback("buyer-three",{isaacBuyerPackage:"1"});
+    expect(regular.files[0].text).toContain("59 שקלים");expect(regular.files[0].text).not.toContain("25 שקלים");
+    expect(googleLink(regular)).toBeUndefined();
+    await Promise.all(jobs);
+    await callback("buyer-four");
+    const regularWarm=await callback("buyer-four",{isaacBuyerPackage:"1"});
+    expect(googleLink(regularWarm)).toBeTruthy();
+    expect(googleLink(regularWarm).fileName).not.toBe(wav.fileName);
+    expect(count("payment_orders")).toBe(0);
   });
+  it("owner-only prewarms 6 current public price variants and reconfirm prompt without payment or customer action",async()=>{
+    enableStartIntro(db.sql);env.ADMIN_BEARER_SECRET="synthetic-owner-secret";
+    const admin=(method="GET",auth=true)=>worker.fetch(new Request("https://example.test/v1/admin/buyer-quote-audio",{method,
+      headers:auth?{Authorization:"Bearer synthetic-owner-secret"}:{}
+    }),env,ctx);
+    expect((await admin("POST",false)).status).toBe(401);
+    const closed=await (await admin()).json() as any;
+    expect(closed.variants).toHaveLength(7);
+    expect(closed.variants.every((v:any)=>!v.ready)).toBe(true);
+    expect(jobs).toHaveLength(0);
+    const queued=await (await admin("POST")).json() as any;
+    expect(queued.variants).toHaveLength(7);
+    await Promise.all(jobs);
+    const ready=await (await admin()).json() as any;
+    expect(ready.variants.every((v:any)=>v.ready)).toBe(true);
+    expect(ready.variants.filter((v:any)=>v.amount!==undefined).map((v:any)=>v.amount)).toEqual([59,25,119,199,690,1490]);
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
+    await callback("prewarmed");const actual=await callback("prewarmed",{isaacBuyerPackage:"4"});
+    expect(googleLink(actual)).toBeTruthy();
+    const prewarmed=ready.variants.find((v:any)=>v.id==="school-foundations");
+    expect(new URL(googleLink(actual).fileLink).pathname.split("/")[4]).toBe(new URL(prewarmed.wav).pathname.split("/")[4]);
+    const bytes=new Uint8Array(await (await worker.fetch(new Request(googleLink(actual).fileLink),env,ctx)).arrayBuffer());
+    expect(bytes.subarray(44)).toEqual(pcm);
+    expect(count("payment_orders")).toBe(0);
+    expect(count("start_intro_quotes")).toBe(0);
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
+    await callback("drift");
+    const intro=await callback("drift",{isaacBuyerPackage:"1"});
+    expect(googleLink(intro).fileLink).toContain("/sales-audio/");
+    for(let i=0;i<50;i++){
+      const c="occupied-"+i;
+      db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)").run(c,"2026-12-03","2026-12-03");
+      db.sql.prepare("INSERT INTO start_intro_quotes VALUES (?, ?, 1, 'paid', ?)").run("x-"+i,c,"2026-12-03");
+    }
+    const newQuote=await callback("drift",{[intro.name]:"1"});
+    expect(newQuote.name).not.toBe(intro.name);
+    expect(newQuote.files).toHaveLength(2);
+    const assetId=(url:string)=>new URL(url).pathname.split("/")[4];
+    expect(assetId(newQuote.files[0].fileLink)).toBe(assetId(ready.variants.find((v:any)=>v.id==="reconfirm").wav));
+    expect(assetId(newQuote.files[1].fileLink)).toBe(assetId(ready.variants.find((v:any)=>v.amount===59).wav));
+    expect((await callback("drift",{[intro.name]:"1"})).name).toBe(newQuote.name);
+    expect(await callback("drift",{[newQuote.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
+  });
+  it("renamed/private catalog package never enters the public quote render cache",async()=>{
+    enableStartIntro(db.sql);
+    await b.save("packages",{...await b.record("packages","school-pace"),name:"שם פרטי לא מאושר"},"school-pace");
+    await callback("private");
+    const quote=await callback("private",{isaacBuyerPackage:"2"});
+    expect(quote.files[0].text).toContain("שם פרטי לא מאושר");
+    expect(googleLink(quote)).toBeUndefined();
+    await Promise.all(jobs);
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(0);
+    expect(count("payment_orders")).toBe(0);
+  });
+  it("a changed catalog quote must not reuse the previous price recording",async()=>{
+    enableStartIntro(db.sql);
+    await callback("plan-before");
+    const before=await callback("plan-before",{isaacBuyerPackage:"3"});
+    await Promise.all(jobs);
+    expect(before.files[0].text).toContain("199 שקלים");
+    await b.save("packages",{...await b.record("packages","school-fluent"),price_ils:209},"school-fluent");
+    await callback("plan-after");
+    const after=await callback("plan-after",{isaacBuyerPackage:"3"});
+    expect(after.files[0].text).toContain("209 שקלים");
+    expect(googleLink(after)).toBeUndefined();
+    await Promise.all(jobs);
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls.map(c=>c[0])).toEqual([before.files[0].text,after.files[0].text]);
+  });
+
 });
