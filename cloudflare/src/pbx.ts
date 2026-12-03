@@ -1,4 +1,6 @@
-import type { SchoolFaq } from "./school-faq";
+import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
+import { salesFaqResponse } from "./ivr-sales-faq";
+import { startIntroAvailability } from "./start-intro";
 import { PAYMENT_FAILED_MESSAGE } from "../../src/paymentCopy";
 import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
 import { adOpening, adRuntimeContext, PHONE_TUTOR_PITCH, registerPirsumfonEntry, startAdEntry } from "./ad-entry";
@@ -6,7 +8,7 @@ import { z } from "zod";
 import { BusinessStore } from "./business";
 import { CONTACT_OPTOUT_PROMPT, contactOptOutConfirmation, suppressVerifiedCaller } from "./contact-suppression";
 import { canCallWithLessonSummary, normalizePhone, SPEAKCALL_PHONE } from "./callbacks";
-import { type Env, type Settings, HttpError, extensionPath, nowIso, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
+import { type Env, type Settings, HttpError, extensionPath, nowIso, paymentsConfigured, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
 import { PaymentStore, paymentResponse, canPurchaseByPhone, SCHOOL_SALES_PACKAGE_IDS } from "./payments";
 import { ProgressStore } from "./progress";
 import { DEFAULT_TEACHER_NAME, learnerDisplayName, PlanSchema, TeacherSchema, teachersKind } from "./learner";
@@ -321,12 +323,16 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   // The existing personal area is reachable via root key 2 or 9; only its
   // own explicit key 9 is an unsubscribe, never a lesson/sales/payment key.
   const optionsOptOut = route === "options" && path === extensionPath(s.projectPath, "/2") && p.isaacOptions === "9";
-  if (route === "opt-out" || optionsOptOut) {
+  // A caller already shown the retired /33 offer can still choose its
+  // explicit opt-out key, even if the offer context no longer binds a sale.
+  const legacyOfferOptOut = route === "sales" && s.systemPhone === SPEAKCALL_PHONE &&
+    path === extensionPath(s.projectPath, "/33") && p.isaacOffer === "9";
+  if (route === "opt-out" || optionsOptOut || legacyOfferOptOut) {
     if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
     const { customer } = await suppressVerifiedCaller(env, p.PBXphone);
     const result = contactOptOutConfirmation();
     await b.save("ivr-events", { call_id: callId, customer_id: customer, route, extension: path,
-      input: optionsOptOut ? { isaacOptions: "9" } : {}, action: "contact-opt-out", output: result, finished: false, latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
+      input: optionsOptOut ? { isaacOptions: "9" } : legacyOfferOptOut ? { isaacOffer: "9" } : {}, action: "contact-opt-out", output: result, finished: false, latency_ms: Date.now() - clock, at: nowIso(), request_method: method }, randomHex(16))
       .catch(() => console.warn("Technoline IVR opt-out event could not be saved"));
     return result;
   }
@@ -372,8 +378,15 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
         : available.filter(p => p.product === "school").sort((a, b) => a.price_ils - b.price_ils).slice(0, 8).map(pkg => pkg.id);
       await b.saveContext("payments:" + callId, { package_ids: ids });
     }
+    const store = new PaymentStore(b);
+    const ordinary = (params: Record<string,string>) => paymentResponse(store, env, s.projectPath, params, customerId, ids);
     result = await salesOfferResponse(b, env, s.projectPath, p, customerId)
-      ?? await paymentResponse(new PaymentStore(b), env, s.projectPath, p, customerId, ids);
+      ?? (route === "sales" && path === extensionPath(s.projectPath, "/3")
+        ? await salesFaqResponse(b, s.projectPath, p, customerId, async () => {
+          const intro = await startIntroAvailability(b.db, customerId).catch(() => ({available:false,remaining:0}));
+          return schoolFaqCatalog(await b.list("packages").catch(() => []), paymentsConfigured(env), intro.available);
+        }, async () => !!await store.orderForCall(callId), ordinary)
+        : await ordinary(p));
   } else if (p.PBXcallStatus === "HANGUP") result = { type: "hangup" };
   else if (route === "ad" && s.systemPhone === SPEAKCALL_PHONE && path === "/50") {
     await registerPirsumfonEntry(b, callId, customerId, p.campaign);

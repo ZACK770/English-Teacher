@@ -1417,7 +1417,7 @@ describe("five-package phone sales", () => {
     expect(await respond()).toMatchObject({ enabledKeys: "0,1,2,3,4,5,9", files: [{ fileLink: "https://example.test/sales.wav", fileName: "sales-menu-v3" }] });
     Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" });
     const response = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=recorded-sales"), env, settings(env), "sales");
-    expect(response.files).toEqual([{ fileLink: "https://example.test/sales.wav", fileName: "sales-menu-v3" }]);
+    expect(response.files).toEqual([{ fileLink: "https://example.test/sales.wav", fileName: "sales-menu-v3" }, {text: "לפרטים נוספים על החבילות והתנאים הקישו שבע."}]);
     expect(await respond({ isaacPackage: "0" })).toMatchObject({ type: "goTo", goTo: "/" });
     expect(await respond({ isaacPackage: "9" })).toMatchObject({ type: "goTo", goTo: "/4" });
   });
@@ -1529,8 +1529,8 @@ describe("five-package phone sales", () => {
     expect((await respond()).files).toEqual([{ fileLink: "https://example.test/start.mp3", fileName: "sales-single-draft1" }]);
     Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" });
     const callback = (extra = "") => handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=single-audio" + extra), env, settings(env), "sales");
-    expect((await callback()).files).toEqual([{ fileLink: "https://example.test/start.mp3", fileName: "sales-single-draft1" }]);
-    expect((await callback("&isaacSinglePackage=9")).files).toEqual([{ fileLink: "https://example.test/full.mp3", fileName: "sales-menu-clean1" }]);
+    expect((await callback()).files).toEqual([{ fileLink: "https://example.test/start.mp3", fileName: "sales-single-draft1" }, {text: "לפרטים נוספים על החבילות והתנאים הקישו שבע."}]);
+    expect((await callback("&isaacSinglePackage=9")).files).toEqual([{ fileLink: "https://example.test/full.mp3", fileName: "sales-menu-clean1" }, {text: "לפרטים נוספים על החבילות והתנאים הקישו שבע."}]);
     expect((await callback("&isaacSinglePackage=9&isaacPackage=9")).goTo).toBe("/4");
   });
 
