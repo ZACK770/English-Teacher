@@ -1,3 +1,4 @@
+import { markPublicSalesMenu, publicPackageForSalesAudio } from "./sales-menu-audio";
 import { type Env, extensionPath, paymentsConfigured, randomHex } from "./env";
 import { PackageSchema } from "./business";
 import { type SchoolFaq, schoolFaqMonthlyDetails } from "./school-faq";
@@ -13,9 +14,9 @@ export const BUYER_ACCOUNTING_COPY="לשירות לקוחות הקישו אחת.
 const FAQ_COPY="למסלולים הקישו אחת. לתשלום וחידוש הקישו שתיים. לביטול מנוי הקישו שלוש. לחזרה הקישו אפס.";
 const FAQ_VOICE="לשאלה בקול הקישו ארבע.";
 const FAQ_BACK_COPY="לחזרה הקישו אפס.";
-const REQUOTE="המחיר או התנאים השתנו. אנא אשרו מחדש. ";
+export const BUYER_REQUOTE_COPY="המחיר או התנאים השתנו. אנא אשרו מחדש.";
 const menu=(name:string,text:string,keys:string,removeParams:string[]=CLEAR)=>({type:"simpleMenu",name,enabledKeys:keys,times:2,timeout:10,errorReturn:"ERROR",post:true,files:[{text}],removeParams});
-type Quote={key:string;packageId:string;text:string};
+type Quote={key:string;packageId:string;text:string;publicAudio?:boolean;changed?:boolean};
 type State={customer:string;stage:"menu"|"accounting"|"cancel"|"faq"|"faq-info"|"preview"|"committing"|"actual";keys:string[];voice?:boolean;quote?:Quote};
 
 export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,p:Record<string,string>,customerId:string,
@@ -30,16 +31,22 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
   const toService=async()=>{await b.saveContext(key,{buyer_sales:null});return {type:"goTo",goTo:extensionPath(base,"/4"),removeParams:clear};};
   const pay=(params:Record<string,string>)=>paymentResponse(store,env,base,params,customerId,SCHOOL_SALES_PACKAGE_IDS,undefined,true);
   const order=await store.orderForCall(p.PBXcallId);
-  const showQuote=async(packageId:string,text:string,actual=false,changed=false)=>{
-    // Distinct callback parameter per quote protects against a delayed
-    // confirmation belonging to another plan, price, or earlier menu.
-    const q:Quote={key:"isaacBuyerQuote"+randomHex(8),packageId,text};
+  const quoteResponse=(q:Quote)=>{
+    const result=menu(q.key,q.text,"0,1",[...clear,q.key]);
+    if(q.changed)result.files.unshift({text:BUYER_REQUOTE_COPY});
+    return q.publicAudio?markPublicSalesMenu(result):result;
+  };
+  const showQuote=async(packageId:string,text:string,actual=false,changed=false,publicAudio=false)=>{
+    // Distinct callback parameter per quote protects against delayed assent.
+    // Only server-constructed public package text may enter Google cache.
+    const q:Quote={key:"isaacBuyerQuote"+randomHex(8),packageId,text,publicAudio,changed};
     await save(actual?"actual":"preview",[],false,q);
-    return menu(q.key,(changed?REQUOTE:"")+q.text,"0,1",[...clear,q.key]);
+    return quoteResponse(q);
   };
   const handleSelected=async(selected:Record<string,any>)=>{
     if(selected.customer_id!==customerId)throw new Error("Buyer order customer mismatch");
-    const text=buyerQuoteText(PackageSchema.parse(JSON.parse(selected.snapshot)),selected.amount_agorot/100);
+    const pkg=PackageSchema.parse(JSON.parse(selected.snapshot));
+    const text=buyerQuoteText(pkg,selected.amount_agorot/100);
     const q=state?.quote;
     if(q&&["preview","committing","actual"].includes(state!.stage)&&q.packageId===selected.package_id){
       const choice=p[q.key];
@@ -53,9 +60,10 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
         const r=await pay({...clean(p),isaacPayConfirm:"1"});
         return {...r,removeParams:clear};
       }
-      if(q.text===text&&state!.stage==="actual")return menu(q.key,text,"0,1",clear);
+      if(q.text===text&&state!.stage==="actual")return quoteResponse(q);
     }
-    return showQuote(selected.package_id,text,true,!!q&&q.text!==text);
+    return showQuote(selected.package_id,text,true,!!q&&q.text!==text,
+      SCHOOL_SALES_PACKAGE_IDS.includes(selected.package_id)&&publicPackageForSalesAudio({...pkg,id:selected.package_id}));
   };
   // Previously issued/selected orders remain authoritative, including old
   // callback names at cutover. New orders can only confirm the exact quote.
@@ -85,17 +93,17 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
     if(voice)result.files.push({text:FAQ_VOICE});
     return result;
   };
-  const info=async(text:string)=>{
+  const info=async(text:string,publicAudio=false)=>{
     await save("faq-info",[],!!voice);
     const result=menu(FAQ_BACK,text,"0"+(voice?",4":""),clear);
     result.files.push({text:FAQ_BACK_COPY});
     if(voice)result.files.push({text:FAQ_VOICE});
-    return result;
+    return publicAudio?markPublicSalesMenu(result):result;
   };
   if(!state)return main();
   if(state.stage==="preview"&&state.quote){
     const q=state.quote,choice=p[q.key];
-    if(!["0","ERROR","1"].includes(choice))return menu(q.key,q.text,"0,1",clear);
+    if(!["0","ERROR","1"].includes(choice))return quoteResponse(q);
     const next=choice==="1"?"committing":"menu";
     const claimed=await b.db.prepare(`UPDATE console_settings SET body=json_set(body,'$.buyer_sales.stage',?)
       WHERE id=? AND json_extract(body,'$.buyer_sales.customer')=? AND json_extract(body,'$.buyer_sales.stage')='preview'
@@ -141,7 +149,7 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
       return {...transfer,removeParams:clear};
     }
     if(state.stage==="faq"){
-      if(choice==="1")return info(schoolFaqMonthlyDetails({...await loadFaq(),startIntroAvailable:false}));
+      if(choice==="1")return info(schoolFaqMonthlyDetails({...await loadFaq(),startIntroAvailable:false}),true);
       if(choice==="2")return info("מנוי חודשי מתחדש אוטומטית בכל חודש באשראי, וניתן לבטל בכל עת. מסלול שמשולם מראש אינו מנוי חודשי מתחדש. בעת ההצטרפות יושמעו המחיר המדויק והתנאים לאישורכם לפני תשלום מאובטח.");
       if(choice==="3")return info("לבירור ולביטול מנוי, חזרו לתפריט החבילות, הקישו שבע ואז שתיים. שמיעת המידע אינה מבטלת מנוי או מבצעת תשלום.");
     }
@@ -159,7 +167,7 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
     const pkg=parsed.data;
     const availability=id===START_PACKAGE?await startIntroAvailability(b.db,customerId).catch(()=>null):{available:false};
     if(!availability)return toService();
-    return showQuote(id,buyerQuoteText(pkg,availability.available?START_INTRO_PRICE:pkg.price_ils));
+    return showQuote(id,buyerQuoteText(pkg,availability.available?START_INTRO_PRICE:pkg.price_ils),false,false,publicPackageForSalesAudio({...pkg,id}));
   }
   return main();
 }
