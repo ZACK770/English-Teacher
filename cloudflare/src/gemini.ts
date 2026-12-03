@@ -10,6 +10,7 @@ export type GeminiEvent =
   | { type: "interim_transcript"; text: string }
   | { type: "voice_activity"; activity: "start" | "end"; offset_ms: number | null }
   | { type: "lesson_coach"; details: CoachEvent }
+  | { type: "trial_invite"; phase:"queued"|"synthesized"; priced:boolean }
   | { type: "school_scope_redirect"; direction:"input"|"output"; topic:SchoolScopeTopic }
   | { type: "lesson_coach_semantic"; details: { version: string; turn: number; mode: string; outcome: string; confidence: string; applied: boolean; elapsed_ms: number } }
   | { type: "turn_complete" }

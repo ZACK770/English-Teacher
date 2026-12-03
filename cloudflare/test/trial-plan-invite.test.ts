@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { TrialPlanInvite, claimTrialInvite, priorTrialConversations, successfulTrialChoice, unsolicitedTrialPitch } from "../src/trial-plan-invite";
+import { TrialPlanInvite, claimTrialInvite, meaningfulTrialExchange, priorTrialConversations, successfulTrialChoice, trialExchangeKey, trialInvitePhrase, unsolicitedTrialPitch } from "../src/trial-plan-invite";
 import { DatabaseSync } from "node:sqlite";
 import { COACH_VERSION, type CoachDecision } from "../src/lesson-coach";
 
@@ -17,7 +17,7 @@ it("never pitches on an unknown, confused, incomplete or interrupted answer",asy
 it("one independently recalled word is eligible; no price and website fallback if payment unavailable",async()=>{
   const claim=vi.fn().mockResolvedValue(true);
   const invite=new TrialPlanInvite(false,claim,()=>true);
-  expect(await invite.take(decision("independent_word"))).toBe("אפשר להמשיך לתרגל גם במנוי, באתר ספיקול נקודה נט.");
+  expect(await invite.take(decision("independent_word"))).toBe("אפשר להמשיך לתרגל בדיוק ככה במנוי, באתר ספיקול נקודה נט.");
   expect(await invite.take(decision("independent_word"))).toBeUndefined();
   expect(claim).toHaveBeenCalledTimes(1);
 });
@@ -26,6 +26,7 @@ it("decline is durable and never causes a second attempt",async()=>{
   const invite=new TrialPlanInvite(true,claim,()=>true);
   invite.observe("לא תודה, לא מעוניין");
   expect(await invite.take(decision("independent_word"))).toBeUndefined();
+  expect(claim).toHaveBeenCalledWith("declined");
   expect(claim).toHaveBeenCalledTimes(1);
 });
 it("deadline, interruption or DB error suppresses pitch rather than retrying",async()=>{
@@ -65,6 +66,7 @@ it("supports two clear roleplay choices without declaring curriculum mastery",as
   expect(successfulTrialChoice("Water or tea?","No.")).toBe(false);
   expect(successfulTrialChoice("Yes or no?","Yes")).toBe(false);
   expect(successfulTrialChoice("Water or tea?","Water or tea.")).toBe(false);
+  expect(successfulTrialChoice("Can you say water or tea?","Water.")).toBe(false);
   expect(await invite.take(decision("unknown"),true)).toBeUndefined();
   expect(await invite.take(decision("unknown"),true)).toContain("שלוש");
 });
@@ -101,4 +103,111 @@ it("filters spontaneous upselling but not a direct payment answer or shop rolepl
   expect(unsolicitedTrialPitch("בתפריט הראשי מקישים שלוש.", "Pizza, please")).toBe(true);
   expect(unsolicitedTrialPitch("אפשר להצטרף למנוי.", "איך אפשר להצטרף למנוי?")).toBe(false);
   expect(unsolicitedTrialPitch("The pizza is twenty shekels.", "How much is the pizza?")).toBe(false);
+});
+
+it("recognizes two distinct natural exchanges without inventing knowledge or using a model",async()=>{
+  const claim=vi.fn().mockResolvedValue(true);
+  const invite=new TrialPlanInvite(true,claim,()=>true,async()=>({monthlyPrice:59}));
+  const p1="What do you like to eat?",a1="I like pizza.";
+  const p2="Where do you go on weekends?",a2="I go to the park.";
+  const input=(q:string,a:string)=>({exchange:meaningfulTrialExchange(q,a),key:trialExchangeKey(q)});
+  expect(input(p1,a1).exchange).toBe(true);
+  expect(input(p2,a2).exchange).toBe(true);
+  expect(await invite.take(decision("unknown"),input(p1,a1))).toBeUndefined();
+  expect(await invite.take(decision("unknown"),input("Nice! "+p1,a1))).toBeUndefined();
+  const text=await invite.take(decision("unknown"),input(p2,a2));
+  expect(text).toContain("כבר השתמשת באנגלית בשיחה");
+  expect(text).toContain("59 שקלים לחודש מתחדש");
+  expect(text).toContain("ניתן לבטל");
+  expect(text).not.toContain("20");
+  expect(await invite.take(decision("unknown"),input(p2,a2))).toBeUndefined();
+  expect(claim).toHaveBeenCalledTimes(1);
+});
+it.each([
+  ["What do you like to eat?","I like"],
+  ["Where do you work?","Yes, okay."],
+  ["Say it again, I like pizza.","I like pizza."],
+  ["Can you repeat the sentence, I like pizza?","I like pizza."],
+  ["What is your name?","My name is Test."],
+  ["How do you say pizza in English?","I want to know."],
+  ["What would you like?","I don't know what to say."],
+  ["What do you like to eat?","אני אוהב pizza"],
+  ["What do you like to eat?","I want a subscription."],
+  ["What do you like to eat?","I love you."],
+  ["How are you today?","I love you, I love you."],
+  ["Would you like to speak more?","No, I want to speak with you."],
+  ["How do you think this would affect your city?","I think it like please."],
+  ["What did you do yesterday?","I don't understand."],
+])("abstains from incomplete/imitative/service/confused exchange %s", (q,a)=>{
+  expect(meaningfulTrialExchange(q,a)).toBe(false);
+});
+it("fail closed if current purchase eligibility cannot be verified; never invent a price",async()=>{
+  for (const verify of [async()=>undefined,async()=>{throw Error("catalog unavailable")}]) {
+    const claim=vi.fn().mockResolvedValue(true);
+    const invite=new TrialPlanInvite(true,claim,()=>true,verify);
+    expect(await invite.take(decision("independent_word"))).toBeUndefined();
+    expect(claim).not.toHaveBeenCalled();
+  }
+  expect(trialInvitePhrase(true,{})).not.toMatch(/\d|שקלים/);
+  expect(trialInvitePhrase(false,{monthlyPrice:59})).not.toContain("59");
+});
+
+it("allows one clear authored success only after meaningful participation has begun",async()=>{
+  const claim=vi.fn().mockResolvedValue(true);
+  const invite=new TrialPlanInvite(true,claim,()=>true,async()=>({monthlyPrice:59}));
+  const e={exchange:meaningfulTrialExchange("What would you like to drink?","I want a glass of water."),key:"drink"};
+  expect(e.exchange).toBe(true);
+  expect(await invite.take({...decision("unknown"),turn:1},e)).toBeUndefined();
+  expect(await invite.take({...decision("unknown"),turn:2},e)).toBeUndefined();
+  expect(await invite.take({...decision("unknown"),turn:3},e)).toContain("כבר השתמשת באנגלית בשיחה");
+  expect(claim).toHaveBeenCalledTimes(1);
+});
+
+it("accepts finite contextual choices but not an unrelated answer or bare agreement",()=>{
+  expect(meaningfulTrialExchange("Will you eat at work or at home?","Home.")).toBe(true);
+  expect(meaningfulTrialExchange("Do you like water or do you like coffee?","Coffee, please.")).toBe(true);
+  expect(meaningfulTrialExchange("Would you like water?","Coffee.")).toBe(true);
+  expect(meaningfulTrialExchange("Would you like water?","I love you.")).toBe(false);
+  expect(meaningfulTrialExchange("Can you say home?","Home.")).toBe(false);
+  expect(meaningfulTrialExchange("Will you eat at work or at home?","Yes.")).toBe(false);
+});
+
+it.each([
+  ["Where do you work?","I went to the park."],
+  ["Where did you go yesterday?","I work at school."],
+  ["Where did you go yesterday?","I went to the park tomorrow."],
+  ["Where are you from?","I work at school."],
+  ["What is your favorite drink?","My favorite food is pizza."],
+  ["What is your favorite food?","My favorite drink is milk."],
+  ["What is your favorite drink?","I love pizza."],
+  ["What is your favorite fruit?","I like pizza."],
+  ["What do you like to eat?","I like to drink pizza."],
+  ["What do you like to drink?","I like to eat water."],
+])("does not count the wrong predicate, tense, time or category as success: %s → %s",async(q,a)=>{
+  const claim=vi.fn().mockResolvedValue(true);
+  const invite=new TrialPlanInvite(true,claim,()=>true);
+  const exchange=meaningfulTrialExchange(q,a);
+  expect(exchange).toBe(false);
+  expect(await invite.take({...decision("unknown"),turn:3},{choice:successfulTrialChoice(q,a),exchange,key:trialExchangeKey(q)})).toBeUndefined();
+  expect(claim).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["Where do you work?","I work at school."],
+  ["Where do you go on weekends?","I go to the park."],
+  ["Where did you go yesterday?","I went to the park yesterday."],
+  ["Where are you?","I am at home."],
+  ["Where would you go?","I would go to the hotel."],
+  ["What is your favorite drink?","My favorite drink is coffee."],
+  ["What is your favourite food?","I love pizza."],
+  ["What is your favorite fruit?","I like banana."],
+  ["What do you like to eat?","I like to eat pizza."],
+  ["What do you like to drink?","I like to drink water."],
+])("still counts an aligned natural exchange: %s → %s",async(q,a)=>{
+  const claim=vi.fn().mockResolvedValue(true);
+  const invite=new TrialPlanInvite(true,claim,()=>true);
+  const exchange=meaningfulTrialExchange(q,a);
+  expect(exchange).toBe(true);
+  expect(await invite.take({...decision("unknown"),turn:3},{choice:successfulTrialChoice(q,a),exchange,key:trialExchangeKey(q)})).toContain("כבר השתמשת באנגלית בשיחה");
+  expect(claim).toHaveBeenCalledTimes(1);
 });

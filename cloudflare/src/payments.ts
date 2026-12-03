@@ -377,7 +377,7 @@ export class PaymentStore {
     return (await this.db.prepare("SELECT * FROM payment_orders WHERE id=?").bind(orderId).first<Record<string, any>>())!;
   }
 
-  private async monthlyEnrollmentBlock(customerId: string): Promise<MonthlyEnrollmentBlock | undefined> {
+  async monthlyEnrollmentBlock(customerId: string): Promise<MonthlyEnrollmentBlock | undefined> {
     const row = await this.db.prepare(`SELECT block FROM (
       SELECT CASE state WHEN 'active' THEN 'active' WHEN 'pending' THEN 'pending' ELSE 'existing' END block
         FROM standing_orders WHERE customer_id=? AND state IN ('pending','active','past_due')
