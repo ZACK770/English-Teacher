@@ -140,7 +140,7 @@ export interface PaymentOrder {
   package_name: string;
   product: ProductFamily;
   amount_agorot: number;
-  state: 'selected' | 'issued' | 'awaiting_settlement' | 'paid' | 'failed' | 'cancelled';
+  state: 'selected' | 'issued' | 'awaiting_settlement' | 'paid' | 'failed' | 'cancelled' | 'released_abandoned';
   pending_review: boolean;
   transaction_id?: string;
   created_at: string;

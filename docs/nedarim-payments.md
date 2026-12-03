@@ -317,3 +317,37 @@ card data and provider credentials are not stored or returned. This report
 does not update financial records or global reconciliation cursors and never
 initiates a provider transaction. The owner must independently review evidence
 and authorize any future financial-state change separately.
+
+#### Owner-reviewed release of a stale abandoned monthly lock
+
+A complete report is evidence **only as of its scan**, not a provider guarantee
+that a previously launched PBX module can never submit a later transaction. The
+owner-only `POST /v1/admin/payments/abandoned-release` accepts
+`{ "report_run_id": "<exact new report ID>", "order_ids": ["<exact local order ID>"], "confirm_release": true }`.
+It does not contact a card gateway, charge, delete an order or grant access.
+Run a new report; reports written before the exact `state_updated_at` field
+was introduced cannot authorize a release. Report start must be within five
+minutes, and all three authenticated reports must have validated complete
+pagination with zero exact-category matches per order.
+
+Per order, the release compares the exact saved version and requires an organic
+non-test monthly phone order with both issue and explicit hangup/no-result
+at least 24 hours old, no confirmation/callback/claim/cached Keva/payment/
+subscription/receipt/newer order, and no other payment issue. The atomic state
+transition to `released_abandoned` removes that historical order from the
+ordinary monthly selection lock without making it paid or deleting its
+identity. The release evidence and no-result audit remain. A customer may then
+start their own new purchase; no retry or charge is automatic.
+
+If authenticated later history, error report, Keva report or webhook carries
+that exact released-order category, retain it as an open `pbx_released_late`
+financial review. Re-lock the original order if no newer purchase/membership
+exists so verified Keva history can activate the old order exactly once.
+Otherwise leave the historical release intact and hold further phone checkout
+issuance, phone first charge claims, and new/re-exposed site checkout steps for
+the customer. A generic issue-resolution note cannot remove this financial
+hold. A competing late settlement requires financial reconciliation, not a
+second automatic entitlement or refund. This cannot recall an external module
+or payment iframe already given to the caller, so a verified report is not
+proof that late external payment is impossible. Keep ordinary provider sync
+running; do not disable late reconciliation.

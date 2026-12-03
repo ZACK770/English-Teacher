@@ -8,6 +8,7 @@ import { vocabularyCatalog } from "./learning";
 import { manageKeva as manage, providerDay, providerTime } from "./nedarim";
 import { customerPackageName } from "../../src/paymentCopy";
 import { isPhonePromotionPackage } from "./sales-offer-product";
+import { releasedLateHoldSql } from "./payment-release-evidence";
 
 export const IFRAME_URL = "https://www.matara.pro/nedarimplus/iframe/";
 const CREATE_URL = "https://matara.pro/nedarimplus/V6/Files/WebServices/DebitIframe.aspx?Action=CreateTransaction";
@@ -63,6 +64,9 @@ export class CheckoutStore {
     if (isPhonePromotionPackage(packageId)) throw new HttpError(422, "המסלול הזה לא פתוח לרכישה באתר.");
     if (!checkoutConfigured(env)) throw new HttpError(503, "התשלום באתר עוד לא פתוח. אפשר להצטרף דרך נציג.");
     if (customerId.startsWith("anonymous-")) throw new HttpError(403, "כדי לשלם צריך להתחבר עם מספר טלפון.");
+    if (await this.db.prepare(`SELECT 1 FROM payment_orders p WHERE p.customer_id=? AND ${releasedLateHoldSql("p.customer_id")}`).bind(customerId).first()) {
+      throw new HttpError(409, "בקשת רכישה קודמת נמצאת בבדיקה. אין לשלם שוב לפני בירור.");
+    }
     const body = await this.business.record("packages", packageId);
     const customer = await this.business.record("customers", customerId);
     if (!body || !customer) throw new HttpError(404, "המסלול לא נמצא.");
@@ -122,6 +126,9 @@ export class CheckoutStore {
     const steps: { kind: "charge" | "keva"; id: string }[] = [];
     if (order.state === "issued" && !sub?.keva_id && Date.now() - Date.parse(order.created_at) < ORDER_TTL_MS) steps.push({ kind: "charge", id: order.provider_ref });
     if (sub && sub.state === "pending" && sub.provider_ref && !sub.keva_id) steps.push({ kind: "keva", id: sub.provider_ref });
+    if (steps.length && await this.db.prepare(`SELECT 1 FROM payment_orders p WHERE p.customer_id=? AND ${releasedLateHoldSql("p.customer_id")}`).bind(customerId).first()) {
+      throw new HttpError(409, "בקשת רכישה קודמת נמצאת בבדיקה. אין לשלם שוב לפני בירור.");
+    }
     return {
       id: order.id, state: order.state, package_id: order.package_id, package_name: customerPackageName(pkg.name), minutes: pkg.minutes, validity_days: pkg.validity_days,
       amount_ils: order.amount_agorot / 100, installments: order.installments,

@@ -18,6 +18,7 @@ import { legalBasePath, legalPageForPath } from "../../src/legalRoutes";
 import { blogHtml, blogRoute, isBlogPath } from "../../src/blog/routes";
 import { geminiBudgetStatus } from "./gemini-budget";
 import { abandonedPaymentReportResponse, maybeRunAbandonedPaymentReport } from "./payment-abandoned-report";
+import { releaseAbandonedPaymentOrders } from "./payment-abandoned-release";
 import { dispatchVoicemails } from "./voicemails";
 import { cleanupRecordings } from "./recordings";
 import { adminAuth, adminIdentity, adminOwners, audit, requireOrigin } from "./admin-auth";
@@ -103,6 +104,12 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
     if (path === "/v1/admin/payments/abandoned-report") {
       if (identity.role !== "owner") throw new HttpError(403, "Forbidden");
       return abandonedPaymentReportResponse(request, env);
+    }
+    if (path === "/v1/admin/payments/abandoned-release" && request.method === "POST") {
+      if (identity.role !== "owner") throw new HttpError(403, "Forbidden");
+      let input: unknown;
+      try { input = await request.json(); } catch { throw new HttpError(422, "Invalid JSON"); }
+      return Response.json(await releaseAbandonedPaymentOrders(env, input), { headers: { "Cache-Control": "no-store" } });
     }
     if (path === "/v1/admin/nedarim/kevas" && request.method === "GET") return listKevas(env);
     if (path === "/v1/admin/nedarim/kevas/sync" && request.method === "POST") return Response.json({ synced: await syncKevas(env, true) });

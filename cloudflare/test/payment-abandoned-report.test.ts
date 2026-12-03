@@ -70,11 +70,11 @@ describe("abandoned payment report", () => {
     });
     const report=(await abandonedPaymentReport(env))!;
     expect(report.orders).toEqual([
-      {order_id:a,state_at_start:"issued",state_unchanged:true,result:"found",matches:{history:1,errors:0,keva:0}},
-      {order_id:b,state_at_start:"issued",state_unchanged:true,result:"found",matches:{history:0,errors:1,keva:0}},
-      {order_id:c,state_at_start:"issued",state_unchanged:true,result:"found",matches:{history:0,errors:0,keva:1}},
-      {order_id:d,state_at_start:"issued",state_unchanged:true,result:"absent-complete",matches:{history:0,errors:0,keva:0}},
-      {order_id:"invalid-category",state_at_start:"issued",state_unchanged:true,result:"ambiguous",matches:{history:0,errors:0,keva:0}},
+      {order_id:a,state_at_start:"issued",state_updated_at:old,state_unchanged:true,result:"found",matches:{history:1,errors:0,keva:0}},
+      {order_id:b,state_at_start:"issued",state_updated_at:old,state_unchanged:true,result:"found",matches:{history:0,errors:1,keva:0}},
+      {order_id:c,state_at_start:"issued",state_updated_at:old,state_unchanged:true,result:"found",matches:{history:0,errors:0,keva:1}},
+      {order_id:d,state_at_start:"issued",state_updated_at:old,state_unchanged:true,result:"absent-complete",matches:{history:0,errors:0,keva:0}},
+      {order_id:"invalid-category",state_at_start:"issued",state_updated_at:old,state_unchanged:true,result:"ambiguous",matches:{history:0,errors:0,keva:0}},
     ]);
     expect(report.source_proof).toEqual({
       history:{state:"complete",reason:"short_final_page",pages:1,rows:2,last_id:3,validated_pages:[{rows:2,last_id:3}]},

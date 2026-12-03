@@ -5,6 +5,7 @@ import { manageKeva, providerDay } from "./nedarim";
 import { agorot, PaymentStore } from "./payments";
 import { notifyPhonePaymentRefusal } from "./payment-refusal-voice";
 import { isSalesOfferPackage } from "./sales-offer-product";
+import { releasedLateHoldSql } from "./payment-release-evidence";
 
 const str = (value: unknown) => String(value ?? "").trim();
 
@@ -13,6 +14,7 @@ export async function claimPhoneKevaFirstCharge(env: Env, orderId: string, kevaI
   const result = await env.DB.prepare(`INSERT OR IGNORE INTO phone_keva_first_charges(order_id,keva_id,state,created_at)
     SELECT o.id,?,'checking',? FROM payment_orders o JOIN phone_keva_enrollments e ON e.order_id=o.id
     WHERE o.id=? AND o.channel='phone' AND o.state='issued' AND json_extract(o.snapshot,'$.billing')='monthly'
+    AND NOT ${releasedLateHoldSql("o.customer_id")}
     AND NOT EXISTS(SELECT 1 FROM console_audit a WHERE a.entity_id=o.id AND a.action='payment:pbx_no_result')`)
     .bind(kevaId, nowIso(), orderId).run();
   return !!result.meta.changes;
@@ -23,7 +25,7 @@ export async function completePhoneKevaFirstCharge(env: Env, orderId: string): P
     .bind(orderId).first<{ keva_id: string }>();
   if (!attempt || !paymentsConfigured(env)) return;
   const enrollment = await env.DB.prepare(`SELECT o.*,e.phone FROM payment_orders o JOIN phone_keva_enrollments e ON e.order_id=o.id
-    WHERE o.id=? AND o.channel='phone' AND o.state='awaiting_settlement'`).bind(orderId).first<Record<string, any>>();
+    WHERE o.id=? AND o.channel='phone' AND o.state='awaiting_settlement' AND NOT ${releasedLateHoldSql("o.customer_id")}`).bind(orderId).first<Record<string, any>>();
   if (!enrollment) return;
   const group = "dibura-" + orderId, kevaId = attempt.keva_id;
   const store = new PaymentStore(new BusinessStore(env.DB));
@@ -63,7 +65,7 @@ export async function completePhoneKevaFirstCharge(env: Env, orderId: string): P
     }
     if (str(detail.KevaSuccess) !== "0") return;
     const claim = await env.DB.prepare(`UPDATE phone_keva_first_charges SET state='charging' WHERE order_id=? AND state='checking'
-      AND EXISTS (SELECT 1 FROM payment_orders WHERE id=? AND state='awaiting_settlement')`).bind(orderId, orderId).run();
+      AND EXISTS (SELECT 1 FROM payment_orders o WHERE o.id=? AND o.state='awaiting_settlement' AND NOT ${releasedLateHoldSql("o.customer_id")})`).bind(orderId, orderId).run();
     if (!claim.meta.changes) return;
     await issue("phone_keva_charge_unknown", "החיוב הראשון נשלח לבדיקה. אין לבצע חיוב נוסף לפני בדיקת ההיסטוריה בנדרים פלוס.");
     const result = JSON.parse(await manageKeva(env, { Action: "TashlumBodedNew", MosadNumber: env.NEDARIM_MOSAD_ID!,
