@@ -54,10 +54,12 @@ export function CarePanel({customer, base, request, onSaved}:{customer?:string; 
       {!customer && <a href={base+'/'+encodeURIComponent(i.customer)+'?from=today'}>{i.name}</a>}
       <small>{i.id.startsWith('voicemail:')?'הודעת שירות':i.kind==='callback'?'בקשת חזרה':i.kind==='note'?'הערה פנימית':'מעקב מנהל'} · {format(i.due)}</small>
       <strong>{i.title}</strong>
-      {i.billing_status === 'pending_provider_confirmation' && <small>ממתין לאישור הסולק · נדרש טיפול לפני מועד החיוב הבא. {i.cancellation_scope==='review_required'&&'נדרש גם בירור היקף בקשת הביטול.'}</small>}
+      {i.billing_status === 'pending_provider_confirmation' && i.cancellation_scope!=='owner_confirmed_none' && <small>ממתין לאישור הסולק · נדרש טיפול לפני מועד החיוב הבא. {i.cancellation_scope==='review_required'&&'נדרש גם בירור היקף בקשת הביטול.'}</small>}
+      {i.billing_status==='withdrawn' && <small>בקשת הביטול נמשכה בידי המתקשר; אין לבצע ביטול מכוחה.</small>}
+      {i.cancellation_scope==='owner_confirmed_none' && <small>בבירור ההיקף לא נבחרה הוראה לביטול. אם נדרש בירור חיוב, יש להשלים אותו בנפרד.</small>}
       {i.billing_status==='provider_cancellation_acknowledged' && <small>התקבל אישור ביטול הוראת הקבע מהסולק. יש לבדוק את סוף התקופה ששולמה ולהשלים טיפול.</small>}
       {i.billing_status==='charge_reconciliation_required' && <small>נמצא חיוב אפשרי לאחר בקשת הביטול. נדרש בירור מול הסולק; אין לבצע חיוב נוסף או זיכוי אוטומטי.</small>}
-      {i.billing_status==='pending_provider_confirmation'&&!!i.cancellation_candidates?.length&&<small>מועדי חיוב מתועדים (לא בדיקה עדכנית אצל הסולק): {i.cancellation_candidates.map(c=>c.next_date||'טרם אומת').join(', ')}</small>}
+      {i.billing_status==='pending_provider_confirmation'&&i.cancellation_scope!=='owner_confirmed_none'&&!!i.cancellation_candidates?.length&&<small>מועדי חיוב מתועדים (לא בדיקה עדכנית אצל הסולק): {i.cancellation_candidates.map(c=>c.next_date||'טרם אומת').join(', ')}</small>}
       {i.id.startsWith('voicemail:') && <a href={base+'/'+encodeURIComponent(i.customer)+'?tab=service#voicemail-'+i.id.slice('voicemail:'.length)}>פתח הודעת שירות ←</a>}
       {!customer && i.last && <small>פעילות אחרונה · {format(i.last)}</small>}
       {i.closed ? <span>טופל ב־{format(i.closed)} · {i.by} · {i.outcome}</span> : customer && i.kind!=='note' && <div className="crm-actions"><button className="crm-button" onClick={()=>start('close',i.id)}>סמן כטופל</button><button className="crm-button" onClick={()=>start('postpone',i.id)}>דחה למועד אחר</button></div>}

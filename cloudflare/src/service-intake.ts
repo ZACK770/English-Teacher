@@ -34,6 +34,30 @@ async function verifiedServiceCaller(db:D1Database,customerId:string,callId:stri
     throw new Error("Service intake caller is not verified");
   }
 }
+async function serviceCaseId(customerId:string,callId:string,kind:ServiceIntakeKind) {
+  return "service-intake:"+(await sha256Hex(JSON.stringify([customerId,callId,kind]))).slice(0,32);
+}
+
+/** Retraction does not re-enable a provider-cancelled order. A charge made
+ * during the pending interval still needs review after retraction. */
+export async function withdrawServiceCancellation(db:D1Database,input:{customerId:string;callId:string}):Promise<{withdrawn:boolean}> {
+  const {customerId,callId}=input;
+  await verifiedServiceCaller(db,customerId,callId);
+  const id=await serviceCaseId(customerId,callId,"cancel_request"), now=nowIso();
+  await db.prepare(`UPDATE console_records AS r SET body=json_set(body,'$.billing_status','withdrawn','$.cancellation_withdrawn_at',?,
+    '$.title','הלקוח חזר בו מבקשת הביטול; אין לבצע ביטול על סמך הפנייה הזאת'),updated_at=?
+    WHERE kind='crm-care' AND id=? AND json_extract(body,'$.customer')=? AND json_extract(body,'$.call_id')=?
+      AND json_extract(body,'$.service_kind')='cancel_request' AND json_extract(body,'$.billing_status')='pending_provider_confirmation'
+      AND json_extract(body,'$.cancellation_withdrawn_at') IS NULL
+      AND NOT EXISTS(SELECT 1 FROM json_each(json_extract(r.body,'$.cancellation_candidates')) c
+        JOIN standing_orders o ON o.id=json_extract(c.value,'$.standing_id') WHERE o.state='cancelled'
+        AND (json_extract(r.body,'$.cancellation_scope_ids') IS NULL OR EXISTS(SELECT 1 FROM json_each(json_extract(r.body,'$.cancellation_scope_ids')) t WHERE t.value=o.id)))`)
+    .bind(now,now,id,customerId,callId).run();
+  const row=await db.prepare(`SELECT 1 FROM console_records WHERE kind='crm-care' AND id=? AND json_extract(body,'$.customer')=?
+    AND json_extract(body,'$.call_id')=? AND json_extract(body,'$.cancellation_withdrawn_at') IS NOT NULL`).bind(id,customerId,callId).first();
+  return {withdrawn:!!row};
+}
+
 async function serviceCallbackId(customerId:string,callId:string) {
   return "service-intake-callback:"+(await sha256Hex(JSON.stringify([customerId,callId]))).slice(0,32);
 }
@@ -61,7 +85,7 @@ export async function recordServiceIntake(db:D1Database,input:ServiceIntakeInput
   const {customerId,callId,kind}=input;
   if (!Object.hasOwn(labels,kind)) throw new Error("Invalid service intake");
   await verifiedServiceCaller(db,customerId,callId);
-  const id="service-intake:"+(await sha256Hex(JSON.stringify([customerId,callId,kind]))).slice(0,32);
+  const id=await serviceCaseId(customerId,callId,kind);
   const callbackId=await serviceCallbackId(customerId,callId);
   const now=nowIso(),details=careDetails(input.details);
   const title=labels[kind]+(details ? " · "+details : "");
@@ -75,7 +99,7 @@ export async function recordServiceIntake(db:D1Database,input:ServiceIntakeInput
       body=CASE WHEN json_extract(excluded.body,'$.details')<>'' THEN
         json_set(console_records.body,'$.details',json_extract(excluded.body,'$.details'),'$.title',json_extract(excluded.body,'$.title'))
         ELSE console_records.body END,updated_at=excluded.updated_at
-    WHERE json_extract(console_records.body,'$.closed') IS NULL
+    WHERE json_extract(console_records.body,'$.closed') IS NULL AND json_extract(console_records.body,'$.cancellation_withdrawn_at') IS NULL
       AND json_extract(console_records.body,'$.customer')=json_extract(excluded.body,'$.customer')
       AND json_extract(console_records.body,'$.call_id')=json_extract(excluded.body,'$.call_id')
       AND json_extract(console_records.body,'$.service_kind')=json_extract(excluded.body,'$.service_kind')`)
@@ -87,7 +111,7 @@ export async function recordServiceIntake(db:D1Database,input:ServiceIntakeInput
     // stable. A different number or a closed task is not reported as queued.
     statements.push(db.prepare(`INSERT INTO console_records(kind,id,body,created_at,updated_at)
       SELECT 'crm-care',?,?,?,? WHERE EXISTS(SELECT 1 FROM console_records r WHERE r.kind='crm-care'
-        AND r.id=? AND json_extract(r.body,'$.closed') IS NULL)
+        AND r.id=? AND json_extract(r.body,'$.closed') IS NULL AND json_extract(r.body,'$.cancellation_withdrawn_at') IS NULL)
       ON CONFLICT(kind,id) DO NOTHING`).bind(callbackId,JSON.stringify(callbackBody),now,now,id));
   }
   await db.batch(statements);
@@ -97,5 +121,6 @@ export async function recordServiceIntake(db:D1Database,input:ServiceIntakeInput
   if(saved.customer!==customerId || saved.call_id!==callId || saved.service_kind!==kind) throw new Error("Service intake ownership mismatch");
   const savedCallback=phone ? await db.prepare("SELECT body FROM console_records WHERE kind='crm-care' AND id=?").bind(callbackId).first<{body:string}>() : null;
   const callback=savedCallback ? JSON.parse(savedCallback.body) : null;
-  return {id,state:saved.closed?"closed":"open",callbackQueued:!!(!saved.closed && callback && !callback.closed && callback.customer===customerId && callback.call_id===callId && callback.callback_phone===phone)};
+  const closed=!!(saved.closed||saved.cancellation_withdrawn_at||saved.cancellation_scope==="owner_confirmed_none");
+  return {id,state:closed?"closed":"open",callbackQueued:!!(!closed && callback && !callback.closed && callback.customer===customerId && callback.call_id===callId && callback.callback_phone===phone)};
 }

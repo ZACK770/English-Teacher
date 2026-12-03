@@ -105,7 +105,7 @@ export class SubscriptionStore {
     const count = await this.db.prepare("SELECT COUNT(*) AS n FROM subscription_members WHERE subscription_id=? AND removed_at IS NULL").bind(id).first<{ n: number }>();
     return sub.price_agorot + sub.family_addon_agorot * (count?.n ?? 0);
   }
-  async recordRenewal(id: string, at: string, reference: string, charge?: { amountAgorot: number; vatRate: number; policyAt?:string; cancellationObservedAt?:string; keva?: { id: string; confirmedAt: string | null }; statements?: D1PreparedStatement[] }) {
+  async recordRenewal(id: string, at: string, reference: string, charge?: { amountAgorot: number; vatRate: number; policyAt?:string; cancellationObservedAt?:string; cancellationEarliestAt?:string|null; keva?: { id: string; confirmedAt: string | null }; statements?: D1PreparedStatement[] }) {
     if (!reference.trim() || reference.length > 150) throw new Error("Invalid renewal reference");
     const existing = await this.db.prepare("SELECT subscription_id FROM subscription_renewals WHERE reference=?").bind(reference).first<{ subscription_id: string }>();
     if (existing) {
@@ -125,8 +125,8 @@ export class SubscriptionStore {
           VALUES (?1,(SELECT id FROM subscriptions WHERE id=?2 AND status=?3 AND current_period_end=?4
           AND (?5 IS NULL OR EXISTS (SELECT 1 FROM standing_orders WHERE id=?5 AND state IN ('active','past_due')
             AND (last_refusal_at IS NULL OR last_refusal_at<?6) AND (?6 IS NULL OR last_charge_at IS NULL OR last_charge_at<?6)
-            AND (?9 IS NULL OR NOT ${serviceCancellationHoldSql("standing_orders.customer_id","standing_orders.id","?9")})))),?7,?8)`)
-          .bind(reference, id, sub.status, sub.current_period_end, charge?.keva?.id ?? null, charge?.keva?.confirmedAt ?? null, start, iso(at),charge?.cancellationObservedAt??null),
+            AND (?9 IS NULL OR NOT ${serviceCancellationHoldSql("standing_orders.customer_id","standing_orders.id","?9","?10")})))),?7,?8)`)
+          .bind(reference, id, sub.status, sub.current_period_end, charge?.keva?.id ?? null, charge?.keva?.confirmedAt ?? null, start, iso(at),charge?.cancellationObservedAt??null,charge?.cancellationEarliestAt??null),
         this.db.prepare("UPDATE subscriptions SET current_period_start=?,current_period_end=?,monthly_minutes=?,period_number=period_number+1,status=CASE WHEN status='past_due' THEN 'active' ELSE status END,resume_status='active',updated_at=? WHERE id=? AND status=? AND current_period_end=? RETURNING id").bind(start, end, renewalMinutes, iso(at), id, sub.status, sub.current_period_end),
         await this.grantStatement({ ...sub, monthly_minutes:renewalMinutes, current_period_start: start, current_period_end: end, charge_agorot: charge?.amountAgorot, vat_rate: charge?.vatRate }, iso(at),charge?.policyAt??charge?.keva?.confirmedAt??iso(at)),
         ...(charge?.statements ?? []),

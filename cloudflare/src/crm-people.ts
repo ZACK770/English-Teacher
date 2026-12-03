@@ -1,4 +1,4 @@
-import { crmPayments } from "./crm-payments";
+﻿import { crmPayments } from "./crm-payments";
 import { crmBehavior } from "./crm-behavior";
 ﻿import { ACTIVE_SCHOOL_PACKAGE_ID_SQL, ACTIVE_SCHOOL_START_MINUTES_SQL, BusinessStore } from "./business";
 import { practiceInternal } from "./practice";
@@ -293,7 +293,7 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
     }
     const items = [...records.values()];
     const respond = (value:unknown) => Response.json(value,{headers:{"Cache-Control":"no-store"}});
-    if (request.method === "POST" && customer && actor) return respond(await saveCare(request,env,customer,actor.username,items));
+    if (request.method === "POST" && customer && actor) return respond(await saveCare(request,env,customer,actor.username,items,actor.role));
     if (request.method !== "GET") throw new HttpError(405, "פעולה לא נתמכת");
     const day = (value:string) => value.length === 10 ? value : new Date(value).toLocaleDateString("en-CA",{timeZone:"Asia/Jerusalem"});
     const today = day(new Date().toISOString());

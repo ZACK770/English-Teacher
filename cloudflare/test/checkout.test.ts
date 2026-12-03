@@ -375,6 +375,56 @@ describe("website checkout", () => {
     expect((await store.get(o.id)).period_number).toBe(2);
     expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues WHERE kind='service_cancellation_charge_review'").get()?.n).toBe(0);
   });
+  it("a verified same-call withdrawal releases only future holds, not pre-withdrawal charge evidence",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o,store}=await monthly();
+    const {recordServiceIntake,withdrawServiceCancellation}=await import("../src/service-intake");
+    const {serviceCancellationHoldSql}=await import("../src/service-cancellation-policy");
+    vi.setSystemTime(new Date("2026-12-20T10:00:00Z"));
+    db.sql.prepare("INSERT INTO call_customers VALUES ('cancel-withdraw','c1','service','phone',?)").run(new Date().toISOString());
+    const input={customerId:"c1",callId:"cancel-withdraw",kind:"cancel_request" as const};
+    const initial=await recordServiceIntake(env.DB,input);
+    vi.setSystemTime(new Date("2026-12-21T10:00:00Z"));
+    expect(await withdrawServiceCancellation(env.DB,input)).toEqual({withdrawn:true});
+    expect(await withdrawServiceCancellation(env.DB,input)).toEqual({withdrawn:true});
+    expect((await recordServiceIntake(env.DB,input)).state).toBe("closed");
+    // Prior transaction remains subject to review; exact later charge is not.
+    const held=(at:string,earliest:string|null)=>db.sql.prepare("SELECT "+serviceCancellationHoldSql("?1","?2","?3","?4")+" AS held").get("c1",o.subscription.id,at,earliest)?.held;
+    expect(held("2026-12-20T11:00:00Z","2026-12-20T11:00:00Z")).toBe(1);
+    expect(held("2027-01-03T11:00:00Z",null)).toBe(1);
+    expect(held("2027-01-03T11:00:00Z","2027-01-03T11:00:00Z")).toBe(0);
+    const renewal={MosadNumber:"7019554",TransactionId:"101",Confirmation:"6",Amount:"59",Currency:"1",KevaId:"4242",TransactionTime:"03/01/2027 12:00"};
+    vi.setSystemTime(new Date("2027-01-03T13:00:00Z"));
+    expect(await (await hook(renewal)).json()).toMatchObject({paid:true});
+    expect((await store.get(o.id)).period_number).toBe(2);
+    expect(JSON.parse(String(db.sql.prepare("SELECT body FROM console_records WHERE id=?").get(initial.id)?.body)).billing_status).toBe("withdrawn");
+  });
+  it("only the owner's explicitly verified scope resolution can release one candidate without releasing another case",async()=>{
+    vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    const {o,store}=await monthly();
+    const other=await store.create("c1","school-pace");
+    db.sql.prepare(`INSERT INTO standing_orders(id,customer_id,package_id,snapshot,monthly_agorot,first_order_id,state,keva_id,entitlement_id,created_at,updated_at)
+      VALUES ('second-standing','c1','school-pace','{}',11900,'synthetic-other','active','4243',?,?,?)`).run(other.id,new Date().toISOString(),new Date().toISOString());
+    const {recordServiceIntake}=await import("../src/service-intake");
+    const {serviceCancellationHoldSql}=await import("../src/service-cancellation-policy");
+    vi.setSystemTime(new Date("2026-12-20T10:00:00Z"));
+    for(const call of ["scope-one","scope-two"]) db.sql.prepare("INSERT INTO call_customers VALUES (?,'c1','service','phone',?)").run(call,new Date().toISOString());
+    const first=await recordServiceIntake(env.DB,{customerId:"c1",callId:"scope-one",kind:"cancel_request"});
+    const resolve=(id:string,targets:string[],extra={})=>worker.fetch(new Request("https://speakcall.app/v1/admin/crm/care/c1",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer a"},body:JSON.stringify({action:"confirm_cancellation_scope",id,targetStandingIds:targets,confirm:true,...extra})}),env);
+    expect((await resolve(first.id,["not-owned"])).status).toBe(409);
+    expect((await resolve(first.id,["second-standing"],{confirm:false})).status).toBe(422);
+    expect((await resolve(first.id,["second-standing"])).status).toBe(200);
+    const held=(standing:string)=>db.sql.prepare("SELECT "+serviceCancellationHoldSql("?1","?2","?3","?3")+" AS held").get("c1",standing,"2027-01-03T11:00:00Z")?.held;
+    expect(held(o.subscription.id)).toBe(0);
+    expect(held("second-standing")).toBe(1);
+    const second=await recordServiceIntake(env.DB,{customerId:"c1",callId:"scope-two",kind:"cancel_request"});
+    expect(held(o.subscription.id)).toBe(1);
+    expect((await resolve(second.id,[],{confirmNone:true})).status).toBe(200);
+    expect(held(o.subscription.id)).toBe(0);
+    expect(held("second-standing")).toBe(1);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM subscription_renewals").get()?.n).toBe(0);
+    expect(db.sql.prepare("SELECT state FROM standing_orders WHERE id='second-standing'").get()?.state).toBe("active");
+  });
   it("records provider acknowledgment only after the existing confirmed cancellation path succeeds",async()=>{
     vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
     const {o}=await monthly();
