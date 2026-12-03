@@ -725,6 +725,25 @@ describe("in-call first monthly charge", () => {
     expect(counts()).toEqual([0, 0, 0]);
   });
 
+  it("keeps the monthly lock after PBX error or provider refusal when a verified mandate still exists", async () => {
+    const module = await issue();
+    immediateProvider(String(module.category));
+    await hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Currency: "1" });
+    const dial = mockRefusalVoice();
+    await respond({ isaacPayStatus: "ERROR" });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+    await hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Status: "Error" });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+    expect(dial).not.toHaveBeenCalled();
+    // Replayed OK after an observed error cannot introduce a fresh charge.
+    await respond(result);
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("awaiting_settlement");
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM phone_keva_first_charges").get()!.n).toBe(0);
+    expect(await respond({ isaacPackage: "1" }, "retry").then(r => JSON.stringify(r))).toContain("בקשת רכישה קודמת עדיין ממתינה");
+    expect(await store.orderForCall("retry")).toBeNull();
+    expect(counts()).toEqual([0, 0, 0]);
+  });
+
   it("does not write a mandate when the signed creation does not match provider identity", async () => {
     const module = await issue();
     immediateProvider(String(module.category));
