@@ -293,3 +293,42 @@ describe("dashboard authentication", () => {
     expect((await request("/v1/admin/auth/me", "GET", undefined, owner)).status).toBe(401);
   });
 });
+
+describe("Google telephone menu draft recordings", () => {
+  const root = "/v1/admin/ivr-menu-previews";
+  it("requires owner authorization and exposes only the fixed catalog", async () => {
+    expect((await request(root)).status).toBe(401);
+    const response = await request(root, "GET", undefined, undefined, secret);
+    const { scripts } = await response.json<any>();
+    expect(scripts).toHaveLength(8);
+    expect(scripts[0].text_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect((await request(root + "/arbitrary", "POST", {}, undefined, secret)).status).toBe(404);
+    expect((await request(root + "/main", "GET", undefined, undefined, secret)).status).toBe(405);
+  });
+
+  it("renders only an explicitly queued matching script, stores one private WAV, and reuses it", async () => {
+    const { processMenuPreviewQueue, menuPreviewScripts } = await import("../src/ivr-menu-preview");
+    const { sha256Hex } = await import("../src/env");
+    const hash = await sha256Hex(menuPreviewScripts.main);
+    const enqueue = (slug: string, hash: string) => db.sql.prepare("INSERT INTO console_records VALUES ('ivr-menu-preview-jobs',?,?,datetime('now'),datetime('now'))")
+      .run(slug, JSON.stringify({state:"pending", text_sha256:hash}));
+    enqueue("main", hash);
+    enqueue("options", hash);
+    const data = Buffer.alloc(9600, 17).toString("base64");
+    const speech = vi.fn(async () => Response.json({ candidates:[{ content:{ parts:[{ inlineData:{ mimeType:"audio/L16;codec=pcm;rate=24000", data } }] } }] }));
+    vi.stubGlobal("fetch", speech);
+    env.GEMINI_API_KEY = "test-google-key";
+    env.GEMINI_BUDGET = {getByName:() => ({fetch:()=>Response.json({})})} as unknown as DurableObjectNamespace;
+    try {
+      await processMenuPreviewQueue(env);
+      await processMenuPreviewQueue(env);
+      const record = (id:string) => JSON.parse(db.sql.prepare("SELECT body FROM console_records WHERE kind='ivr-menu-preview-jobs' AND id=?").get(id)?.body as string);
+      expect(record("main")).toMatchObject({state:"ready",audio_sha256:expect.stringMatching(/^[a-f0-9]{64}$/)});
+      expect(record("options")).toMatchObject({state:"failed",failure:"script_mismatch"});
+      const res = await request(root + "/main", "POST", {}, undefined, secret);
+      expect(res.headers.get("X-Audio-SHA256")).toBe(record("main").audio_sha256);
+      expect(Buffer.from(await res.arrayBuffer()).subarray(0,4).toString()).toBe("RIFF");
+      expect(speech).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
