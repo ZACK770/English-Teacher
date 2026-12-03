@@ -154,7 +154,7 @@ function scheduleAt(at: Date) {
 }
 
 async function queueOffer(b: BusinessStore, env: Env, customerId: string, phone: string, droppedAt: string, schedule: { at: string; expires: string }, now: Date, rolling = false) {
-  if (!salesOfferOutboundEnabled(env)) return null;
+  if (!salesOfferOutboundEnabled(env) || await startIntroEnabled(b.db).catch(() => true)) return null;
   if (!await b.db.prepare(`SELECT 1 WHERE ${SALES_OFFER_CAP_SQL}`).first()) return null;
   if (await isQaCustomer(b.db, customerId) || await isContactSuppressed(b.db, phone, customerId)) return null;
   const test = salesOfferTestPhone(env, phone);
@@ -175,7 +175,7 @@ async function queueOffer(b: BusinessStore, env: Env, customerId: string, phone:
 }
 
 export async function queueTestSalesOffer(env: Env, rawPhone: string, at: Date) {
-  if (!salesOfferOutboundEnabled(env)) throw new HttpError(403, "Outbound sales offers paused");
+  if (!salesOfferOutboundEnabled(env) || await startIntroEnabled(env.DB).catch(()=>true)) throw new HttpError(403, "Outbound sales offers paused");
   const phone = normalizePhone(rawPhone);
   if (!phone || !salesOfferTestPhone(env, phone)) throw new HttpError(403, "Test phone not enabled");
   if (!Number.isFinite(+at) || +at < Date.now() || +nextCallingSlot(at) !== +at) throw new HttpError(422, "Invalid test calling time");
@@ -197,7 +197,7 @@ export const ENGAGED_SALES_CANDIDATES_SQL = `SELECT customer_id, ?1 AS dropped_a
 ) GROUP BY customer_id HAVING COUNT(*)>=?2 AND SUM(seconds)>=?3`;
 
 export async function selectSalesOffers(env: Env, now = new Date()) {
-  if (!salesOfferOutboundEnabled(env)) return;
+  if (!salesOfferOutboundEnabled(env) || await startIntroEnabled(env.DB).catch(()=>true)) return;
   if (!["on", "allowlist"].includes(env.SALES_OFFER_MODE ?? "")) return;
   const testAt = new Date(env.SALES_OFFER_TEST_AT ?? "");
   if (/T.*(?:Z|[+-]\d{2}:\d{2})$/.test(env.SALES_OFFER_TEST_AT ?? "") && +testAt > +now) {
@@ -267,7 +267,7 @@ export async function selectSalesOffers(env: Env, now = new Date()) {
 }
 
 export async function salesOfferDialError(env: Env, id: string, phone: string, now: Date, returning = false) {
-  if (!returning && !salesOfferOutboundEnabled(env)) return "Outbound sales offers paused";
+  if (!returning && (!salesOfferOutboundEnabled(env) || await startIntroEnabled(env.DB).catch(() => true))) return "Outbound sales offers paused";
   const b = new BusinessStore(env.DB);
   const offer = await b.record("sales-offers", id);
   if (offer && await isQaCustomer(b.db, offer.customer_id)) return "QA test customer excluded";

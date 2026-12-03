@@ -1,6 +1,7 @@
 import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
 import { salesFaqResponse } from "./ivr-sales-faq";
-import { startIntroAvailability } from "./start-intro";
+import { startIntroAvailability, startIntroEnabled } from "./start-intro";
+import {issueServiceVoiceAdmission,clearServiceVoiceAdmission,serviceVoiceAvailable,type ServiceVoiceSource} from "./service-voice-admission";
 import { PAYMENT_FAILED_MESSAGE } from "../../src/paymentCopy";
 import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
 import { adOpening, adRuntimeContext, PHONE_TUTOR_PITCH, registerPirsumfonEntry, startAdEntry } from "./ad-entry";
@@ -42,7 +43,8 @@ export type IVRResponse = Record<string, any>;
 export const menu = (name: string, content: string, keys: string): IVRResponse => ({
   type: "simpleMenu", name, enabledKeys: keys, times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [{ text: content }],
 });
-const REMOVE = ["isaacMain", "isaacTeacher", "isaacTranslation", "isaacLanguage", "isaacSales", "isaacQuota", "isaacBasicMode", "isaacAdvancedMode", "isaacThanks", "isaacMessage", "FILEID_isaacMessage", "isaacBotChoice", "isaacMode", "isaacOptions"];
+const SERVICE_MODE_COPY = "להשארת הודעה קולית רגילה הקישו אחת. לשאלה בקול או להשארת בקשת שירות לנציג המידע הממוחשב הקישו שתיים. לחזרה לתפריט הראשי הקישו אפס.";
+const REMOVE = ["isaacServiceMode","isaacMain", "isaacTeacher", "isaacTranslation", "isaacLanguage", "isaacSales", "isaacQuota", "isaacBasicMode", "isaacAdvancedMode", "isaacThanks", "isaacMessage", "FILEID_isaacMessage", "isaacBotChoice", "isaacMode", "isaacOptions"];
 export const CH14_OWNER_PHONE = "0527180504";
 export const isCh14Owner = (phone?: string): boolean => normalizePhone(phone ?? "") === CH14_OWNER_PHONE;
 export const isCh14Bot = (botId: string, s?: Settings): boolean => botId === "voice-navigator" || (!!s && Object.hasOwn(s.radioStreams, botId));
@@ -59,7 +61,7 @@ export function ivrResponse(route: string, p: Record<string, string>, copy: IVRC
     translator: ["isaacTranslation", copy.translator, "0,1,2,9", { "0": "", "1": "/2/1", "2": "/1", "9": "/2/9", START: "/2/1" }],
     languages: ["isaacLanguage", copy.languages, "0,1,2,3,4,5,6,7", { "0": "/9", ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((i) => [String(i), "/2/1"])) }],
     sales: ["isaacSales", copy.sales, "0,1", { "0": "", "1": "/4" }],
-    quota: ["isaacQuota", copy.quota, "0,1,2", { "0": "", "1": "/3", "2": "/1", "4": "/4" }],
+    quota: ["isaacQuota", copy.quota, "0,1,2,4", { "0": "", "1": "/3", "2": "/1", "4": "/4" }],
     mode: ["isaacMode", copy.school_mode, "0,1,2", { "0": "/2", "1": "/1", "2": "/1" }],
     basic: ["isaacBasicMode", copy.school_mode, "0,1,2", { "0": "/1", "1": "/1/1/1", "2": "/1/1/1" }],
     advanced: ["isaacAdvancedMode", copy.school_mode, "0,1,2", { "0": "/1", "1": "/1/2/1", "2": "/1/2/1" }],
@@ -75,7 +77,7 @@ export function ivrResponse(route: string, p: Record<string, string>, copy: IVRC
   const choice = p[name];
   if (choice === "ERROR") return { type: "hangup" };
   const response = Object.hasOwn(targets, choice) ? go(targets[choice]) : menu(name, content, keys);
-  if (route === "quota" && response.type === "simpleMenu") response.files = [{ fileId: "1486276", extensionId: "14279" }];
+  if (route === "quota" && response.type === "simpleMenu") response.files = [{ fileId: "1486276", extensionId: "14279" }, {text:"לחבילות הקישו אחת. לחזרה לשיעור הקישו שתיים. לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס."}];
   if (route === "translator" && response.type === "simpleMenu") Object.assign(response, { times: 1, timeout: 2, errorReturn: "START" });
   return response;
 }
@@ -366,7 +368,20 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   const directOffer = env.SALES_OFFER_SKIP_PRACTICE === "1" && ["main", "school"].includes(route) &&
     offerContext.offer_call;
   let result: IVRResponse;
-  if (route === "offer-hanukkah" || route === "offer-month") {
+  let serviceVoiceTransfer=false;
+  const voice = async (source:ServiceVoiceSource) => {
+    const admitted=await issueServiceVoiceAdmission(env,callId,p.PBXphone??"",customerId,s.projectPath,source);
+    serviceVoiceTransfer=!!admitted;
+    return admitted;
+  };
+  if(route==="service" && path===extensionPath(s.projectPath,"/4") && p.PBXcallStatus!=="HANGUP" && !p.FILEID_isaacMessage && !p.isaacMessage && !p.isaacThanks &&
+      p.isaacServiceMode!=="1" && serviceVoiceAvailable(env)) {
+    const offered=(await b.loadContext(callId)).service_menu_offered;
+    if(p.isaacServiceMode==="2"&&offered?.customer===customerId&&offered.expires>Date.now()) result=await voice("service").then(r=>r?{...r,removeParams:["isaacServiceMode","isaacMessage","isaacThanks"]}:ivrResponse("service",p,copy,s.projectPath));
+    else if(p.isaacServiceMode==="0") result={type:"goTo",goTo:extensionPath(s.projectPath),removeParams:REMOVE};
+    else if(p.isaacServiceMode==="ERROR") result={type:"hangup"};
+    else {await b.saveContext(callId,{service_menu_offered:{customer:customerId,expires:Date.now()+120000}});result={...menu("isaacServiceMode",SERVICE_MODE_COPY,"0,1,2"),removeParams:["isaacServiceMode"]};}
+  } else if (route === "offer-hanukkah" || route === "offer-month") {
     result = await dedicatedOfferResponse(b, env, s.projectPath, p, customerId, route === "offer-month" ? "month" : "hanukkah");
   } else if (route === "sales" || directOffer || completedOfferExit) {
     const context = await b.loadContext("payments:" + callId);
@@ -381,11 +396,14 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     const store = new PaymentStore(b);
     const ordinary = (params: Record<string,string>) => paymentResponse(store, env, s.projectPath, params, customerId, ids);
     result = await salesOfferResponse(b, env, s.projectPath, p, customerId)
-      ?? (route === "sales" && path === extensionPath(s.projectPath, "/3")
+      ?? (route === "sales" && path === extensionPath(s.projectPath,"/33") && p.PBXcallStatus !== "HANGUP" &&
+          await startIntroEnabled(b.db).catch(()=>true) && !await store.orderForCall(callId)
+        ? {type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:["isaacOffer","isaacOfferUnavailable","isaacPayConfirm","isaacPayExit"]}
+        : route === "sales" && path === extensionPath(s.projectPath, "/3")
         ? await salesFaqResponse(b, s.projectPath, p, customerId, async () => {
           const intro = await startIntroAvailability(b.db, customerId).catch(() => ({available:false,remaining:0}));
           return schoolFaqCatalog(await b.list("packages").catch(() => []), paymentsConfigured(env), intro.available);
-        }, async () => !!await store.orderForCall(callId), ordinary)
+        }, async () => !!await store.orderForCall(callId), ordinary, serviceVoiceAvailable(env) ? ()=>voice("sales") : undefined)
         : await ordinary(p));
   } else if (p.PBXcallStatus === "HANGUP") result = { type: "hangup" };
   else if (route === "ad" && s.systemPhone === SPEAKCALL_PHONE && path === "/50") {
@@ -403,7 +421,8 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     result = await startTranslation(b, progress, s, callId, customerId);
   } else if (route === "teachers" || route === "bots") result = await chooseTeacher(b, progress, s, p, callId, customerId, route === "bots");
   else result = ivrResponse(route, p, copy, s.projectPath);
-  if (result.goTo === extensionPath(s.projectPath, "/7") && s.systemPhone === SPEAKCALL_PHONE) {
+  if(result.goTo === extensionPath(s.projectPath,"/7") && !serviceVoiceTransfer) await clearServiceVoiceAdmission(env,callId);
+  if (!serviceVoiceTransfer && result.goTo === extensionPath(s.projectPath, "/7") && s.systemPhone === SPEAKCALL_PHONE) {
     if ((route === "teachers" && path === extensionPath(s.projectPath, "/2/1")) ||
         (route === "mode" && path === extensionPath(s.projectPath, "/2/2"))) {
       await b.saveContext(callId, { primary_teacher_entry: true });
@@ -434,6 +453,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
       result.enabledKeys += ",7";
       result.files.push({ text: "לאיפוס חשבון הבדיקה הקישו 7." });
     }
+    if(serviceVoiceAvailable(env)&&result.files?.length)result.files.push({text:"לשאלות בקול או לשירות הלקוחות הקישו ארבע, ואז שתיים."});
     if (path === extensionPath(s.projectPath, "/2")) {
       result.enabledKeys += ",9";
       // Append after existing approved narration so custom/default WAVs and
@@ -441,6 +461,9 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
       result.files.push({ text: CONTACT_OPTOUT_PROMPT });
     }
   }
+  // The current saved welcome only mentions 1 and 2. Keep any existing
+  // approved narration and append navigation to the already-mapped routes.
+  if(route==="main"&&result.type==="simpleMenu"&&result.name==="isaacMain")result.files.push({text:"לחבילות ולמידע הקישו שלוש. לשירות הלקוחות הקישו ארבע."});
   if (route === "main" && s.systemPhone === SPEAKCALL_PHONE && env.PHONE_YIDDISH_NOTICE === "on") {
     if (result.type === "simpleMenu" && result.name === "isaacMain") result.files.push({ text: YIDDISH_NOTICE });
     if (p.isaacMain === "5" && result.type === "goTo") result.goTo = "/5";

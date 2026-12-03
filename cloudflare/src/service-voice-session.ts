@@ -1,0 +1,115 @@
+import {AsyncQueue,sleep} from "./async";
+import {concat,FRAME_BYTES,FRAME_MS,meanSquare,upsample8kTo16k} from "./audio";
+import {BasicTranslator} from "./basic";
+import {BusinessStore} from "./business";
+import {whisperTurn} from "./cascade-fallback";
+import {type Env,type Settings,extensionPath,paymentsConfigured} from "./env";
+import {visiblePhone} from "./phone";
+import {approvedServiceVoiceRecording} from "./phone-audio";
+import {ProgressStore} from "./progress";
+import {recordServiceIntake,withdrawServiceCallback} from "./service-intake";
+import {type ServiceVoiceAdmission} from "./service-voice-admission";
+import {ServiceVoiceConversation,SALES_VOICE_GREETING,SERVICE_VOICE_GREETING} from "./service-voice-conversation";
+import {schoolFaqCatalog} from "./school-faq";
+import {makeServiceSemanticFallback} from "./service-semantic-faq";
+import {startIntroAvailability} from "./start-intro";
+import {type StartFrame,transferCommand} from "./technoline";
+
+export const SERVICE_VOICE_MAX_MS=180000;
+const MAX_TURNS=14;
+const FALLBACK="נתקלנו בתקלה בשיחת המידע. אפשר להשאיר הודעה קולית לשירות הלקוחות.";
+
+/** Separate, short service conversation on the same authenticated PCM socket.
+ * It never constructs TutorSession, reserves lesson access, saves learning
+ * progress, runs lesson tools, or contacts a customer. ASR only transcribes;
+ * all answers and CRM actions are deterministic and server-side. */
+export class ServiceVoiceSession {
+  private abort=new AbortController();
+  private input=new AsyncQueue<Uint8Array>(v=>v.byteLength);
+  private disconnected=false;
+  private busy=false;
+  constructor(private socket:WebSocket,private env:Env,private s:Settings,private ownerId:string,
+    private start:StartFrame,private admission:ServiceVoiceAdmission){}
+  receive(data:string|ArrayBuffer){
+    if(this.abort.signal.aborted)return;
+    if(typeof data==="string"){
+      try{if(["stop","hangup","end"].includes(String(JSON.parse(data).type).toLowerCase()))this.stop("caller_disconnected",true);}catch{}
+      return;
+    }
+    if(this.busy)return;
+    if(data.byteLength%2||data.byteLength>128*1024||this.input.size+data.byteLength>640000){this.stop("invalid_audio");return;}
+    this.input.push(new Uint8Array(data));
+  }
+  stop(reason="admin_requested",disconnected=false){this.disconnected ||= disconnected;this.abort.abort(reason);this.input.end();}
+  pbxClosed(){this.stop("caller_disconnected",true);}
+  private async speak(synth:BasicTranslator,text:string){
+    this.busy=true;
+    try{
+      const pcm=await approvedServiceVoiceRecording(text,this.env).catch(()=>null) ?? await synth.speak(text,"he-IL","Standard-B");
+      this.abort.signal.throwIfAborted();
+      for(let offset=0;offset<pcm.length;offset+=FRAME_BYTES){
+        const frame=new Uint8Array(FRAME_BYTES);frame.set(pcm.subarray(offset,offset+FRAME_BYTES));
+        this.socket.send(frame);await sleep(FRAME_MS,this.abort.signal);
+      }
+    }finally{this.input.discard(()=>true);this.busy=false;}
+  }
+  async run(_raw:string,_profile:string|null,_shared:boolean){
+    const progress=new ProgressStore(this.env.DB),b=new BusinessStore(this.env.DB);
+    let claimed=false;
+    let target=this.admission.source;
+    let turns=0;
+    let timeout:ReturnType<typeof setTimeout>|undefined;
+    let heartbeat:ReturnType<typeof setInterval>|undefined;
+    const synth=new BasicTranslator(this.env,this.s);
+    try{
+      claimed=await progress.claimCall(this.start.callId,"service-faq",this.ownerId);
+      if(!claimed||!this.env.AI||this.abort.signal.aborted)return;
+      timeout=setTimeout(()=>this.stop("service_time_limit"),SERVICE_VOICE_MAX_MS);
+      heartbeat=setInterval(()=>{void progress.renewCall(this.start.callId,this.ownerId).then(ok=>{if(!ok)this.stop("service_lease_lost");}).catch(()=>this.stop("service_lease_failed"));},5000);
+      const conversation=new ServiceVoiceConversation(async()=>{
+        const availability=await startIntroAvailability(this.env.DB,this.admission.customerId).catch(()=>({available:false,remaining:0}));
+        return schoolFaqCatalog(await b.list("packages").catch(()=>[]),paymentsConfigured(this.env),availability.available);
+      }, input=>recordServiceIntake(this.env.DB,{...input,customerId:this.admission.customerId,callId:this.start.callId}),visiblePhone(this.start.caller)??"",target,makeServiceSemanticFallback(this.env.AI,this.abort.signal),async()=>(await withdrawServiceCallback(this.env.DB,{customerId:this.admission.customerId,callId:this.start.callId})).withdrawn);
+      await this.speak(synth,target==="service"?SERVICE_VOICE_GREETING:SALES_VOICE_GREETING);
+      let speech:Uint8Array[]=[],bytes=0,voiced=0,silent=0,lastVoice=Date.now();
+      while(!this.abort.signal.aborted&&turns<MAX_TURNS){
+        let pcm:Uint8Array|null;
+        try{pcm=await this.input.next(AbortSignal.any([this.abort.signal,AbortSignal.timeout(35_000)]));}
+        catch(error){if(!this.abort.signal.aborted&&error instanceof DOMException&&error.name==="TimeoutError")break;throw error;}
+        if(!pcm)break;
+        if(meanSquare(pcm)>=300**2){speech.push(pcm);bytes+=pcm.length;voiced+=pcm.length;silent=0;lastVoice=Date.now();}
+        else if(speech.length){speech.push(pcm);bytes+=pcm.length;silent+=pcm.length;}
+        if(!speech.length&&Date.now()-lastVoice>30_000)break;
+        if(!speech.length||(silent<12800&&bytes<240000))continue;
+        const utterance=concat(speech),enough=voiced>=4800;
+        speech=[];bytes=voiced=silent=0;
+        if(!enough)continue;
+        this.busy=true;
+        try{
+          const heard=await whisperTurn(this.env.AI,upsample8kTo16k(utterance),this.abort.signal);
+          if(!heard)continue;
+          turns++;
+          // Durable intake is awaited before any receipt is spoken. If the
+          // caller disconnects while the write completes, the case survives.
+          const answer=await conversation.respond(heard);
+          if(this.abort.signal.aborted)break;
+          if(answer.returnTo)target=answer.returnTo;
+          await this.speak(synth,answer.text);lastVoice=Date.now();
+          if(answer.returnTo)break;
+        }finally{this.busy=false;this.input.discard(()=>true);}
+      }
+    }catch{
+      if(!this.abort.signal.aborted){target="service";await this.speak(synth,FALLBACK).catch(()=>{});}
+    }finally{
+      if(timeout)clearTimeout(timeout);if(heartbeat)clearInterval(heartbeat);
+      this.stop("service_finished");
+      if(claimed){
+        await progress.releaseCall(this.start.callId,this.ownerId).catch(()=>{});
+        // No caller identity, speech, price, or callback details enter logs.
+        console.info("Service voice completed",{turns,source:this.admission.source});
+      }
+      if(!this.disconnected)try{this.socket.send(transferCommand(extensionPath(this.admission.base,target==="sales"?"/3":"/4")));}catch{}
+      try{this.socket.close(1000,"service ended");}catch{}
+    }
+  }
+}
