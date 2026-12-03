@@ -9,7 +9,8 @@ import { customerPackageName } from "../../src/paymentCopy";
 // This marker comes only from the server's general-information builder. It is
 // carried explicitly across internal wrappers and never serialized or exposed.
 const PUBLIC_GENERAL_MENU = Symbol("general-public-sales-menu");
-const MENU_NAMES = new Set(["isaacPackage","isaacSinglePackage","isaacSalesFaq","isaacSalesFaqBack"]);
+const MENU_NAMES = new Set(["isaacPackage","isaacSinglePackage","isaacSalesFaq","isaacSalesFaqBack","isaacBuyerFaqBack"]);
+const buyerQuoteName = /^isaacBuyerQuote[a-f0-9]{16}$/;
 const publicNames = new Map(PRICING_PACKAGES.filter(p=>p.product==="school").map(p=>[p.id,p.name]));
 export function publicPackageForSalesAudio(pkg:Record<string,any>) {
   return pkg.product==="school" && publicNames.has(pkg.id) && typeof pkg.name==="string" &&
@@ -19,7 +20,8 @@ export function markPublicSalesMenu<T extends IVRResponse>(menu:T):T {
   Object.defineProperty(menu,PUBLIC_GENERAL_MENU,{value:true,enumerable:false});
   return menu;
 }
-const isPublic=(menu:IVRResponse)=>!!(menu as any)[PUBLIC_GENERAL_MENU]&&menu.type==="simpleMenu"&&MENU_NAMES.has(menu.name);
+const eligibleMenu=(menu:IVRResponse)=>MENU_NAMES.has(menu.name)||(buyerQuoteName.test(menu.name)&&menu.enabledKeys==="0,1");
+const isPublic=(menu:IVRResponse)=>!!(menu as any)[PUBLIC_GENERAL_MENU]&&menu.type==="simpleMenu"&&eligibleMenu(menu);
 export function carryPublicSalesMenu<T extends IVRResponse>(from:IVRResponse,to:T):T {
   return isPublic(from)?markPublicSalesMenu(to):to;
 }
@@ -55,7 +57,10 @@ function validWav(bytes:Uint8Array) {
     v.getUint32(40,true)===bytes.length-44&&(bytes.length-44)%2===0&&bytes.subarray(44).some(b=>b!==0);
 }
 async function cacheIdentity(menu:IVRResponse,text:string) {
-  const hash=await sha256Hex(JSON.stringify([version,voice,menu.name,menu.enabledKeys,text]));
+  // The nonce remains in the IVR callback and its state, never in the
+  // narration key. Identical public quote text + keys share one rendition.
+  const menuClass=buyerQuoteName.test(menu.name)?"isaacBuyerQuote":menu.name;
+  const hash=await sha256Hex(JSON.stringify([version,voice,menuClass,menu.enabledKeys,text]));
   return {hash,id:prefix+hash};
 }
 async function hmac(secret:string, id:string, audioHash:string, expiry:number) {
