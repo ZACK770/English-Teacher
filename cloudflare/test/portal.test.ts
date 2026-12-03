@@ -824,7 +824,7 @@ it("blocks browser, PBX, and text calls at the shared budget without connecting 
   await phoneTutor.run(JSON.stringify({ ...start, token: "test-channel", callId: "phone-budget", caller: "0500000002" }), "student", false);
   expect(browser.send).toHaveBeenCalledWith(JSON.stringify({ type: "hangup", reason: "gemini_budget_reached" }));
   expect(play).toHaveBeenCalledExactlyOnceWith("overload");
-  expect(phone.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "hangup" }));
+  expect(phone.send).toHaveBeenLastCalledWith(JSON.stringify({type:"transfer_extension",target:"/99/4"}));
   expect(db.sql.prepare("SELECT call_id FROM usage_allocations WHERE call_id IN ('web-budget','phone-budget')").all()).toEqual([]);
   expect((await request("/v1/bots/student/turn", tokenA, { text: "Hello" })).status).toBe(429);
   expect(connect).not.toHaveBeenCalled();
@@ -2599,7 +2599,7 @@ describe("real learner portal", () => {
     expect(speak).not.toHaveBeenCalled();
     if (fault) {
       expect(send).toHaveBeenNthCalledWith(1, noticePcm("fault").slice(0, FRAME_BYTES));
-      expect(send).toHaveBeenLastCalledWith(JSON.stringify({ type: "hangup" }));
+      expect(send).toHaveBeenLastCalledWith(JSON.stringify({type:"transfer_extension",target:"/4"}));
     }
   });
 
@@ -2828,6 +2828,9 @@ describe("real learner portal", () => {
     await session.run(JSON.stringify({ type: "start", token: "router-channel", callId: "qa-recap-int", caller: "0500000001", format: "pcm16;rate=8000;ch=1" }), null, true);
     expect(submitToolResult).toHaveBeenCalledWith(expect.objectContaining({ id: "c1", name: "request_summary_callback" }), true, undefined);
     expect(submitToolResult).toHaveBeenCalledWith(expect.objectContaining({ id: "c2", name: "request_summary_callback" }), true, undefined);
+    expect(fetcher).not.toHaveBeenCalled();
+    const ended = "https://x/v1/technoline/ivr/service?key=pbx-key&PBXcallId=qa-recap-int&PBXnum=0765673575&PBXextensionPath=%2F99%2F4&PBXphone=0500000001&PBXcallStatus=HANGUP";
+    for(let i=0;i<2;i++) await handleCallback(new Request(ended),env,s,"service");
     expect(fetcher).toHaveBeenCalledOnce();
   });
   it.each([

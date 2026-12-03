@@ -10,14 +10,15 @@ import { adOpening, adRuntimeContext, PHONE_TUTOR_PITCH, registerPirsumfonEntry,
 import { z } from "zod";
 import { BusinessStore } from "./business";
 import { CONTACT_OPTOUT_PROMPT, contactOptOutConfirmation, suppressVerifiedCaller } from "./contact-suppression";
-import { canCallWithLessonSummary, normalizePhone, SPEAKCALL_PHONE } from "./callbacks";
+import { BasicTranslator } from "./basic";
+import { callWithLessonSummary, lessonSummaryAudioText, canCallWithLessonSummary, normalizePhone, SPEAKCALL_PHONE } from "./callbacks";
 import { type Env, type Settings, HttpError, extensionPath, nowIso, paymentsConfigured, randomHex, secureEqual, sha256Hex, withinBase } from "./env";
 import { PaymentStore, paymentResponse, canPurchaseByPhone, SCHOOL_SALES_PACKAGE_IDS } from "./payments";
 import { ProgressStore } from "./progress";
 import { DEFAULT_TEACHER_NAME, learnerDisplayName, PlanSchema, TeacherSchema, teachersKind } from "./learner";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
-import { recordedHangup, reviewedMenuRecordingForText, withRecordedAudio } from "./phone-audio";
+import { reviewedMenuRecordingForText, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
 import { dedicatedOfferResponse, enterSalesOffer, salesOfferResponse } from "./sales-offer";
 import { isPhonePromotionPackage } from "./sales-offer-product";
@@ -54,7 +55,7 @@ export type IVRResponse = Record<string, any>;
 export const menu = (name: string, content: string, keys: string): IVRResponse => ({
   type: "simpleMenu", name, enabledKeys: keys, times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [{ text: content }],
 });
-const SERVICE_MODE_COPY = "להשארת הודעה קולית רגילה הקישו אחת. לשאלה בקול או להשארת בקשת שירות לנציג המידע הממוחשב הקישו שתיים. לחזרה לתפריט הראשי הקישו אפס.";
+const SERVICE_MODE_COPY = "להשארת הודעה, הקישו 1. לבירורים ולהשארת פנייה באמצעות נציג שירות וירטואלי, הקישו 2. לתפריט הראשי, הקישו 0.";
 const REMOVE = ["isaacServiceMode","isaacMain", "isaacTeacher", "isaacTranslation", "isaacLanguage", "isaacSales", "isaacQuota", "isaacBasicMode", "isaacAdvancedMode", "isaacThanks", "isaacMessage", "FILEID_isaacMessage", "isaacBotChoice", "isaacMode", "isaacOptions"];
 export const CH14_OWNER_PHONE = "0527180504";
 export const isCh14Owner = (phone?: string): boolean => normalizePhone(phone ?? "") === CH14_OWNER_PHONE;
@@ -92,6 +93,9 @@ export function ivrResponse(route: string, p: Record<string, string>, copy: IVRC
     advanced: ["isaacAdvancedMode", copy.school_mode, "0,1,2", { "0": "/1", "1": "/1/2/1", "2": "/1/2/1" }],
   };
   if (route === "service") {
+    if (!p.FILEID_isaacMessage && p.isaacMessage === "ERROR") {
+      return [{ type: "simpleMessage", files: [{text:"לא הצלחנו לשמור את ההודעה. אפשר להתקשר שוב מאוחר יותר."}] }, {type:"hangup"}];
+    }
     if (p.FILEID_isaacMessage || p.isaacMessage) {
       return p.isaacThanks === "0" ? go() : ["1", "ERROR"].includes(p.isaacThanks) ? { type: "hangup" } : menu("isaacThanks", copy.thanks, "0,1");
     }
@@ -353,12 +357,36 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
   } catch (error) {
     if (error instanceof HttpError && error.status < 500) throw error;
     console.warn("Technoline IVR callback failed");
-    return p.PBXcallStatus === "HANGUP" ? { type: "hangup" } : recordedHangup("fault", publicBaseUrl);
+    if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+    if (route === "service" && path === extensionPath(s.projectPath, "/4/2")) return {type:"goTo",goTo:extensionPath(s.projectPath,"/4/1"),removeParams:REMOVE};
+    if (route === "service" || path === extensionPath(s.projectPath, "/4")) {
+      if (p.isaacServiceMode === "0") return { type:"goTo", goTo:extensionPath(s.projectPath), removeParams:REMOVE };
+      // The provider can record the message even if the application's database
+      // is unavailable. Never re-enter /4 recursively or open a fresh recording
+      // after receiving the provider's completed recording.
+      return ivrResponse("service", p, IVRCopySchema.parse({}), s.projectPath);
+    }
+    return { type: "goTo", goTo: extensionPath(s.projectPath, "/4"), removeParams: REMOVE };
   }
 }
 
 async function authenticatedCallback(p: Record<string, string>, env: Env, s: Settings, route: string, callId: string, path: string, clock: number, method: string, ctx?: ExecutionContext): Promise<IVRResponse> {
   const b = new BusinessStore(env.DB);
+  if (p.PBXcallStatus === "HANGUP" && s.systemPhone === SPEAKCALL_PHONE) {
+    const phone = normalizePhone(p.PBXphone);
+    const deliver = async () => {
+      const pending = await b.setting("summary-after-help:" + callId);
+      if (!phone || !pending || pending.base !== s.projectPath || pending.caller !== await sha256Hex(phone)) return;
+      const text = lessonSummaryAudioText(pending.points, pending.learnerTurns);
+      // The provider hangup is the end of the entire phone call, unlike the
+      // WebSocket closing on transfer. The dialer atomically deduplicates replays.
+      await callWithLessonSummary(env, phone, callId, () => new BasicTranslator(env,s).speak(text,"he-IL","Standard-B",false));
+      await env.DB.prepare("DELETE FROM console_settings WHERE id=?").bind("summary-after-help:" + callId).run();
+    };
+    const delivered = deliver().catch(() => console.warn("Deferred lesson summary was not confirmed"));
+    if (ctx) ctx.waitUntil(delivered); else await delivered;
+  }
+
   // The existing personal area is reachable via root key 2 or 9; only its
   // own explicit key 9 is an unsubscribe, never a lesson/sales/payment key.
   const optionsOptOut = route === "options" && path === extensionPath(s.projectPath, "/2") && p.isaacOptions === "9";
@@ -421,15 +449,24 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     serviceVoiceTransfer=!!admitted;
     return admitted;
   };
-  if (route === "quota") {
+  if (route === "service" && path === extensionPath(s.projectPath, "/4/2")) {
+    if (p.PBXcallStatus === "HANGUP") result = { type:"hangup" };
+    else {
+      const available = !offerContext.service_voice_failed && serviceVoiceAvailable(env);
+      const admission = available ? await voice("service") : null;
+      result = admission ?? {type:"goTo",goTo:extensionPath(s.projectPath,"/4/1"),removeParams:REMOVE};
+    }
+  } else if (route === "quota") {
     const needsPaymentCheck = p.PBXcallStatus !== "HANGUP" && !["0", "4", "ERROR"].includes(p.isaacQuota);
     const paymentBlocked = needsPaymentCheck ? await b.schoolPaymentBlocked(customerId).catch(() => null) : false;
     result = quotaResponse(p, s.projectPath, paymentBlocked);
   }
   else if(route==="service" && path===extensionPath(s.projectPath,"/4") && p.PBXcallStatus!=="HANGUP" && !p.FILEID_isaacMessage && !p.isaacMessage && !p.isaacThanks &&
       p.isaacServiceMode!=="1" && serviceVoiceAvailable(env)) {
-    const offered=(await b.loadContext(callId)).service_menu_offered;
-    if(p.isaacServiceMode==="2"&&offered?.customer===customerId&&offered.expires>Date.now()) result=await voice("service").then(r=>r?{...r,removeParams:["isaacServiceMode","isaacMessage","isaacThanks"]}:ivrResponse("service",p,copy,s.projectPath));
+    const serviceContext=await b.loadContext(callId);
+    const offered=serviceContext.service_menu_offered;
+    if(serviceContext.service_voice_failed && !["0","ERROR"].includes(p.isaacServiceMode)) result=ivrResponse("service",p,copy,s.projectPath);
+    else if(p.isaacServiceMode==="2"&&offered?.customer===customerId&&offered.expires>Date.now()) result=await voice("service").then(r=>r?{...r,removeParams:["isaacServiceMode","isaacMessage","isaacThanks"]}:ivrResponse("service",p,copy,s.projectPath));
     else if(p.isaacServiceMode==="0") result={type:"goTo",goTo:extensionPath(s.projectPath),removeParams:REMOVE};
     else if(p.isaacServiceMode==="ERROR") result={type:"hangup"};
     else {await b.saveContext(callId,{service_menu_offered:{customer:customerId,expires:Date.now()+120000}});result={...menu("isaacServiceMode",SERVICE_MODE_COPY,"0,1,2"),removeParams:["isaacServiceMode"]};}

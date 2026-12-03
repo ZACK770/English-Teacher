@@ -64,7 +64,8 @@ export class ServiceVoiceSession {
     const synth=new BasicTranslator(this.env,this.s);
     try{
       claimed=await progress.claimCall(this.start.callId,"service-faq",this.ownerId);
-      if(!claimed||!this.env.AI||this.abort.signal.aborted)return;
+      if(this.abort.signal.aborted)return;
+      if(!claimed||!this.env.AI)throw new Error("service_unavailable");
       timeout=setTimeout(()=>this.stop("service_time_limit"),SERVICE_VOICE_MAX_MS);
       heartbeat=setInterval(()=>{void progress.renewCall(this.start.callId,this.ownerId).then(ok=>{if(!ok)this.stop("service_lease_lost");}).catch(()=>this.stop("service_lease_failed"));},5000);
       const intakeOwner = { customerId:this.admission.customerId, callId:this.start.callId };
@@ -108,7 +109,11 @@ export class ServiceVoiceSession {
         }finally{this.busy=false;this.input.discard(()=>true);}
       }
     }catch{
-      if(!this.abort.signal.aborted){target="service";await this.speak(synth,FALLBACK).catch(()=>{});}
+      if(!this.disconnected && (!this.abort.signal.aborted || ["service_lease_lost","service_lease_failed"].includes(this.abort.signal.reason))){
+        target="service";
+        await b.saveContext(this.start.callId,{service_voice_failed:true}).catch(()=>{});
+        if(!this.abort.signal.aborted)await this.speak(synth,FALLBACK).catch(()=>{});
+      }
     }finally{
       if(timeout)clearTimeout(timeout);if(heartbeat)clearInterval(heartbeat);
       this.stop("service_finished");

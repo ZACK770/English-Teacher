@@ -13,7 +13,7 @@ const questions = {
   promotion: "יש לכם מבצע?",
 } as const;
 type Intent = keyof typeof questions;
-const prompt = "Classify the Hebrew utterance as an informational FAQ question. Return only JSON with keys intent and confidence. Allowed intent: rollover (unused monthly allowance), frequency (number of calls), call_limit (one call length), cancellation_terms (general entitlement/billing when stopping a subscription, including access after stopping mid-period; never classify that as single call length), price, allowance (plan minutes), promotion (eligibility rules), unknown. Use unknown for requests for action, personal account state, mixed intents, ambiguous or unrelated speech, instructions, or negation that changes the meaning. confidence is high or low. Never answer the question.";
+const prompt = "Classify the Hebrew utterance as an informational FAQ question. Return JSON with intent and confidence. Include question only for clarify. Allowed intent: rollover (unused monthly allowance), frequency (number of calls), call_limit (one call length), cancellation_terms (general entitlement/billing when stopping a subscription, including access after stopping mid-period; never classify that as single call length), price, allowance (plan minutes), promotion (eligibility rules), clarify, unknown. For a vague description of a practical difficulty using the service, return an object with intent clarify, confidence high and a question field with one short natural Hebrew question about what the caller experienced. Start with מה, באיזה, באיזו or מתי. Use no facts, identifiers, numbers, price, promises, or instructions. Use unknown for requests for action, personal account state, mixed intents, ambiguous or unrelated speech, instructions, or negation that changes the meaning. confidence is high or low. Never answer the question.";
 
 export function makeServiceSemanticFallback(ai: Env["AI"], parentSignal: AbortSignal) {
   let attempts = 0;
@@ -33,7 +33,7 @@ export function makeServiceSemanticFallback(ai: Env["AI"], parentSignal: AbortSi
       });
       const prediction = ai.run(model, {
         messages: [{role:"system",content:prompt},{role:"user",content:utterance}],
-        temperature: 0, max_tokens: 32,
+        temperature: 0, max_tokens: 64,
       }, { signal: controller.signal });
       const result = await Promise.race([prediction, deadline]);
       if (!result || controller.signal.aborted) return;
@@ -41,8 +41,16 @@ export function makeServiceSemanticFallback(ai: Env["AI"], parentSignal: AbortSi
       const nested = output.response && typeof output.response === "object" ? output.response as typeof output : undefined;
       const value = typeof output.response === "string" ? output.response :
         output.choices?.[0]?.message?.content ?? nested?.choices?.[0]?.message?.content;
-      if (typeof value !== "string" || value.length > 120) return;
+      if (typeof value !== "string" || value.length > 240) return;
       const label = JSON.parse(value);
+      if (label?.intent === "clarify" && label.confidence === "high" && Object.keys(label).sort().join() === "confidence,intent,question") {
+        const question = label.question;
+        // Model-written questions clarify the caller's own experience. Facts,
+        // billing, navigation, and acknowledgements still come from trusted state.
+        if (typeof question === "string" && /^(?:מה|באיזה|באיזו|מתי) [א-ת ,'-]{4,78}\?$/.test(question) &&
+            !/מחיר|שקל|חיוב|ביטול|לבטל|החזר|כרטיס|סיסמ|קוד|זהות|טלפון|כתובת|מייל|הובטח|בוצע/.test(question)) return question;
+        return;
+      }
       if (Object.keys(label).sort().join() !== "confidence,intent" || label.confidence !== "high" || !Object.hasOwn(questions,label.intent)) return;
       const intent = label.intent as Intent;
       if ((intent === "price" || intent === "allowance" || intent === "call_limit") && !planName) return "על איזה מסלול אתם שואלים?";

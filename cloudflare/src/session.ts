@@ -287,6 +287,8 @@ export class TutorSession {
     let hardLimit: ReturnType<typeof setTimeout> | undefined;
     let geminiConnected = false;
     let authenticated = false;
+    let helpEligible = false;
+    let sentEndCommand = false;
     let nextPreparationFactory: (()=>Promise<NextLessonPreparation|undefined>) | undefined;
     const cascadePilot = this.env.PBX_CASCADE_PILOT === "1";
     try {
@@ -315,6 +317,7 @@ export class TutorSession {
         const start = parseStartFrame(raw, this.s.routerChannels);
         authenticated = true;
         if (this.rejectHiddenCaller(start.caller)) return;
+        helpEligible = !this.portal && !this.pilotBrowser && !cascadePilot;
         profileId = (await this.b.loadContext(start.callId)).selected_bot;
         if (!profileId) {
           const customerId = await this.b.identifyCall(start.caller || "private", start.callId, "ivr");
@@ -349,6 +352,7 @@ export class TutorSession {
         await pilotLog(this.env,"caller_not_authorized");
         return;
       }
+      helpEligible = !this.portal && !this.pilotBrowser && !cascadePilot && !testChannel;
       this.callerPhone = this.portal ? "" : start.caller;
       this.leaseCallId = start.callId;
       if (isCh14Bot(profileId, this.s)) {
@@ -680,16 +684,32 @@ export class TutorSession {
         }
         await budgetRelease;
         if (claimed) await this.progress.releaseCall(this.leaseCallId, this.ownerId);
-        const terminalFailure = this.reason !== "hard_time_limit" && (this.finalNotice === "fault" || this.finalNotice === "overload");
+        const terminalFailure = this.reason !== "hard_time_limit" && (this.finalNotice === "fault" || this.finalNotice === "overload" ||
+          ["call_failed","call_lease_lost","call_lease_failed"].includes(this.reason));
         if (this.offerCall && !this.disconnected && !this.safetyMuted && !terminalFailure) this.returnPath = this.extension(SALES_EXTENSION_PATH);
-        const target = this.safetyMuted || cascadePilot || terminalFailure ? null : this.offerCall && !this.disconnected ? this.returnPath : this.finalMessage || this.reason === "customer_busy" ? null : this.returnPath || (this.controls?.session_end_action === "return_to_menu" ? (shared ? this.extension() : this.s.returnExtension) : null);
+        const target = this.safetyMuted || cascadePilot ? null : terminalFailure ? (helpEligible ? this.extension("/4") : null) : this.offerCall && !this.disconnected ? this.returnPath : this.finalMessage || this.reason === "customer_busy" ? null : this.returnPath || (this.controls?.session_end_action === "return_to_menu" ? (shared ? this.extension() : this.s.returnExtension) : null);
+        if (terminalFailure && target && !this.disconnected && this.summaryCallbackRequested && !this.safetyMuted) {
+          const phone = normalizePhone(this.callerPhone);
+          if (phone) await this.b.putSetting("summary-after-help:" + this.leaseCallId, {
+            caller:await sha256Hex(phone), base:this.pbxBase ?? this.s.projectPath,
+            points:this.meter.lessonSummary?.points, learnerTurns:this.meter.learnerTurns,
+          });
+        }
         if (!this.disconnected) {
+          sentEndCommand = true;
           this.pbx.send(this.portal || this.pilotBrowser ? JSON.stringify({ type: "hangup", reason: this.reason }) : target ? transferCommand(target) : JSON.stringify({ type: "hangup" }));
         }
         willCallWithSummary = !cascadePilot && this.summaryCallbackRequested && !target && !this.safetyMuted && [
           "model:task_completed", "model:caller_requested", "caller_disconnected",
           "hard_time_limit", "idle_timeout", "pbx_input_timeout", "cascade_llm_unavailable", "gemini_reconnect_exhausted",
         ].includes(this.reason);
+      } catch (error) {
+        // A failed accounting/diagnostic write can precede the normal transfer.
+        // Keep the error visible; make at most one handoff on the still-open leg.
+        if (helpEligible && !sentEndCommand && !this.disconnected && !this.safetyMuted && !this.reason.startsWith("model:")) {
+          this.pbx.send(transferCommand(this.extension("/4")));
+        }
+        throw error;
       } finally {
         await budgetRelease;
         if (claimed) await this.progress.releaseCall(this.leaseCallId, this.ownerId).catch(() => {});
