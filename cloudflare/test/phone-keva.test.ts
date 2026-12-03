@@ -1863,8 +1863,14 @@ describe("approved buyer IVR through actual /3 callback",()=>{
   it("the FAQ uses the same admitted service voice path and a failed admission leads to /4",async()=>{
     Object.assign(env,{AI:{},GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
     await callback();
-    expect(await callback({isaacBuyerPackage:"6"})).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4"});
-    expect(await callback({isaacBuyerFaq:"4"})).toMatchObject({type:"goTo",goTo:"/7"});
+    expect(await callback({isaacBuyerPackage:"6"})).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4",files:[
+      {text:"למסלולים הקישו אחת. לתשלום וחידוש הקישו שתיים. לביטול מנוי הקישו שלוש. לחזרה הקישו אפס."},
+      {text:"לשאלה בקול הקישו ארבע."}
+    ]});
+    expect(await callback({isaacBuyerFaq:"1"})).toMatchObject({name:"isaacBuyerFaqBack",enabledKeys:"0,4",files:[
+      {text:expect.stringContaining("180 דקות")},{text:"לחזרה הקישו אפס."},{text:"לשאלה בקול הקישו ארבע."}
+    ]});
+    expect(await callback({isaacBuyerFaqBack:"4"})).toMatchObject({type:"goTo",goTo:"/7"});
     const admission=await b.record("service-voice-admission","buyer");
     expect(admission).toMatchObject({source:"sales",state:"pending"});
     db.sql.prepare("UPDATE console_records SET body=json_set(body,'$.runs',2) WHERE kind='service-voice-admission' AND id='buyer'").run();
