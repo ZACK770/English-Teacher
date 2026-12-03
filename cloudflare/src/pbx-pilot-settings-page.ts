@@ -122,6 +122,15 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <p class="status">זמינות הספקים נבדקת לפי החיבורים המוגדרים, לא באמצעות חיוג. אם התמהיל לא זמין, שיחת מורה בכניסה הראשית תשמיע הודעת תקלה.</p></details>
 <button id="school-promote" disabled>החל את התמהיל השמור על שלוחה 1</button>
 <button id="school-rollback" class="secondary" disabled>שחזר את התמהיל הקודם בשלוחה 1</button>
+<fieldset id="school-tiers"><legend>תמהיל נפרד למתעניינים ולמשלמים</legend>
+<p class="muted">שמור כל תמהיל אחרי בדיקה בחיוג 888. החלוקה כבויה כברירת מחדל; שמירת תמהיל לבדה אינה משנה את שלוחה 1. הפעלה נפרדת תחיל את החלוקה רק מהחיוג הבא, ולא על תרגום בסיסי או שיחות חריגות.</p>
+<p id="tier-status" class="status" role="status"></p>
+<p><strong>מתעניינים / ללא חיוב אמיתי</strong></p><p id="tier-interest" class="muted"></p>
+<div class="line"><button class="secondary" id="tier-save-interest" disabled>שמור את 888 למתעניינים</button><button class="secondary" id="tier-test-interest" disabled>הפעל ב־888 לבדיקה</button></div>
+<p><strong>לקוחות ששילמו בפועל</strong></p><p id="tier-paid" class="muted"></p>
+<div class="line"><button class="secondary" id="tier-save-paid" disabled>שמור את 888 למשלמים</button><button class="secondary" id="tier-test-paid" disabled>הפעל ב־888 לבדיקה</button></div>
+<div class="line"><button id="tier-enable" disabled>הפעל חלוקה בשלוחה 1</button><button id="tier-disable" class="secondary" disabled>כבה וחזור לברירת המחדל</button></div>
+</fieldset>
 </section>
 <section id="english-preview-panel" hidden>
 <h2>בדיקה בדפדפן</h2>
@@ -347,6 +356,36 @@ function showSchool() {
   $('school-promote').disabled = false;
   $('school-rollback').disabled = !productionCanRollback;
   englishFallbackEditors();
+  showTiers();
+}
+function showTiers() {
+  const tiers=version.productionTiers||{enabled:false};
+  for(const tier of ['interest','paid']){
+    write('tier-'+tier,tiers[tier]?mixText(tiers[tier]):'טרם נשמר תמהיל.');
+    $('tier-save-'+tier).disabled=Boolean(tiers.enabled)||!version.activeEffective;
+    $('tier-test-'+tier).disabled=!tiers[tier];
+  }
+  $('tier-enable').disabled=Boolean(tiers.enabled)||!tiers.interest||!tiers.paid||!version.productionEffective;
+  $('tier-disable').disabled=!tiers.enabled;
+  write('tier-status',tiers.enabled?'החלוקה פעילה מהחיוג הבא.':'החלוקה כבויה; תמהיל ברירת המחדל של שלוחה 1 לא השתנה.');
+}
+async function tierAction(mode,tier){
+  const tiers=version.productionTiers||{enabled:false};
+  try{
+    if(mode==='tier-save'&&draftChanged()){write('tier-status','שמור את הטיוטה ל־888 ובדוק אותה לפני שמירת הקהל.');return;}
+    if(mode==='tier-enable'&&!confirm('להפעיל את שני התמהילים השמורים בשלוחה 1 מהחיוג הבא? יש לבדוק את שניהם בפועל ב־888 לפני ההפעלה.'))return;
+    if(mode==='tier-disable'&&!confirm('לכבות את החלוקה ולחזור לתמהיל ברירת המחדל מהחיוג הבא?'))return;
+    const result=await api('settings','PUT',{production:mode,tier,expectedMix:mode==='tier-save'?version.active:undefined,expectedTiers:mode==='tier-enable'?tiers:undefined});
+    Object.assign(version,result);showSchool();
+  }catch(error){write('tier-status',error.message);}
+}
+async function testTier(tier){
+  const mix=version.productionTiers?.[tier];
+  if(!mix||!confirm('להעביר את התמהיל השמור ל־888 בלבד, לצורך חיוג בדיקה? שלוחה 1 לא תשתנה.'))return;
+  try{
+    const result=await api('settings','PUT',{...mix,capture:version.active.capture,coach:version.active.coach,semantic:version.active.semantic});
+    applySettings(result);selectChannel('888');write('settings-status','התמהיל השמור מוכן לחיוג־בדיקה ב־888 בלבד.');
+  }catch(error){write('tier-status',error.message);}
 }
 function showSchoolDraft() {
   if (version) write('school-draft', mixText(readDraft()));
@@ -632,6 +671,12 @@ $('interruption').onchange = enableTuning;
 $('reset-tuning').onclick = () => { setTuning(tuningDefaults); showSchoolDraft(); write('settings-status','הערכים המומלצים הוצגו. לחץ שמור לחיוג הבא כדי להחיל.'); };
 $('school-promote').onclick = () => school('cascade');
 $('school-rollback').onclick = () => school('rollback');
+for(const tier of ['interest','paid']){
+  $('tier-save-'+tier).onclick=()=>tierAction('tier-save',tier);
+  $('tier-test-'+tier).onclick=()=>testTier(tier);
+}
+$('tier-enable').onclick=()=>tierAction('tier-enable');
+$('tier-disable').onclick=()=>tierAction('tier-disable');
 for (const id of ['model','speech','voice','speed','temperature','languages','interruption','endpoint','phone-inworld-model','phone-inworld-language', ...tuningKeys]) {
   $(id).addEventListener('input', showSchoolDraft);
 }

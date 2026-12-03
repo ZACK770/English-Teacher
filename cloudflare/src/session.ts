@@ -13,7 +13,8 @@ import { callWithLessonSummary, canCallWithLessonSummary, lessonSummaryAudioText
 import { adultControls, controlsFromSettings, type TutorControls } from "./controls";
 import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, SCHOOL_TEACHER_SPEED, secureEqual, sha256Hex, withinBase } from "./env";
 import { GeminiLive, type ToolCall } from "./gemini";
-import { googleVoiceModel } from "./pbx-pilot-google";
+import { googleVoiceModel, googlePilotVoices } from "./pbx-pilot-google";
+import { isSchoolVoiceEnvelope, schoolVoiceTierForCall, type SchoolVoiceSettingsEnvelope } from "./school-voice-tiers";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "./cascade";
 import { googleFallbackSpeech, whisperTurn, workersAiReply } from "./cascade-fallback";
 import { coachMode, TranscriptCoach } from "./lesson-coach";
@@ -376,21 +377,23 @@ export class TutorSession {
       const schoolVoiceRequired = !cascadePilot && shared && !this.portal && bot.role === "teacher" &&
         callContext.primary_teacher_entry && callContext.quick_entry === "school";
       let schoolVoiceSource = "settings_binding_missing";
+      let schoolTiers: SchoolVoiceSettingsEnvelope["tiers"] | undefined;
       if (schoolVoiceRequired) {
-        const selected = await this.env.SCHOOL_VOICE_SETTINGS?.fetch("https://internal.invalid/settings", {
+        const selected = await this.env.SCHOOL_VOICE_SETTINGS?.fetch("https://internal.invalid/settings?include_tiers=1", {
           signal: AbortSignal.timeout(1500),
         }).then(async response => {
           schoolVoiceSource = "settings_unavailable";
           if (!response.ok) return null;
-          const config = await response.json<CascadeConfig | null>();
+          const value = await response.json<CascadeConfig | SchoolVoiceSettingsEnvelope | null>();
+          if (isSchoolVoiceEnvelope(value)) schoolTiers = value.tiers;
+          const config = isSchoolVoiceEnvelope(value) ? value.default : value;
           schoolVoiceSource = config ? "cascade_configured" : "no_effective_cascade";
           return config;
         }).catch(() => { schoolVoiceSource = "settings_unavailable"; return null; });
         if (selected) {
           this.cascadeConfig = { ...selected, speed: Number(this.env.SCHOOL_TEACHER_SPEED) || SCHOOL_TEACHER_SPEED };
           this.schoolCascade = true;
-          await this.latency("school_voice_selected", { model: selected.model, voice: selected.voice,
-            speech: selected.speech==="soniox"?"Soniox":selected.googleKey ? ("Google "+googleVoiceModel(selected.voice)) : "Inworld" });
+
         }
         this.controls = { ...this.controls, store_transcripts: true };
       }
@@ -451,6 +454,26 @@ export class TutorSession {
         return;
       }
       if (this.abort.signal.aborted) return;
+      let voiceTier: "default" | "paid" | "interest" = "default";
+      if (schoolVoiceRequired && schoolTiers) {
+        const requested = await schoolVoiceTierForCall(allowance.mode,{ad:adCall,offer:this.offerCall,qa:qaPhoneTrial},()=>this.b.hasPaidSchoolReservation(this.callId));
+        const selected = requested ? schoolTiers[requested] : null;
+        if (selected && requested) {
+          this.cascadeConfig = selected;
+          this.schoolCascade = true;
+          voiceTier = requested;
+          // The exposed pilot voice catalogue is male. Keep the spoken persona
+          // in sync with the selected voice without recomputing the lesson.
+          const maleVoice = selected.speech === "google" ? googlePilotVoices.some(v=>v.id===selected.voice) : ["Amos","Adrian"].includes(selected.voice);
+          if (maleVoice && this.controls.teacher_female) this.controls = {...this.controls,teacher_female:false,
+            learner_instructions:this.controls.learner_instructions?.replace("refer to yourself in feminine Hebrew forms.","refer to yourself in masculine Hebrew forms.")};
+        }
+      }
+      if (schoolVoiceRequired && this.cascadeConfig) {
+        const selected = this.cascadeConfig;
+        await this.latency("school_voice_selected",{model:selected.model,voice:selected.voice,tier:voiceTier,
+          speech:selected.speech==="soniox"?"Soniox":selected.googleKey ? "Google "+googleVoiceModel(selected.voice) : "Inworld"});
+      }
       if (schoolVoiceRequired && !this.cascadeConfig && allowance.mode !== "basic") {
         this.reason = "call_failed";
         this.finalNotice = "fault";
