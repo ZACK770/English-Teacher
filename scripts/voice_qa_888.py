@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+import urllib.error
 import urllib.request
 import wave
 from array import array
@@ -405,10 +406,17 @@ class LabAPI:
         try:
             with self.opener.open(request, timeout=12) as response:
                 return json.load(response)
+        except urllib.error.HTTPError as error:
+            # Status only; never log response body, URL, headers or credentials.
+            raise QAError(f"Voice Lab diagnostics HTTP {error.code}") from None
+        except urllib.error.URLError:
+            raise QAError("Voice Lab diagnostics network request failed") from None
+        except json.JSONDecodeError:
+            raise QAError("Voice Lab diagnostics returned invalid JSON") from None
         except Exception as error:
             if isinstance(error, QAError):
                 raise
-            raise QAError("Voice Lab read failed; check authorization and network") from None
+            raise QAError("Voice Lab diagnostics read failed") from None
 
     def list_calls(self) -> list[dict]:
         return self.get("calls").get("calls", [])
@@ -888,7 +896,7 @@ def evaluate(
     expected_in = " ".join(scenario.prompts[: exercise["sent"]])
     recognized_in = " ".join(merged["input"])
     tutor_log = " ".join(merged["output"])
-    audible = " ".join(heard or [])
+    audible = " ".join(heard if heard is not None else exercise.get("partial_heard", []))
     events = logs.get("events", [])
     delay = [
         float(x)
@@ -904,12 +912,19 @@ def evaluate(
     final_cost = cost_samples[-1] if cost_samples else None
     # Do not trust only model logs: teacher audio has its own transcription.
     leakage = {
-        "teacher_log": bool(LEAK.search(tutor_log)),
-        "teacher_audio": bool(LEAK.search(audible)) if heard is not None else None,
+        "teacher_log": bool(LEAK.search(tutor_log)) if tutor_log else None,
+        # A leak in partial ASR is still a failure; a clean partial ASR proves nothing.
+        "teacher_audio": bool(LEAK.search(audible))
+        if heard is not None
+        else (True if LEAK.search(audible) else None),
     }
-    learner_wer = wer(expected_in, recognized_in)
-    tts_wer = wer(tutor_log, audible) if heard is not None else None
+    learner_wer = wer(expected_in, recognized_in) if recognized_in else None
+    tts_wer = wer(tutor_log, audible) if heard is not None and tutor_log else None
     problems = []
+    if exercise.get("diagnostics_read_error"):
+        problems.append("diagnostic_read_unavailable")
+    if exercise.get("independent_audio_asr_error"):
+        problems.append("independent_audio_asr_failed")
     if exercise["error"] or exercise["sent"] != len(scenario.prompts):
         problems.append("conversation_incomplete")
     if scenario.expect_hangup and not exercise.get("provider_hangup_before_stop"):
@@ -935,7 +950,10 @@ def evaluate(
         problems.append("teacher_audio_turn_missing")
     if any(x["clipped_fraction"] > 0.01 or x["rms"] < 100 for x in stats):
         problems.append("audio_quality_signal")
-    keywords = [w for w in scenario.critical if w not in words(tutor_log)]
+    topic_evidence = tutor_log or (" ".join(heard) if heard is not None else "")
+    keywords = (
+        [w for w in scenario.critical if w not in words(topic_evidence)] if topic_evidence else []
+    )
     if keywords:
         problems.append("expected_topic_not_observed")
     local = exercise["local_response_ms"]
@@ -966,6 +984,8 @@ def evaluate(
         "learner_asr_wer": learner_wer,
         "teacher_audio_vs_log_wer": tts_wer,
         "independent_audio_asr": heard is not None,
+        "diagnostics_read_error": exercise.get("diagnostics_read_error"),
+        "independent_audio_asr_error": exercise.get("independent_audio_asr_error"),
         "teacher_audio": stats,
         "expected_topic_missing": keywords,
         "local_response_ms": {"p50": pct(local, 0.5), "p95": pct(local, 0.95)},
@@ -1014,6 +1034,67 @@ def no_redirect_websocket_connector():
     return NoRedirectWebSocket
 
 
+async def collect_live_evidence(
+    data: dict,
+    path: Path,
+    api: LabAPI,
+    before: set[str],
+    wall_started: float,
+    audio: QAProductionAudio,
+) -> tuple[dict, dict, list[str] | None]:
+    # Preserve all returned audio and exact server-announced identity before network
+    # diagnostics or independent ASR can fail. Never substitute an ambiguous call ID.
+    announced = data.get("announced_id")
+    data["call_id"] = announced if api.machine and MACHINE_ID.fullmatch(announced or "") else None
+    for index, clip in enumerate(data["clips"]):
+        write_wav(path / f"teacher-{index:02d}.wav", clip.pcm)
+    capture = path / "capture.json"
+    capture.write_text(
+        json.dumps(
+            {
+                "call_id": data["call_id"],
+                "teacher_clips": len(data["clips"]),
+                "learner_inputs": data["sent"],
+                "elapsed_seconds": data["elapsed_seconds"],
+                "conversation_error": data["error"],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    capture.chmod(0o600)
+
+    logs: dict = {}
+    try:
+        call_id, logs = await asyncio.to_thread(api.completed, before, announced, wall_started)
+        if call_id:
+            data["call_id"] = call_id
+        if not logs.get("summary"):
+            data["diagnostics_read_error"] = "Voice Lab diagnostics were not complete"
+    except QAError as error:
+        data["diagnostics_read_error"] = str(error)
+    except Exception:
+        data["diagnostics_read_error"] = "Voice Lab diagnostics processing failed"
+
+    heard: list[str] = []
+    for clip in data["clips"]:
+        try:
+            segment = await asyncio.to_thread(audio.transcribe, clip.pcm)
+            if not isinstance(segment, str) or not segment.strip():
+                raise QAError("Independent audio ASR returned no words")
+            heard.append(segment)
+        except QAError as error:
+            data["independent_audio_asr_error"] = str(error)
+            break
+        except Exception:
+            data["independent_audio_asr_error"] = "Independent audio ASR processing failed"
+            break
+    if len(heard) == len(data["clips"]) and heard:
+        return data, logs, heard
+    data["partial_heard"] = heard
+    return data, logs, None
+
+
 async def run_live(
     scenario: Scenario,
     draft: dict,
@@ -1025,7 +1106,7 @@ async def run_live(
     machine=False,
     preset="baseline",
     lab_host=HOST,
-) -> tuple[dict, dict, list[str]]:
+) -> tuple[dict, dict, list[str] | None]:
     connect = no_redirect_websocket_connector()
     api = LabAPI(token, machine=machine, host=lab_host)
     samples = []
@@ -1063,15 +1144,7 @@ async def run_live(
         raise QAError(
             "Voice Lab connection failed; authorization/route/network may be unavailable"
         ) from None
-    call_id, logs = await asyncio.to_thread(
-        api.completed, before, data["announced_id"], wall_started
-    )
-    data["call_id"] = call_id
-    heard: list[str] = []
-    for index, clip in enumerate(data["clips"]):
-        write_wav(path / f"teacher-{index:02d}.wav", clip.pcm)
-        heard.append(await asyncio.to_thread(audio.transcribe, clip.pcm))
-    return data, logs, heard
+    return await collect_live_evidence(data, path, api, before, wall_started, audio)
 
 
 async def main_async(args) -> int:
@@ -1179,6 +1252,7 @@ async def main_async(args) -> int:
                     "transcript": merge_log_turns(logs.get("turns", [])),
                     "events": safe_events,
                     "heard": heard,
+                    "partial_heard": data.get("partial_heard"),
                     "report": row,
                 }
                 file = path / "detail.json"

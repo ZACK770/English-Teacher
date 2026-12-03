@@ -80,6 +80,16 @@ Start with one profile/preset. The machine matrix has a 10-test ceiling; spread
 larger runs across days. No automatic retries are issued, and a test without the
 server-announced registered ID cannot read any transcript.
 
+If the WebSocket session works but the separately authorized HTTPS diagnostics
+request is blocked, the runner saves all captured `teacher-*.wav` clips and
+`capture.json` first. It reports `attention`, the sanitized HTTP status, the exact
+server-announced QA ID and available independent audio evidence; unavailable
+server measurements are null, not invented failures or successes. An authorized
+auditor can separately inspect that exact synthetic ID through already-approved,
+read-only pilot D1 access. The runner does not acquire D1 credentials, change
+authorization or try alternative network routes. If independent ASR fails, all
+WAVs and any completed partial transcripts remain available.
+
 ## Legacy owner-authenticated trial (manual fallback)
 
 Use a fresh local owner session, not copied browser cookies. The owner may

@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -134,6 +135,81 @@ class VoiceQA(unittest.TestCase):
             self.assertIsNone(request.get_header("Cookie"))
             self.assertTrue(request.get_header("Authorization").startswith("Bearer "))
 
+    def test_http_diagnostics_failure_preserves_all_audio_and_partial_report(self):
+        scenario = qa.SCENARIOS["advanced"]
+        exercise, _, _ = asyncio.run(qa.run_mock(scenario, qa.PRESETS["chirp"]))
+        call_id = "lab-web-qa-" + "1" * 24
+        exercise["announced_id"] = call_id
+        api = qa.LabAPI("a" * 64, machine=True)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)
+
+            def blocked(*_):
+                self.assertEqual(len(list(path.glob("teacher-*.wav"))), len(exercise["clips"]))
+                self.assertEqual(
+                    json.loads((path / "capture.json").read_text())["call_id"], call_id
+                )
+                raise qa.QAError("Voice Lab diagnostics HTTP 403")
+
+            audio = SimpleNamespace(transcribe=lambda _: "I have a habit.")
+            with patch.object(api, "completed", side_effect=blocked):
+                result, logs, heard = asyncio.run(
+                    qa.collect_live_evidence(exercise, path, api, set(), 0, audio)
+                )
+            self.assertEqual(result["call_id"], call_id)
+            self.assertEqual(logs, {})
+            self.assertEqual(len(heard), len(exercise["clips"]))
+            self.assertEqual(result["diagnostics_read_error"], "Voice Lab diagnostics HTTP 403")
+            self.assertEqual(len(list(path.glob("teacher-*.wav"))), len(exercise["clips"]))
+            score = qa.evaluate(scenario, result, logs, heard)
+            self.assertEqual(score["status"], "attention")
+            self.assertIn("diagnostic_read_unavailable", score["problems"])
+            self.assertIsNone(score["learner_asr_wer"])
+            self.assertIsNone(score["teacher_audio_vs_log_wer"])
+            self.assertIsNone(score["leakage"]["teacher_log"])
+            self.assertTrue(score["independent_audio_asr"])
+
+    def test_asr_failure_preserves_all_teacher_audio_and_partial_leak(self):
+        scenario = qa.SCENARIOS["advanced"]
+        exercise, logs, _ = asyncio.run(qa.run_mock(scenario, qa.PRESETS["chirp"]))
+        call_id = "lab-web-qa-" + "2" * 24
+        exercise["announced_id"] = call_id
+        logs["summary"] = {"duration_seconds": 2}
+        api = qa.LabAPI("a" * 64, machine=True)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)
+            asr = iter(("end underscore session",))
+
+            def transcribe(_):
+                self.assertEqual(len(list(path.glob("teacher-*.wav"))), len(exercise["clips"]))
+                try:
+                    return next(asr)
+                except StopIteration:
+                    raise qa.QAError("ASR unavailable") from None
+
+            audio = SimpleNamespace(transcribe=transcribe)
+            with patch.object(api, "completed", return_value=(call_id, logs)):
+                result, logs, heard = asyncio.run(
+                    qa.collect_live_evidence(exercise, path, api, set(), 0, audio)
+                )
+            self.assertIsNone(heard)
+            self.assertEqual(result["partial_heard"], ["end underscore session"])
+            score = qa.evaluate(scenario, result, logs, heard)
+            self.assertEqual(score["status"], "attention")
+            self.assertIn("independent_audio_asr_failed", score["problems"])
+            self.assertTrue(score["leakage"]["teacher_audio"])
+            self.assertIsNone(score["teacher_audio_vs_log_wer"])
+
+    def test_http_error_reports_status_without_url_or_body(self):
+        api = qa.LabAPI("a" * 64, machine=True)
+        call_id = "lab-web-qa-" + "3" * 24
+        error = urllib.error.HTTPError(
+            "https://sensitive.example.invalid", 403, "private", {}, io.BytesIO(b"secret")
+        )
+        with patch.object(api.opener, "open", side_effect=error):
+            with self.assertRaisesRegex(qa.QAError, "^Voice Lab diagnostics HTTP 403$"):
+                api.read_call(call_id)
+
     def test_worker_hostname_is_exact_and_requires_machine_identity(self):
         host = qa.PILOT_WORKER_HOST
         token = "a" * 64
@@ -166,7 +242,9 @@ class VoiceQA(unittest.TestCase):
 
         connector = qa.no_redirect_websocket_connector()
         conn = connector("wss://" + qa.PILOT_WORKER_HOST + "/dashboard/pilot-888/qa/trial")
-        error = InvalidStatus(Response(307, "Redirect", Headers([("Location", "wss://example.org")])))
+        error = InvalidStatus(
+            Response(307, "Redirect", Headers([("Location", "wss://example.org")]))
+        )
         self.assertIs(conn.process_redirect(error), error)
 
     def test_independent_openrouter_audio_schema_and_offline_conversion(self):
@@ -183,9 +261,10 @@ class VoiceQA(unittest.TestCase):
             qa.flite_speak("arbitrary input")
         with self.assertRaises(qa.QAError):
             qa.flite_speak("לא הבנתי")
-        with patch("shutil.which", return_value="/bin/ffmpeg"), patch(
-            "subprocess.run", return_value=SimpleNamespace(stdout=qa.tone())
-        ) as run:
+        with (
+            patch("shutil.which", return_value="/bin/ffmpeg"),
+            patch("subprocess.run", return_value=SimpleNamespace(stdout=qa.tone())) as run,
+        ):
             self.assertEqual(qa.flite_speak("Hello"), qa.tone())
             self.assertNotIn("shell", run.call_args.kwargs)
             self.assertIn("8000", run.call_args.args[0])
