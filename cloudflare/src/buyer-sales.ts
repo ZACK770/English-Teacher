@@ -81,11 +81,16 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
   };
   const faq=async()=>{
     await save("faq",[],!!voice);
-    return menu(FAQ,FAQ_COPY+(voice?" "+FAQ_VOICE:""),"0,1,2,3"+(voice?",4":""),clear);
+    const result=menu(FAQ,FAQ_COPY,"0,1,2,3"+(voice?",4":""),clear);
+    if(voice)result.files.push({text:FAQ_VOICE});
+    return result;
   };
   const info=async(text:string)=>{
     await save("faq-info",[],!!voice);
-    return menu(FAQ_BACK,text+" "+FAQ_BACK_COPY+(voice?" "+FAQ_VOICE:""),"0"+(voice?",4":""),clear);
+    const result=menu(FAQ_BACK,text,"0"+(voice?",4":""),clear);
+    result.files.push({text:FAQ_BACK_COPY});
+    if(voice)result.files.push({text:FAQ_VOICE});
+    return result;
   };
   if(!state)return main();
   if(state.stage==="preview"&&state.quote){
