@@ -27,6 +27,15 @@ for (const scene of scenes) for (const word of scene.words.split(" ")) exact.set
 for (const phrase of ["steering wheel", "bus station", "thank you", "boarding pass", "job interview", "competency framework", "behavioral interview"]) {
   exact.set(phrase, scenes.find(s => s.key === (phrase === "thank you" ? "conversation" : phrase === "boarding pass" ? "airport" : phrase.includes("interview") || phrase.includes("competency") ? "work" : "driving"))!);
 }
+// The property syllabus is a real-estate lesson, not a generic family scene.
+// Business catalogue terms qualify only when their actual lexical meaning is
+// explicitly property-related; general work vocab keeps its original scene.
+const propertyScene:Scene={key:"property",goal:"ask about a home, rental or property viewing",words:""};
+const propertyBusiness=new Set(["real estate","rental property","property owner","property viewing","property tax","view a property","when can i view the property","when is the property available","residential property","commercial property","property listing","the property needs some renovation","conduct a property valuation"]);
+function sceneFor(target:LearningTarget) {
+  const text=normalize(target.text);
+  return target.domain==="property" || (target.domain==="business"&&propertyBusiness.has(text)) ? propertyScene : exact.get(text);
+}
 /** Prefer a related target only among equally ranked candidates within a bounded window.
  * The next priority anchor is never displaced; different priority tiers never cross. */
 export function coherentPrioritySlice<T extends { target: LearningTarget; distance: number; score: number }>(ranked: readonly T[], count: number): T[] {
@@ -35,11 +44,11 @@ export function coherentPrioritySlice<T extends { target: LearningTarget; distan
   while (chosen.length < count && remaining.length) {
     const anchor = remaining.shift()!;
     chosen.push(anchor);
-    const scene = exact.get(normalize(anchor.target.text));
+    const scene = sceneFor(anchor.target);
     if (!scene || scene.key === "conversation") continue;
     while (chosen.length < count) {
       const index = remaining.findIndex(r => r.distance === anchor.distance && r.score === anchor.score &&
-        exact.get(normalize(r.target.text)) === scene);
+        sceneFor(r.target) === scene);
       if (index < 0) break;
       chosen.push(remaining.splice(index, 1)[0]);
     }
@@ -57,8 +66,8 @@ export function successUnits(targets: readonly LearningTarget[], reviewIds: read
     if (review.has(target.id)) continue; // Cold recall happens first under existing policy.
     const text = normalize(target.text);
     if (support.has(text)) { deferred.push(target); continue; }
-    if (naturalStructure && target.pos === "function" && !exact.has(text)) { structural.push(target); continue; }
-    const scene = exact.get(text);
+    const scene = sceneFor(target);
+    if (naturalStructure && target.pos === "function" && !scene) { structural.push(target); continue; }
     // Unknown/custom terms are never forced into a fanciful unrelated scene.
     const key = scene?.key ?? "single:" + target.id;
     const unit = groups.get(key) ?? { goal: scene?.goal ?? "use this assigned expression in one safe, natural everyday exchange", targetIds: [] };
@@ -67,7 +76,7 @@ export function successUnits(targets: readonly LearningTarget[], reviewIds: read
   }
   const units = [...groups.values()];
   for (const target of deferred) {
-    const compatible = units.find(u => ["order a drink politely", "order or describe a meal", "ask about a purchase", "ask for help at a hotel"].includes(u.goal));
+    const compatible = units.find(u => ["order a drink politely", "order or describe a meal", "ask about a purchase", "ask for help at a hotel", propertyScene.goal].includes(u.goal));
     if (compatible) compatible.targetIds.push(target.id);
     else {
       let polite = units.find(u => u.goal === "start and finish a short polite conversation");
@@ -84,7 +93,12 @@ export function successUnits(targets: readonly LearningTarget[], reviewIds: read
 
 export function activePhoneSceneOpening(plan: LessonPlan): string {
   if (PHONE_LEGACY_LESSON_FLOW || (plan.language ?? "en") !== "en") return "";
+  if (plan.prepared_from?.course_title) return "Begin immediately with one useful practice exchange in the actual enrolled course lesson (quoted title): "+JSON.stringify(plan.prepared_from.course_title)+". Follow the current course instructions and learner level, not an unrelated generic scene. Respect any different topic the learner requests.";
   const first = successUnits(plan.vocabulary, plan.phone_curriculum ? [] : plan.review_vocabulary_ids, !!plan.phone_curriculum)[0];
+  if (first?.goal===propertyScene.goal) {
+    const focus=first.targetIds.slice(0,3).map(id=>plan.vocabulary.find(t=>t.id===id)?.text).filter(Boolean);
+    return "Begin immediately with a practical property conversation at the learner's level: ask about a home, rental or property viewing. One short English question about a real-estate viewing, location, renting, or a home, based on the assigned vocabulary (quoted data): "+JSON.stringify(focus)+". "+(plan.level==="fluent"?"Invite detail, comparison or reasons, not elementary repetition.":"Give just enough context in Hebrew to infer the question, then wait for the learner.")+" Respect a different topic the learner requests.";
+  }
   if (first && plan.level === "fluent") return `Begin a genuinely challenging conversation immediately: one brief welcome and one open English question inviting reasons, comparison or detail related to the goal (quoted data): ${JSON.stringify(first.goal)}. Do not drill elementary words or explain the scene unless asked.`;
   if (first?.goal === "order or describe a meal" && plan.level === "beginner") {
     return 'Begin practice immediately: briefly state the concrete goal and one useful clue in Hebrew. If greeting is already given, do not repeat it. For this actual restaurant opening, use exactly this exercise after the brief greeting, then stop for the answer: "היום נזמין במסעדה. בתפריט יש פיצה וגם מרק. נתחיל: Hello! Pizza or soup?" No vocabulary definitions, examples, second question or explanation.';

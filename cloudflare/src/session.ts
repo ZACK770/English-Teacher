@@ -1,3 +1,5 @@
+import { persistNextPreparation, type NextLessonPreparation } from "./next-lesson-prep";
+import { saveRecapLexicalEvidence } from "./lesson-recap-evidence";
 import { RECAP_EMAIL_GUIDANCE, RECAP_OFFER, directRecapEmailRequest, recapOfferConsent, recapRefusal, isRecapOffer, queueRecapEmail, flushRecapEmail } from "./lesson-recap-email";
 import { schoolFaqCatalog, schoolFaqPrompt, type SchoolFaq } from "./school-faq";
 import { startIntroAvailability } from "./start-intro";
@@ -285,6 +287,7 @@ export class TutorSession {
     let hardLimit: ReturnType<typeof setTimeout> | undefined;
     let geminiConnected = false;
     let authenticated = false;
+    let nextPreparationFactory: (()=>Promise<NextLessonPreparation|undefined>) | undefined;
     const cascadePilot = this.env.PBX_CASCADE_PILOT === "1";
     try {
       if (this.abort.signal.aborted) return;
@@ -424,7 +427,17 @@ export class TutorSession {
         }
         this.controls = { ...this.controls, store_transcripts: true };
       }
-      this.controls = await applyLearnerControls(this.b, this.customerId, bot, this.controls, this.portal?.teacherId, this.portal ? "web" : "phone", adCall, this.cascadeConfig?.voice);
+      const preparationEligible=bot.role==="teacher"&&!cascadePilot&&!testChannel&&!this.offerCall&&!this.pilotBrowser&&!this.customerId.startsWith("anonymous-");
+      const courseEnabled=!(callContext.quick_entry==="school"&&callContext.mode==="free");
+      this.controls = await applyLearnerControls(this.b, this.customerId, bot, this.controls, this.portal?.teacherId, this.portal ? "web" : "phone", adCall, this.cascadeConfig?.voice, preparationEligible?{mode:"consume",course:courseEnabled}:undefined);
+      if(preparationEligible&&this.controls.lesson&&(this.controls.lesson.language??"en")==="en") {
+        // Recompute from real completed lesson progress and then-current preferences,
+        // never from a fabricated recap. This is called after the session is saved.
+        nextPreparationFactory=async()=> {
+          if(!this.controls)return;
+          return (await applyLearnerControls(this.b,this.customerId,bot,this.controls,this.portal?.teacherId,this.portal?"web":"phone",adCall,this.cascadeConfig?.voice,{mode:"plan",course:courseEnabled})).lesson?.next_preparation;
+        };
+      }
       const phoneLesson = this.controls.phone_lesson ? this.controls.lesson : undefined;
       const sceneOpening = phoneLesson ? activePhoneSceneOpening(phoneLesson) : "";
       const opening = await quickOpening(this.b, this.callId, phoneLesson);
@@ -655,6 +668,14 @@ export class TutorSession {
             await this.progress.saveSession({ student_id: this.customerId, call_id: this.callId, started_at: this.startedAt, learner_turns: this.meter.learnerTurns, tutor_turns: this.meter.tutorTurns, observations: this.meter.observations, transcript: this.controls.store_transcripts ? this.meter.transcript : null, summary: this.meter.summary(), usage: this.meter.usage(this.s), model: this.cascadeConfig?.model ?? this.controls.model });
             if (this.cascadeConfig) await this.latency("cascade_usage", this.meter.cascadeCosts());
             await this.latency("session_saved");
+            // Before releasing the single-customer call lease, save the actual
+            // next lesson plan. The closing recap/email only reads the durable value.
+            if(nextPreparationFactory && !this.safetyMuted && this.meter.learnerTurns>0 && this.meter.tutorTurns>0) {
+              try {
+                const prep=await nextPreparationFactory();
+                await persistNextPreparation(this.env.DB,this.customerId,this.callId,prep);
+              } catch { /* legacy/no usable plan: the report labels suggestions, not promises */ }
+            }
           }
         }
         await budgetRelease;
@@ -689,6 +710,10 @@ export class TutorSession {
           await this.b.saveContext("english-delivery:" + this.customerId, { level: "fluent", observed_at: new Date().toISOString() }).catch(() => {});
         }
         await this.progress.logDiagnostic(this.profileId, this.callId, "english_delivery_observed", { level:"fluent", verified }).catch(() => {});
+      }
+      if (!cascadePilot && !this.offerCall && !this.safetyMuted && this.controls?.lesson && this.meteredAt!==null &&
+          !this.customerId.startsWith("anonymous-")) {
+        await saveRecapLexicalEvidence(this.env.DB,this.customerId,this.callId,this.controls.lesson,this.meter.transcript).catch(()=>{});
       }
       await this.saveConversationEvidence().catch(() => {});
       if (this.recapQueued) {

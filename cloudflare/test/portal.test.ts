@@ -1,3 +1,5 @@
+import { recapStatusLabels, type RecapWord } from "../../src/lessonRecap";
+import { saveRecapLexicalEvidence, collectRecapLexicalEvidence } from "../src/lesson-recap-evidence";
 import { menuRecording } from "./menu-recording-fixture";
 import { RECAP_OFFER, RECAP_EMAIL_SEND_TIMEOUT_MS, queueRecapEmail, flushRecapEmail, recapEmailMessage, readRecapEmailStatus } from "../src/lesson-recap-email";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1753,6 +1755,76 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     expect((await request(path,"invalid")).status).toBe(401);
     expect((await request(path+"?call_id="+"a".repeat(201))).status).toBe(422);
   });
+  it("builds a substantial own-call recap from actual words and expressions, without transcript persistence, artificial fillers or grades",async()=>{
+    const byText=(t:string)=>vocabularyCatalog.find(x=>x.domain==="everyday"&&x.text===t)!;
+    const p=plan([byText("hello"),byText("water"),byText("thank you")]);
+    const callId="recap-rich-observed";
+    const prior=await finish("learner-a","recap-unrelated-prior",plan([byText("neighbour")]),2,120000);
+    await prior.exposures("learner-a","recap-unrelated-prior",[byText("neighbour")],"neighbour");
+    await finish("learner-a",callId,p,4);
+    db.sql.prepare("UPDATE sessions SET transcript_json=NULL WHERE student_id=? AND call_id=?").run("learner-a",callId);
+    const turns=[
+      {role:"tutor",text:"Hello. Can I have some water? The food is good."},
+      {role:"learner",text:"Hello, I need water. My family visited us last week. I go home today."},
+      {role:"tutor",text:"Thank you for your help. Let us meet tomorrow. I have an appointment at ten."},
+      {role:"learner",text:"I have an appointment tomorrow. I need help with my schedule."},
+      {role:"tutor",text:"Sorry, I did not hear you."},
+      {role:"learner",text:"My name is PrivateName."},
+      {role:"tutor",text:"מה כתובת המייל?"},
+      {role:"learner",text:"private.name@example.com"},
+    ];
+    await saveRecapLexicalEvidence(env.DB,"learner-a",callId,p,turns);
+    const stored=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson-recap-evidence'").get();
+    expect(String(stored?.body)).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT/);
+    const store=new LearningStore(env.DB);
+    await store.record("learner-a",callId,{activity_id:"practice-1",vocabulary:[{word_id:byText("hello").id,score:100}]});
+    const data=await (await request(path+"?call_id="+callId)).json() as any;
+    const words=data.recap.words.filter((w:any)=>w.status!=="not_assessed");
+    expect(words.length).toBeGreaterThanOrEqual(8);expect(words.length).toBeLessThanOrEqual(12);
+    expect(new Set(words.map((w:any)=>w.text.toLowerCase())).size).toBe(words.length);
+    expect(words.some((w:any)=>w.status==="learner_used"&&!w.observed.assessed)).toBe(true);
+    expect(words.some((w:any)=>w.status==="mentioned"&&w.observed.teacher&&!w.observed.learner)).toBe(true);
+    expect(words.find((w:any)=>w.text==="hello")).toMatchObject({status:"independent",observed:{learner:true,assessed:true}});
+    expect(words.filter((w:any)=>w.usage_en).length).toBeGreaterThanOrEqual(4);
+    expect(words.every((w:any)=>w.meaning_he&&w.exercise_he)).toBe(true);
+    expect(words.map((w:any)=>w.text)).not.toContain("neighbour");
+    const mail=recapEmailMessage(data.recap);
+    const visible=mail.html.replace(/<[^>]+>/g," ").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">")
+      .replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/\s+/g," ");
+    for(const word of words as RecapWord[]){
+      const line=word.text+(word.meaning_he?" — "+word.meaning_he:"")+" · "+recapStatusLabels[word.status];
+      expect(mail.text).toContain(line);expect(visible).toContain(line);
+      if(word.usage_en){expect(mail.text).toContain("דוגמה לשימוש: "+word.usage_en);expect(visible).toContain("דוגמה לשימוש: "+word.usage_en);}
+      if(word.exercise_he){expect(mail.text).toContain("תרגול קצר: "+word.exercise_he);expect(visible).toContain("תרגול קצר: "+word.exercise_he);}
+    }
+    expect(mail.text+" "+mail.html).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT|neighbour/);
+    expect(mail.text).toContain(recapStatusLabels.learner_used);
+    expect(words.map((w:any)=>w.text)).not.toContain("us");
+    expect(JSON.stringify(data)).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT/);
+    expect((await request(path+"?call_id="+callId,tokenB)).status).toBe(404);
+  });
+  it("uses only canonical catalog examples and does not echo arbitrary examples from historical/custom snapshots",async()=>{
+    const base=targets.find(t=>!!t.usage_example)!;
+    const p=plan([{...base,usage_example:"PRIVATE_EXAMPLE_DO_NOT_ECHO"},
+      {id:"material.synthetic.private",text:"red box",meaning_he:"קופסה אדומה",domain:"material:synthetic",level:"custom",usage_example:"PRIVATE_CUSTOM_EXAMPLE"}]);
+    const store=await finish("learner-a","recap-canonical-examples",p,2);
+    await store.exposures("learner-a","recap-canonical-examples",p.vocabulary,base.text+" red box");
+    const recap=(await (await request(path+"?call_id=recap-canonical-examples")).json() as any).recap;
+    expect(recap.words.find((w:any)=>w.id===base.id).usage_en).toBe(base.usage_example);
+    expect(recap.words.find((w:any)=>w.id==="material.synthetic.private").usage_en).toBeUndefined();
+    expect(JSON.stringify(recap)).not.toMatch(/PRIVATE_EXAMPLE|PRIVATE_CUSTOM/);
+  });
+  it("does not pad a short/silent lesson with unseen catalog words or treat a literal mention as mastery",async()=>{
+    const p=plan(targets.slice(0,1));const callId="recap-short-observed";
+    await finish("learner-a",callId,p,1);
+    const turns=[{role:"learner",text:"Water."},{role:"tutor",text:"מה כתובת המייל?"},{role:"learner",text:"a zero one two at example dot com"}];
+    db.sql.prepare("UPDATE sessions SET transcript_json=? WHERE student_id=? AND call_id=?").run(JSON.stringify(turns),"learner-a",callId);
+    const recap=(await (await request(path+"?call_id="+callId)).json() as any).recap;
+    const meaningful=recap.words.filter((w:any)=>w.status!=="not_assessed");
+    expect(meaningful.map((w:any)=>[w.text,w.status])).toEqual([["water","learner_used"]]);
+    expect(meaningful[0].observed.assessed).toBe(false);
+    expect(recap.evidence.independent).toBe(0);
+  });
   it("uses the last recorded activity, not a past 100, and never claims a skill for a silent call", async () => {
     const p=plan(targets.slice(0,2));const t=p.vocabulary[0];const store=await finish("learner-a","recap-older",p,2,90_000);
     expect(await store.record("learner-a","recap-older",{activity_id:"practice-1",vocabulary:[{word_id:t.id,score:100}]})).toBe(true);
@@ -1762,7 +1834,7 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     expect(await recent.record("learner-a","recap-silent",{activity_id:"practice-1",vocabulary:[{word_id:t.id,score:100}]})).toBe(true);
     await recent.exposures("learner-a","recap-silent",p.vocabulary,t.text);
     const recap=(await (await request(path)).json() as any).recap;
-    expect(recap.lesson.learner_turns).toBe(0);expect(recap.evidence).toEqual({independent:0,assisted:0,review:0,mentioned:1,not_assessed:1});
+    expect(recap.lesson.learner_turns).toBe(0);expect(recap.evidence).toEqual({independent:0,assisted:0,review:0,learner_used:0,mentioned:1,not_assessed:1});
     expect(recap.words.map((w:any)=>w.status)).toEqual(["mentioned","not_assessed"]);
   });
   it("respects current access and selection, and makes review-only fallback explicit for custom material", async () => {
@@ -1869,6 +1941,8 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     vi.spyOn(session,"drainFinalAudio").mockResolvedValue(undefined);
     await session.run(JSON.stringify({type:"start",format:"pcm16;rate=8000;ch=1",token:"router-channel",callId,caller:"0500000001"}),null,true);
     expect(session.artifact.setup_message.setup.tools[0].functionDeclarations.map((t:any)=>t.name)).toContain("confirm_recap_email");
+    const lexical=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson-recap-evidence'").get();
+    expect(JSON.parse(String(lexical?.body)).items.some((x:any)=>x.learner)).toBe(true);
     expect(note.mock.calls.filter(([v])=>String(v).includes("at the next natural pause after meaningful English practice"))).toHaveLength(1);
     expect(next).toHaveBeenCalled();
     expect(send).toHaveBeenCalledOnce();
@@ -2508,8 +2582,12 @@ describe("real learner portal", () => {
     const tutor = new TutorSession({ send, close: vi.fn() } as unknown as WebSocket, env, settings(env), "owner") as any;
     const basicListen = vi.spyOn(tutor, "basicListen").mockResolvedValue(undefined);
     for (const task of ["pbxToAi", "aiToOutput", "pacedOutput", "watchdog"]) vi.spyOn(tutor, task).mockResolvedValue(undefined);
+    const finalNotice = vi.spyOn(tutor, "playFinalNotice");
     const running = tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "router-channel", callId, caller: "0500000001" }), null, true);
-    if (fault) await vi.advanceTimersByTimeAsync(6000);
+    if (fault) {
+      await vi.waitFor(() => expect(finalNotice).toHaveBeenCalled(), { timeout: 3000 });
+      await vi.advanceTimersByTimeAsync(6000);
+    }
     await running;
     expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
     expect(cascade).toHaveBeenCalledTimes(primary && (config === "saved" || config==="tiered") ? 1 : 0);
@@ -2976,6 +3054,24 @@ describe("real learner portal", () => {
     expect(events).not.toContain(env.GEMINI_API_KEY);
     expect(events).not.toContain(env.GEMINI_PAID_TEACHER_API_KEY);
   });
+  it.each([false,true])("saves actual text-turn lexical recap with transcript opt-in=%s without storing raw text when disabled",async enabled=>{
+    await request("/v1/portal/preferences",tokenA,{store_transcripts:enabled});
+    vi.spyOn(GeminiLive.prototype,"connect").mockResolvedValue(undefined);
+    vi.spyOn(GeminiLive.prototype,"startGreeting").mockImplementation(()=>{});
+    vi.spyOn(GeminiLive.prototype,"close").mockImplementation(()=>{});
+    vi.spyOn(GeminiLive.prototype,"next").mockResolvedValueOnce({type:"transcript",role:"tutor",text:"Thank you. Can I have some water?"})
+      .mockResolvedValueOnce({type:"audio",pcm24k:new Uint8Array(960)}).mockResolvedValueOnce({type:"turn_complete"});
+    const text="I need water. My family is home.";
+    const response=await request("/v1/bots/student/turn",tokenA,{text});
+    expect(response.status).toBe(200);
+    const {call_id}=await response.json() as any;
+    const record=db.sql.prepare("SELECT body FROM console_records WHERE kind='lesson-recap-evidence'").get();
+    expect(String(record?.body)).not.toContain(text);
+    const session=db.sql.prepare("SELECT transcript_json FROM sessions WHERE call_id=?").get(call_id);
+    expect(String(session?.transcript_json).includes(text)).toBe(enabled);
+    const recap=(await (await request("/v1/portal/learning/recap?call_id="+call_id)).json() as any).recap;
+    expect(recap.words.find((w:any)=>w.text==="water")).toMatchObject({status:"learner_used",observed:{learner:true,teacher:true,assessed:false}});
+  });
   it.each([false, true])("honors text transcript opt-in=%s in prompt traces as well as turns", async (enabled) => {
     await request("/v1/portal/preferences", tokenA, { store_transcripts: enabled });
     vi.spyOn(GeminiLive.prototype, "connect").mockRejectedValue(new Error("Test model unavailable"));
@@ -3287,4 +3383,33 @@ describe("Technoline caller-ID login", () => {
     await request("/v1/portal/phones/" + a.phones[0].id, tokenA, undefined, "DELETE");
     expect(await b.customerForPhone("0500000003")).toBeNull();
   });
+});
+
+it("uses a persisted voice plan in a normal web text turn and its next text plan in a compatible voice lesson", async()=>{
+  const {persistNextPreparation}=await import("../src/next-lesson-prep");
+  const bot=(await progress.getBot("student"))!;
+  const base=controlsFromSettings(false);
+  await b.savePreference("learner-a",{topic:"property",level:"beginner",learning_load:"light",trial_setup:"selected"});
+  const voice=await applyLearnerControls(b,"learner-a",bot,base,undefined,"phone",false,undefined,{mode:"consume",course:true});
+  const learning=new LearningStore(env.DB);
+  await b.registerWebCall("voice-prep-source","learner-a","student");
+  await learning.begin("learner-a","voice-prep-source",voice.lesson!);
+  await progress.saveSession({student_id:"learner-a",call_id:"voice-prep-source",started_at:new Date(Date.now()-120_000),learner_turns:3,tutor_turns:3,observations:[],transcript:null,summary:{summary_he:"",success_he:"",next_step_he:"",points:0},usage:{input_text_tokens:0,input_audio_tokens:0,output_text_tokens:0,output_audio_tokens:0,thoughts_tokens:0,estimated_cost_usd:0,cost_basis:"test"},model:"test"});
+  const prepared=(await applyLearnerControls(b,"learner-a",bot,base,undefined,"phone",false,undefined,{mode:"plan",course:true})).lesson!.next_preparation!;
+  expect(await persistNextPreparation(env.DB,"learner-a","voice-prep-source",prepared)).toBe(true);
+  vi.spyOn(GeminiLive.prototype,"connect").mockResolvedValue(undefined);
+  vi.spyOn(GeminiLive.prototype,"startGreeting").mockImplementation(()=>{});
+  vi.spyOn(GeminiLive.prototype,"close").mockImplementation(()=>{});
+  vi.spyOn(GeminiLive.prototype,"next").mockResolvedValueOnce({type:"transcript",role:"tutor",text:"What is the monthly rent?"}).mockResolvedValueOnce({type:"turn_complete"}).mockResolvedValue({type:"closed"});
+  const response=await request("/v1/bots/student/turn",tokenA,{text:"I want to rent a home."});
+  expect(response.status).toBe(200);
+  const callId=(await response.json() as any).call_id;
+  const stored=JSON.parse(String(db.sql.prepare("SELECT plan_json FROM learning_lessons WHERE call_id=?").get(callId)!.plan_json));
+  expect(stored.prepared_from.source_call_id).toBe("voice-prep-source");
+  expect(stored.vocabulary.map((t:any)=>t.id)).toEqual(prepared.target_ids.slice(0,3));
+  expect(stored.next_preparation).toBeTruthy();
+  const nextVoice=await applyLearnerControls(b,"learner-a",bot,base,undefined,"phone",false,undefined,{mode:"consume",course:true});
+  expect(nextVoice.lesson?.prepared_from?.source_call_id).toBe(callId);
+  expect(nextVoice.lesson?.vocabulary.map(t=>t.id)).toEqual(stored.next_preparation.target_ids);
+  expect(nextVoice.opening_message).toContain("property");
 });

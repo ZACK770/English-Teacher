@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { NextLessonPreparation, AppliedNextPreparation } from "./next-lesson-prep";
 import { sha256Hex } from "./env";
 import { syllabus } from "./syllabus";
 import { coherentPrioritySlice, PHONE_LEGACY_LESSON_FLOW, successSceneInstruction } from "./success-scenes";
@@ -32,6 +33,8 @@ export type LessonPlan = {
   review_vocabulary_ids?: string[];
   grammar: LearningTarget[];
   material_status?: { id: string; rows: number; target_count: number };
+  next_preparation?: NextLessonPreparation;
+  prepared_from?: AppliedNextPreparation;
 };
 
 const bankDomains: Record<string, string> = { core: "everyday", travel: "travel", work: "career", business: "business", school: "school" };
@@ -118,7 +121,7 @@ export function lessonInstruction(plan: LessonPlan, phone = false, trial = false
   const sceneLeads = !!scenes && !PHONE_LEGACY_LESSON_FLOW;
   return [
     "SPEAKOOL ACTIVE LESSON (authoritative over earlier generic teaching style, practice mix and observation instructions, subject to school and required template rules):",
-    sceneLeads ? scenes : "",
+    plan.prepared_from?.course_title ? "ACTIVE COURSE CONTINUITY: Use the exact current enrolled lesson (quoted title): "+JSON.stringify(plan.prepared_from.course_title)+". Its current administrator lesson instructions govern the exercise topic; no unrelated catalogue lexicon is assigned. Honor a learner-requested change to the topic or difficulty. Do not invent syllabus grades." : sceneLeads ? scenes : "",
     plan.phone_curriculum ? "CONVERSATION-FIRST CURRICULUM: the dialogue is the task; the listed words are private opportunities. Never require every target in a call. Do not re-teach demonstrated words. Report assigned vocabulary only via the existing tool; the application independently evaluates other observed words." : "",
     ...(phone ? ["Phone language policy (overrides any conflicting persona, lesson mode, opening, intake or history): Brief Hebrew greeting and enough scene context to let beginners infer the first English question; then practise in level-appropriate English. Assume understanding until the learner shows otherwise. Keep English conversation questions in English; Hebrew is for brief help, a gloss or genuinely necessary teaching. With a fluent delivery level, continue natural precise English immediately; do not require three answers again each call. One clarification, Hebrew answer or short response does not downgrade ability. Rephrase the last question or translate only as needed, then wait. Repeating or reading an example, an isolated word and greetings are not evidence of ability."] : []),
     `Ability: ${plan.level}. ${ability[plan.level]}`,
