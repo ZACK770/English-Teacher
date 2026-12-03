@@ -28,7 +28,7 @@ async function renderVariant(v:Variant,env:Env,s:Settings,ctx?:ExecutionContext)
   // normalization means the cache is reused by each real fresh nonce. Never
   // emit this as a user callback name or expose a payment module.
   const menu=markPublicSalesMenu({type:"simpleMenu",name:"isaacBuyerQuote0000000000000000",enabledKeys:"0,1",files:[{text:v.text}]});
-  const r=await withPublicSalesGoogleAudio(menu,env,s,ctx);
+  const r=await withPublicSalesGoogleAudio(menu,env,s,ctx,true);
   const wav=r.files[0]?.fileLink;
   return {...v,ready:!!wav,...(wav?{wav}:{})};
 }
@@ -49,7 +49,7 @@ export async function buyerQuoteAudioAdmin(request:Request,env:Env,s:Settings,ct
 // There is no public trigger, arbitrary text, callback, charge, or periodic
 // generation on its own. A privileged owner/operations record opts in.
 const QUEUE="buyer-quote-audio-warm-jobs";
-const JOB="current-catalog-v1";
+const JOB="current-catalog-v2";
 export async function processBuyerQuoteAudioWarmQueue(env:Env) {
   const now=Date.now();
   const job=await env.DB.prepare(`UPDATE console_records SET updated_at=datetime('now'),body=json_set(body,
