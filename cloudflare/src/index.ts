@@ -1,3 +1,4 @@
+import { buyerQuoteAudioAdmin, processBuyerQuoteAudioWarmQueue } from "./buyer-quote-audio-admin";
 import { salesGoogleAudioDownload } from "./sales-menu-audio";
 import { menuNarrationPreview, processMenuPreviewQueue } from "./ivr-menu-preview";
 import { directLab } from "./nedarim-direct-lab";
@@ -88,6 +89,10 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
     const identity = await adminIdentity(request, env);
     if (!identity) throw new HttpError(401, "Unauthorized");
     if (!identity.bearer && request.method !== "GET") requireOrigin(request);
+    if(path==="/v1/admin/buyer-quote-audio"){
+      if(identity.role!=="owner")throw new HttpError(403,"Owner required");
+      return buyerQuoteAudioAdmin(request,env,s,ctx);
+    }
     if (path === "/v1/admin/ivr-menu-previews" || path.startsWith("/v1/admin/ivr-menu-previews/")) {
       if (identity.role !== "owner") throw new HttpError(403, "Owner required");
       return menuNarrationPreview(request, env, s, path);
@@ -259,6 +264,7 @@ export default {
     if (controller.cron !== "*/10 * * * *") return;
     ctx.waitUntil(new SubscriptionStore(env.DB, env).tick().catch(() => undefined));
     ctx.waitUntil(processMenuPreviewQueue(env).catch(() => console.warn("Menu narration preview job failed")));
+    ctx.waitUntil(processBuyerQuoteAudioWarmQueue(env).catch(() => console.warn("Buyer quote audio warm job failed")));
     ctx.waitUntil(syncCrm(env).catch(() => undefined));
     ctx.waitUntil((async () => {
       await syncKevas(env).catch(error => console.error("Keva sync failed", error));
