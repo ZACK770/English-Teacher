@@ -12,7 +12,7 @@ Worker route or deployment is required for this runner.
 From repository root, Python 3.11+:
 
 ```sh
-python -m unittest discover -s scripts -p 'test_voice_qa_888.py' -v
+python -m unittest discover -s tests -p 'test_voice_qa_888.py' -v
 python scripts/voice_qa_888.py --mode mock --preset all --profile all \
     --output-dir /tmp/voice-qa-888-mock-001
 ```
