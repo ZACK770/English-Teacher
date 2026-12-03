@@ -1,5 +1,6 @@
 import { recapStatusLabels, type RecapWord } from "../../src/lessonRecap";
 import { saveRecapLexicalEvidence, collectRecapLexicalEvidence } from "../src/lesson-recap-evidence";
+import { menuRecording } from "./menu-recording-fixture";
 import { RECAP_OFFER, RECAP_EMAIL_SEND_TIMEOUT_MS, queueRecapEmail, flushRecapEmail, recapEmailMessage, readRecapEmailStatus } from "../src/lesson-recap-email";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QUOTA_EXTENSION_PATH } from "../../src/pbx-paths";
@@ -12,7 +13,7 @@ import { buildSystemInstruction, controlsFromSettings } from "../src/controls";
 import { type Env, settings } from "../src/env";
 import { ownedLessonRecap, applyLearnerControls, materialsKind, saveIntake, TeacherSchema, teachersKind } from "../src/learner";
 import { ProgressStore } from "../src/progress";
-import { handleCallback, markQuickIntro, quickOpening, runtimeContext, startSchool, SCHOOL_MODE_NO_COURSE, SCHOOL_MODE_WITH_COURSE, LANGUAGES_WITHOUT_YIDDISH, TRANSLATOR_UNAVAILABLE, DEFAULT_TEACHER_ONLY, EDUCATION_NO_TEACHER } from "../src/pbx";
+import { handleCallback, markQuickIntro, quickOpening, runtimeContext, startSchool, SCHOOL_MODE_WITH_COURSE, EDUCATION_NO_TEACHER } from "../src/pbx";
 import { adCampaignReport, matchesEmailReadBack, recordSalesTool, startAdEntry, wordsEmail } from "../src/ad-entry";
 import { CallSession } from "../src/call";
 import { TutorSession } from "../src/session";
@@ -637,7 +638,7 @@ it("serves root options, mode and bots routes and a quota menu with no exhausted
   // trial-only clip or announce a route back to an exhausted lesson.
   await b.putSetting("ivr-copy", { quota: "שיעורי הניסיון הסתיימו. ללמידה הקישו 2." });
   const quota = { type: "simpleMenu", name: "isaacQuota", enabledKeys: "0,1,4", removeParams: ["isaacQuota"],
-    times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [{ text: "הגישה לשיעור אינה זמינה כרגע. לחבילות הקישו אחת. לשירות הלקוחות הקישו ארבע. לחזרה לתפריט הראשי הקישו אפס." }] };
+    times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [menuRecording("ivr-quota-no-lesson", "https://x")] };
   expect(await call("quota", QUOTA_EXTENSION_PATH)).toMatchObject(quota);
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=1")).toMatchObject({ goTo: "/3" });
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=0")).toMatchObject({ goTo: "/" });
@@ -648,7 +649,7 @@ it("serves root options, mode and bots routes and a quota menu with no exhausted
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&PBXcallStatus=HANGUP")).toEqual({ type: "hangup" });
   expect(await call("options", "/2", "&isaacOptions=1")).toMatchObject({ goTo: "/2/1" });
   expect(await call("options", "/2", "&isaacOptions=2")).toMatchObject({ goTo: "/2/2" });
-  expect(await call("mode", "/2/2")).toMatchObject({ enabledKeys: "0,2", files:[{text:SCHOOL_MODE_NO_COURSE}] });
+  expect(await call("mode", "/2/2")).toMatchObject({ enabledKeys: "0,2", files:[menuRecording("ivr-school-mode-no-course", "https://x")] });
   expect(await call("mode", "/2/2", "&isaacMode=2")).toMatchObject({ goTo: "/7" });
   expect(await call("bots", "/6")).toMatchObject({ type: "simpleMenu", enabledKeys: "0" });
   expect(await call("bots", "/6", "&isaacBotChoice=0")).toMatchObject({ goTo: "/2" });
@@ -661,7 +662,7 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
     const e=pbx();
     await b.savePreference("learner-a",{school_mode:"course",mode:"course"});
     const first=await call(e,"mode","/2/2","mode-unavailable");
-    expect(first).toMatchObject({name:"isaacMode",enabledKeys:"0,2",files:[{text:SCHOOL_MODE_NO_COURSE}]});
+    expect(first).toMatchObject({name:"isaacMode",enabledKeys:"0,2",files:[menuRecording("ivr-school-mode-no-course", "https://x")]});
     expect(await call(e,"mode","/2/2","mode-unavailable",{isaacMode:"1"})).toMatchObject(first);
     expect((await b.loadContext("mode-unavailable")).selected_bot).toBeUndefined();
     expect((await b.loadContext("preferences:learner-a")).school_mode).toBe("course");
@@ -702,7 +703,7 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
   });
   it("only offers the actual default teacher, filters disabled teachers, and does not offer lesson choices with no available teacher",async()=>{
     const e=pbx();
-    expect(await call(e,"teachers","/2/1","teacher-default")).toMatchObject({enabledKeys:"1,0",files:[{text:DEFAULT_TEACHER_ONLY}]});
+    expect(await call(e,"teachers","/2/1","teacher-default")).toMatchObject({enabledKeys:"1,0",files:[menuRecording("ivr-teacher-default", "https://x")]});
     expect((await call(e,"teachers","/2/1","teacher-default",{isaacBotChoice:"1"})).goTo).toBe("/7");
     db.sql.prepare("UPDATE bots SET phone_enabled=0 WHERE role='teacher'").run();
     expect(await call(e,"teachers","/2/1","teacher-none")).toMatchObject({enabledKeys:"0",files:[{text:EDUCATION_NO_TEACHER}]});
@@ -713,7 +714,7 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
     const e=pbx({PHONE_YIDDISH_PAUSED:"on"});
     await b.savePreference("learner-a",{language:"English"});
     const menu=await call(e,"languages","/2/9","lang-paused");
-    expect(menu).toMatchObject({enabledKeys:"0,1,2,4,5,6,7",files:[{text:LANGUAGES_WITHOUT_YIDDISH}]});
+    expect(menu).toMatchObject({enabledKeys:"0,1,2,4,5,6,7",files:[menuRecording("ivr-languages-paused", "https://x")]});
     const stale=await call(e,"languages","/2/9","lang-paused",{isaacLanguage:"3"});
     expect(stale).toMatchObject(menu);
     expect((await b.loadContext("preferences:learner-a")).language).toBe("English");
@@ -747,10 +748,10 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
     const e=pbx({PHONE_YIDDISH_PAUSED:"on"});
     db.sql.prepare("UPDATE bots SET phone_enabled=0 WHERE role='translator'").run();
     const first=await call(e,"languages","/2/9","translator-none");
-    expect(first).toMatchObject({name:"isaacLanguage",enabledKeys:"0",files:[{text:TRANSLATOR_UNAVAILABLE}]});
+    expect(first).toMatchObject({name:"isaacLanguage",enabledKeys:"0",files:[menuRecording("ivr-translator-unavailable", "https://x")]});
     expect(await call(e,"languages","/2/9","translator-none",{isaacLanguage:"4"})).toMatchObject(first);
     expect((await b.loadContext("preferences:learner-a")).language).toBeUndefined();
-    expect(await call(e,"translator","/9","translator-none")).toMatchObject({name:"isaacTranslation",enabledKeys:"0",files:[{text:TRANSLATOR_UNAVAILABLE}]});
+    expect(await call(e,"translator","/9","translator-none")).toMatchObject({name:"isaacTranslation",enabledKeys:"0",files:[menuRecording("ivr-translator-unavailable", "https://x")]});
   });
 });
 
@@ -792,7 +793,7 @@ it("keeps payment-blocked quota callbacks in 0/4 only, including stale keys afte
   expect(await call()).toMatchObject({ type: "simpleMenu", enabledKeys: "0,1,4" });
   blocked.mockResolvedValue(true);
   const onlySupport = { type: "simpleMenu", enabledKeys: "0,4", removeParams: ["isaacQuota"],
-    files: [{ text: "התשלום לא הצליח. אפשר להשתמש בכרטיס אשראי אחר או לפנות לתמיכה. לתמיכה הקישו ארבע. לתפריט הראשי הקישו אפס." }] };
+    files: [menuRecording("ivr-payment-blocked", "https://x")] };
   expect(await call()).toMatchObject(onlySupport);
   for (const key of ["1", "2", "7"]) expect(await call("&isaacQuota=" + key)).toMatchObject(onlySupport);
   expect(await call("&isaacQuota=4")).toMatchObject({ type: "goTo", goTo: "/4" });
