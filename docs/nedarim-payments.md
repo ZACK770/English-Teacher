@@ -135,13 +135,37 @@ successful history activates through the ordinary verification path instead.
 provider AjaxId duplicate errors do not return the original transaction result.
 Existing awaiting orders and scheduled reconciliation never initiate this charge.
 
+**Creation email and renewal guard:** The official Technoline `creditCard` module
+documents `kevaDay` (day of month 1–28) but no first-renewal calendar-date
+field for `kevaMonthly`. Consequently the initial Nedarim mandate-creation
+email can still show today's date, before our verified partial update. It is
+not evidence that the first charge duplicated. The provider's current
+`GetKevaId` detail and actual transaction history are the evidence.
+
+A fresh signed creation webhook (no transaction ID) can now verify the precise
+issued phone order/mandate and correct **only** its renewal date before the
+PBX returns OK, even if the caller disconnects. This does not charge or grant
+an entitlement. A durable claim serializes the date update against the
+in-call first charge; the mandate identity is retained and unresolved orders
+remain blocked. If the provider identity is uncertain, do not update it. If
+the correction is interrupted, open a review and do not retry the payment.
+No undocumented PBX fields were introduced; if neither callback is delivered,
+ordinary scheduled reconciliation remains read-only and manual provider review
+is required for an unverified mandate.
+
 Before any first charge, `GetKevaId` must confirm the renewal amount and date,
 even if the `UpdateKevaNew` response is missing or reports an error. The date is
 one calendar month ahead in Israel (`dd/MM/yyyy`), moved to the first of the
 following month if the calculated day is outside 1–28. If the readback cannot
 verify those terms, no charge is attempted: the order remains awaiting settlement with an open
 `phone_keva_next_date` issue. On verified charge success, the returned TransactionId
-(or ID alias) activates the saved subscription and receipt; Confirmation is retained
+(or ID alias) is permanently recorded before a **fresh post-charge GetKevaId**.
+The post-charge provider date and renewal amount must still match; if the provider
+reset either, a verified partial correction and second readback are required.
+Only then activate the saved subscription and receipt. If post-charge readback
+fails, retain the confirmed transaction and review issue, never charge again.
+Later reconciliation can settle only the same transaction with verified date;
+different/multiple confirmed history goes to manual review. Confirmation is retained
 when supplied. Inspect unresolved issues in the customer's CRM before any manual
 collection. Declines (`Status=Error`)
 fail the order and delete the Keva; deletion failures block a new phone enrollment

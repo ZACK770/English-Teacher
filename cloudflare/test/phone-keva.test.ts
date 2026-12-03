@@ -85,22 +85,30 @@ function mockRefusalVoice() {
     ? dial(JSON.parse(String(init.body))) : provider(url, init));
   return dial;
 }
-function immediateProvider(category: string, amount = "59", options: { charge?: unknown; update?: unknown; deletion?: string; network?: string; applyDate?: boolean } = {}) {
+function immediateProvider(category: string, amount = "59", options: { charge?: unknown; update?: unknown; deletion?: string; network?: string; applyDate?: boolean; onCharge?: () => void; onUpdate?: (form: URLSearchParams) => Promise<void> | void; afterChargeReadFails?: boolean } = {}) {
   provider(category, amount);
   rows[0].Success = "0";
   Object.assign(detail, { CreatedDate: "22/11/2026", KevaSuccess: "0", KevaNextDate: "22/11/2026", HistoryData: [] });
+  let chargeCompleted = false;
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
     const form = new URLSearchParams(String(init.body)), action = form.get("Action");
     expect(form.get("MosadId")).toBe("7019554");
     expect(form.get("ApiPassword")).toBe("test-key");
     if (action === "UpdateKevaNew") {
       expect(form.get("MosadNumber")).toBe("7019554");
+      await options.onUpdate?.(form);
       if (options.applyDate ?? (options.update === undefined && options.network !== action)) detail.KevaNextDate = form.get("NextDate");
+      if (form.get("Amount") && options.update === undefined && options.network !== action) detail.KevaAmount = form.get("Amount");
     }
+    if (chargeCompleted && options.afterChargeReadFails && action === "GetKevaId") throw new Error("Post-charge detail unavailable");
     if (options.network === action) throw new Error("Provider unavailable");
     if (action === "GetKevaJson") return Response.json(rows);
     if (action === "GetKevaId") return Response.json(detail);
-    if (action === "TashlumBodedNew") return Response.json(options.charge ?? { Status: "OK", TransactionId: "987654", ID: "987654", Confirmation: "0012345", Amount: amount, Currency: "1", KevaId: "54321" });
+    if (action === "TashlumBodedNew") {
+      chargeCompleted = true;
+      options.onCharge?.();
+      return Response.json(options.charge ?? { Status: "OK", TransactionId: "987654", ID: "987654", Confirmation: "0012345", Amount: amount, Currency: "1", KevaId: "54321" });
+    }
     if (action === "UpdateKevaNew") return Response.json(options.update ?? { Result: "OK" });
     if (action === "DeleteKeva") return new Response(options.deletion ?? "OK");
     throw new Error("Unexpected provider operation");
@@ -200,10 +208,10 @@ describe("voice callback for a confirmed phone card refusal", () => {
   });
 });
 
-async function selectOffer() {
+async function selectOffer(expires = "2026-11-22T21:59:59Z") {
   env.SALES_OFFER_MODE = "allowlist";
   env.SALES_OFFER_ALLOWLIST = "+972500000001";
-  await b.save("sales-offers", { customer_id: "c1", phone: "0500000001", call_id: "phone-hk", status: "answered", expires_at: "2026-11-22T21:59:59Z" }, "offer");
+  await b.save("sales-offers", { customer_id: "c1", phone: "0500000001", call_id: "phone-hk", status: "answered", expires_at: expires }, "offer");
   await b.saveContext("phone-hk", { offer_call: "offer" });
   return salesOfferResponse(b, env, "/", { PBXcallId: "phone-hk", isaacOffer: "1" }, "c1");
 }
@@ -427,6 +435,30 @@ describe("bound monthly sales offer billing", () => {
     expect(db.sql.prepare("SELECT price_agorot,monthly_minutes,plan_id FROM subscriptions").get()).toMatchObject({ price_agorot: 5900, monthly_minutes: 60, plan_id: "school-step" });
     expect(db.sql.prepare("SELECT amount_ils,minutes,package_id,expires_at FROM sales_receipts").get()).toMatchObject({ amount_ils: 20, minutes: 30, package_id: SALES_OFFER_PACKAGE, expires_at: "2026-12-22T13:00:00.000+00:00" });
   });
+  it("starts Dec 3 at 20, keeps Jan 3 renewal at 59, and never charges twice even if the provider resets the mandate", async () => {
+    vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
+    expect(await selectOffer("2026-12-03T21:59:59Z")).toMatchObject({ name: "isaacPayConfirm" });
+    const module = await respond({ isaacPayConfirm: "1" });
+    expect(module).toMatchObject({ type: "creditCard", paymentsMode: "kevaMonthly", sum: 20, kevaDay: 3 });
+    immediateProvider(String(module.category), "20", {
+      onCharge: () => { detail.KevaNextDate = "03/12/2026"; detail.KevaAmount = "20"; },
+    });
+    Object.assign(detail, { CreatedDate: "03/12/2026", KevaNextDate: "03/12/2026" });
+    rows[0].CreationDate = "03/12/2026";
+    await hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Amount: "20", Currency: "1", NextDate: "03/12/2026" });
+    expect(detail).toMatchObject({ KevaNextDate: "03/01/2027", KevaAmount: "20" });
+    expect(providerForms().filter(form => form.get("Action") === "TashlumBodedNew")).toHaveLength(0);
+    await respond({ isaacPayStatus: "OK", CONFIRM_isaacPayStatus: "54321" });
+    await respond({ isaacPayStatus: "OK", CONFIRM_isaacPayStatus: "54321" });
+    const charges = providerForms().filter(form => form.get("Action") === "TashlumBodedNew");
+    expect(charges).toHaveLength(1);
+    expect(charges[0].get("Amount")).toBe("20");
+    expect(detail).toMatchObject({ KevaNextDate: "03/01/2027", KevaAmount: "59.00" });
+    expect(db.sql.prepare("SELECT monthly_agorot,next_date FROM standing_orders").get()).toEqual({ monthly_agorot: 5900, next_date: "03/01/2027" });
+    expect(db.sql.prepare("SELECT amount_ils FROM sales_receipts").all()).toEqual([{ amount_ils: 20 }]);
+    expect(counts()).toEqual([1, 1, 1]);
+  });
+
   it("acknowledges duplicate creation webhooks for a paid offer without changing billing", async () => {
     const module = await activateOffer();
     vi.mocked(fetch).mockClear();
@@ -620,7 +652,7 @@ describe("in-call first monthly charge", () => {
     const module = await issue(String(choice));
     immediateProvider(String(module.category), String(amount));
     expect(JSON.stringify(await respond(result))).toContain("התשלום אושר והחבילה נפתחה");
-    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "GetKevaId", "TashlumBodedNew"]);
+    expect(actions()).toEqual(["GetKevaId", "UpdateKevaNew", "GetKevaId", "TashlumBodedNew", "GetKevaId"]);
     const order = (await store.orderForCall("phone-hk"))!;
     expect(Object.fromEntries(providerForms()[3])).toMatchObject({ Action: "TashlumBodedNew", MosadNumber: "7019554", MosadId: "7019554", ApiPassword: "test-key",
       KevaId: "54321", Amount: String(amount), Currency: "1", Tashloumim: "1", Tashlumim: "1", JoinToKevaId: "Join", Groupe: "dibura-" + order.id, AjaxId: "dibura-first-" + order.id });
@@ -632,6 +664,113 @@ describe("in-call first monthly charge", () => {
     expect(db.sql.prepare("SELECT keva_id FROM phone_keva_enrollments").get()).toEqual({ keva_id: "54321" });
     expect(db.sql.prepare("SELECT COUNT(*) AS n FROM payment_issues WHERE status='open'").get()!.n).toBe(0);
     expect(await b.hasPaidAccess("c1")).toBe(true);
+  });
+
+  it("verifies the precise Dec 3 → Jan 3 renewal after a same-day reset during charge", async () => {
+    vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
+    const module = await issue();
+    immediateProvider(String(module.category), "59", { onCharge: () => { detail.KevaNextDate = "03/12/2026"; } });
+    Object.assign(detail, { CreatedDate: "03/12/2026", KevaNextDate: "03/12/2026" });
+    rows[0].CreationDate = "03/12/2026";
+    expect(JSON.stringify(await respond(result))).toContain("התשלום אושר והחבילה נפתחה");
+    await respond(result);
+    expect(actions().filter(action => action === "TashlumBodedNew")).toHaveLength(1);
+    expect(providerForms().filter(form => form.get("Action") === "UpdateKevaNew").map(form => form.get("NextDate"))).toEqual(["03/01/2027", "03/01/2027"]);
+    expect(detail.KevaNextDate).toBe("03/01/2027");
+    expect(db.sql.prepare("SELECT next_date FROM standing_orders").get()).toEqual({ next_date: "03/01/2027" });
+    expect(counts()).toEqual([1, 1, 1]);
+  });
+
+  it("retains a confirmed charge without retry or entitlement when post-charge readback is down", async () => {
+    const module = await issue();
+    const options = { afterChargeReadFails: true };
+    immediateProvider(String(module.category), "59", options);
+    expect(JSON.stringify(await respond(result))).toContain("התשלום אושר, אך פתיחת המנוי עדיין בטיפול");
+    const order = (await store.orderForCall("phone-hk"))!;
+    expect(order.state).toBe("awaiting_settlement");
+    expect(db.sql.prepare("SELECT state,transaction_id FROM phone_keva_first_charges").get()).toEqual({ state: "charged", transaction_id: "987654" });
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE kind='phone_keva_postcharge_date'").get()).toEqual({ status: "open" });
+    await respond(result);
+    expect(actions().filter(action => action === "TashlumBodedNew")).toHaveLength(1);
+    expect(counts()).toEqual([0, 0, 0]);
+    // Subsequent matching, dated provider history may settle the original
+    // payment and resolve the review, never send another charge.
+    options.afterChargeReadFails = false;
+    provider(String(module.category));
+    await syncKevas(env, true);
+    expect(counts()).toEqual([1, 1, 1]);
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE kind='phone_keva_postcharge_date'").get()).toEqual({ status: "resolved" });
+    expect(actions().filter(action => action === "TashlumBodedNew")).toHaveLength(1);
+  });
+
+  it("guards a signed fresh creation before a PBX hangup without making a charge", async () => {
+    vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
+    const module = await issue();
+    immediateProvider(String(module.category));
+    Object.assign(detail, { CreatedDate: "03/12/2026", KevaNextDate: "03/12/2026" });
+    rows[0].CreationDate = "03/12/2026";
+    const event = { MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", NextDate: "03/12/2026", Amount: "59", Currency: "1" };
+    await expect(hook(event, false)).rejects.toMatchObject({ status: 401 });
+    expect(fetch).not.toHaveBeenCalled();
+    await respond({ PBXcallStatus: "HANGUP" });
+    await hook(event);
+    await hook(event);
+    expect(detail.KevaNextDate).toBe("03/01/2027");
+    expect(providerForms().filter(form => form.get("Action") === "UpdateKevaNew").map(form => form.get("NextDate"))).toEqual(["03/01/2027"]);
+    expect(actions()).not.toContain("TashlumBodedNew");
+    expect(db.sql.prepare("SELECT keva_id FROM phone_keva_enrollments").get()).toEqual({ keva_id: "54321" });
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE kind='phone_keva_creation_pending'").get()).toEqual({ status: "open" });
+    await respond(result);
+    expect(actions()).not.toContain("TashlumBodedNew");
+    expect(counts()).toEqual([0, 0, 0]);
+  });
+
+  it("keeps the monthly lock after PBX error or provider refusal when a verified mandate still exists", async () => {
+    const module = await issue();
+    immediateProvider(String(module.category));
+    await hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Currency: "1" });
+    const dial = mockRefusalVoice();
+    await respond({ isaacPayStatus: "ERROR" });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+    await hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Status: "Error" });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+    expect(dial).not.toHaveBeenCalled();
+    // Replayed OK after an observed error cannot introduce a fresh charge.
+    await respond(result);
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("awaiting_settlement");
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM phone_keva_first_charges").get()!.n).toBe(0);
+    expect(await respond({ isaacPackage: "1" }, "retry").then(r => JSON.stringify(r))).toContain("בקשת רכישה קודמת עדיין ממתינה");
+    expect(await store.orderForCall("retry")).toBeNull();
+    expect(counts()).toEqual([0, 0, 0]);
+  });
+
+  it("does not write a mandate when the signed creation does not match provider identity", async () => {
+    const module = await issue();
+    immediateProvider(String(module.category));
+    detail.KevaGroupe = "dibura-not-the-order";
+    await hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Currency: "1" });
+    expect(actions()).not.toContain("UpdateKevaNew");
+    expect(actions()).not.toContain("TashlumBodedNew");
+    expect(db.sql.prepare("SELECT keva_id FROM phone_keva_enrollments").get()).toEqual({ keva_id: null });
+  });
+
+  it("serializes a concurrent creation-date correction and PBX OK without duplicate charge", async () => {
+    const module = await issue();
+    let notifyUpdate!: () => void, releaseUpdate!: () => void;
+    const updateStarted = new Promise<void>(resolve => notifyUpdate = resolve);
+    const completeUpdate = new Promise<void>(resolve => releaseUpdate = resolve);
+    immediateProvider(String(module.category), "59", { onUpdate: async () => { notifyUpdate(); await completeUpdate; } });
+    const creation = hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Currency: "1" });
+    await updateStarted;
+    const pbx = respond(result);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(actions()).not.toContain("TashlumBodedNew");
+    releaseUpdate();
+    await Promise.all([creation, pbx]);
+    expect(actions().filter(action => action === "TashlumBodedNew")).toHaveLength(1);
+    expect(actions().filter(action => action === "UpdateKevaNew")).toHaveLength(1);
+    expect(counts()).toEqual([1, 1, 1]);
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE kind='phone_keva_creation_pending'").get()).toEqual({ status: "resolved" });
   });
 
   it("deletes a declined Keva, fails the order and retains back/service navigation", async () => {

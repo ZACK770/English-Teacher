@@ -5,7 +5,7 @@ import { SubscriptionStore } from "./subscriptions";
 import { providerTime } from "./nedarim";
 import { reconcilePhoneKeva } from "./keva-sync";
 import { recordReleasedProviderEvidence, releasedLateHoldSql, RELEASED_STATE, LATE_ISSUE } from "./payment-release-evidence";
-import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge } from "./phone-keva-charge";
+import { claimPhoneKevaFirstCharge, completePhoneKevaFirstCharge, guardPhoneKevaCreation } from "./phone-keva-charge";
 import { visiblePhone } from "./phone";
 import { withFailureRecording } from "./phone-audio";
 import { notifyPhonePaymentRefusal } from "./payment-refusal-voice";
@@ -106,7 +106,8 @@ export class PaymentStore {
     if (!(await this.issueForData(data, "refusal", message))) return { ignored: true };
     const orderId = String(data.Groupe).slice(PREFIX.length);
     await this.db.prepare(`UPDATE payment_orders SET state='failed',updated_at=? WHERE id=? AND state IN ('issued','awaiting_settlement')
-      AND NOT EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')`)
+      AND NOT EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')
+      AND NOT EXISTS (SELECT 1 FROM console_records g WHERE g.kind='phone-keva-renewal-guard' AND g.id=payment_orders.id)`)
       .bind(nowIso(), orderId).run();
     if (["", "0", "undefined", "null"].includes(String(data.TransactionId ?? ""))) {
       await this.db.batch([
@@ -386,7 +387,9 @@ export class PaymentStore {
       UNION ALL SELECT 'pending' block FROM payment_orders WHERE customer_id=? AND channel='phone' AND json_extract(snapshot,'$.billing')='monthly'
       AND (state IN ('selected','issued','awaiting_settlement') OR (state='failed' AND (
         EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state<>'declined')
-        OR EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=payment_orders.id AND i.kind='phone_keva_delete_failed' AND i.status='open'))))
+        OR EXISTS (SELECT 1 FROM payment_issues i WHERE i.order_id=payment_orders.id AND i.kind='phone_keva_delete_failed' AND i.status='open')
+        OR (EXISTS (SELECT 1 FROM console_records g WHERE g.kind='phone-keva-renewal-guard' AND g.id=payment_orders.id)
+          AND NOT EXISTS (SELECT 1 FROM phone_keva_first_charges f WHERE f.order_id=payment_orders.id AND f.state='declined')))))
       UNION ALL SELECT 'pending' block FROM payment_orders p WHERE p.customer_id=? AND ${releasedLateHoldSql("p.customer_id")}
       ) ORDER BY CASE block WHEN 'active' THEN 0 WHEN 'existing' THEN 1 ELSE 2 END LIMIT 1`)
       .bind(customerId, customerId, customerId, customerId).first<{ block: MonthlyEnrollmentBlock }>();
@@ -407,12 +410,20 @@ export class PaymentStore {
     await this.db
       .prepare(`UPDATE payment_orders SET state=?,confirmation=?,updated_at=? WHERE call_id=? AND state='issued'
         AND NOT (?<>'OK' AND channel='phone' AND json_extract(snapshot,'$.billing')='monthly'
-          AND EXISTS(SELECT 1 FROM console_audit a WHERE a.entity_id=payment_orders.id AND a.action='payment:pbx_no_result'))`)
+          AND (EXISTS(SELECT 1 FROM console_audit a WHERE a.entity_id=payment_orders.id AND a.action='payment:pbx_no_result')
+            OR EXISTS(SELECT 1 FROM console_records g WHERE g.kind='phone-keva-renewal-guard' AND g.id=payment_orders.id)))`)
       .bind(status === "OK" ? "awaiting_settlement" : "failed", String(confirmation).slice(0, 100), nowIso(), callId, status)
       .run();
     const order = await this.db.prepare("SELECT id FROM payment_orders WHERE call_id=?").bind(callId).first<{ id: string }>();
     if (order && status !== "OK") {
       await this.issueForData({ Groupe: PREFIX + order.id }, "pbx_failure", "הפעולה בקו הסתיימה ללא אישור: ביטול, סירוב או תקלה.");
+      // A created mandate followed by a PBX error is not proof of refusal.
+      // Never let a later replay of that ended/error callback start a charge.
+      await this.db.prepare(`INSERT INTO console_audit(action,entity_id,created_at)
+        SELECT 'payment:pbx_no_result',o.id,? FROM payment_orders o WHERE o.id=? AND o.state='issued'
+        AND EXISTS (SELECT 1 FROM console_records g WHERE g.kind='phone-keva-renewal-guard' AND g.id=o.id)
+        AND NOT EXISTS (SELECT 1 FROM console_audit a WHERE a.entity_id=o.id AND a.action='payment:pbx_no_result')`)
+        .bind(nowIso(), order.id).run();
     }
   }
 
@@ -741,6 +752,7 @@ export async function handleWebhook(request: Request, env: Env): Promise<Record<
       } else if (String(data.Status ?? "").toLowerCase() === "error") {
         await store.recordOrderRefusal(data, env);
       } else {
+        if (keva && !data.TransactionId) await guardPhoneKevaCreation(env, phoneEnrollment[1], String(data.KevaId));
         await reconcilePhoneKeva(env, phoneEnrollment[1], keva ? String(data.KevaId) : undefined);
       }
       return { recorded: true };

@@ -1,7 +1,7 @@
 import { BusinessStore, PackageSchema } from "./business";
 import { type Env, nowIso, paymentsConfigured, sha256Hex } from "./env";
 import { manageKeva, providerDay, providerTime } from "./nedarim";
-import { agorot } from "./payments";
+import { agorot, PaymentStore } from "./payments";
 import { recordReleasedProviderEvidence, RELEASED_STATE } from "./payment-release-evidence";
 import { visiblePhone } from "./phone";
 import { addMonths, SubscriptionStore } from "./subscriptions";
@@ -22,7 +22,7 @@ export async function verifyKevaForActivation(env: Env, row: Record<string, unkn
     str(row.Currency) !== "1" || str(row.ErrorText)) return;
   const phone = visiblePhone(str(row.Phone));
   if (!phone) return;
-  if (enrollment && (phone !== enrollment.phone || agorot(row.Amount) !== providerAgorot ||
+  if (enrollment && ((enrollment.enrollment_keva_id && str(enrollment.enrollment_keva_id) !== kevaId) || phone !== enrollment.phone || agorot(row.Amount) !== providerAgorot ||
     !["issued", "awaiting_settlement"].includes(enrollment.state))) return;
   if (enrollment) {
     const created = providerTime(row.CreationDate) || providerDay(row.CreationDate);
@@ -85,13 +85,31 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
   if (!verified) return;
   const { detail, owner, plan, pkg, monthlyAgorot, business, phone } = verified;
   let start: string, transactionId: string, end: string, providerNextDate: string;
+  const renewalIssue = () => enrollment && new PaymentStore(business).issueForData({ Groupe: "dibura-" + enrollment.id },
+    "phone_keva_postcharge_date", "החיוב הראשון אושר, אך מועד החידוש או סכומו לא אומתו לאחר החיוב. אין לבצע חיוב נוסף לפני בירור.");
+  // If our first charge was confirmed but the renewal readback failed, only
+  // the exact same transaction may settle it from later provider history.
+  // Use the saved charge time/date, not a second charge or a newer history row.
+  const recorded = !immediate && enrollment ? await env.DB.prepare(`SELECT keva_id,transaction_id,confirmation,period_start,next_date
+    FROM phone_keva_first_charges WHERE order_id=? AND state='charged'`)
+    .bind(enrollment.id).first<Record<string, string>>() : null;
+  if (recorded && enrollment) {
+    const successful = detail.HistoryData.filter((event: Record<string, unknown>) => str(event.ID) === "1");
+    if (str(recorded.keva_id) !== kevaId || successful.length !== 1 || str(successful[0].TransactionId) !== str(recorded.transaction_id)) {
+      if (successful.length) await new PaymentStore(business).issueForData({ Groupe: "dibura-" + enrollment.id },
+        "phone_keva_duplicate_review", "נמצאה היסטוריית חיוב שאינה תואמת לחיוב הראשון שאושר. יש לבדוק בנדרים פלוס; אין לבצע חיוב נוסף.");
+      return;
+    }
+    if (agorot(str(successful[0].Amount).replace(/\s*₪$/, "")) !== enrollment.amount_agorot) return;
+    immediate = { transactionId: recorded.transaction_id, confirmation: recorded.confirmation, start: recorded.period_start, end: recorded.next_date };
+  }
   const now = nowIso();
   const promotionMonth = JSON.parse(enrollment?.snapshot ?? "{}").promotion_month === true;
   if (immediate) {
     ({ start, end, transactionId } = immediate);
     if (!Number.isFinite(Date.parse(start))) return;
     const schedule = phoneRenewalSchedule(start, promotionMonth);
-    if (end !== schedule.end || providerDay(detail.KevaNextDate) !== providerDay(schedule.nextDate)) return;
+    if (end !== schedule.end || providerDay(detail.KevaNextDate) !== providerDay(schedule.nextDate)) { await renewalIssue(); return; }
     providerNextDate = schedule.nextDate;
   } else {
     const events = detail.HistoryData.map((event: Record<string, unknown>) => ({ event, day: providerDay(event.Date) }));
@@ -104,7 +122,10 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
     transactionId = str(charge.TransactionId);
     if (agorot(str(charge.Amount).replace(/\s*₪$/, "")) !== (enrollment && isSalesOfferPackage(enrollment.package_id) ? enrollment.amount_agorot : monthlyAgorot)) return;
     const nextDate = providerDay(detail.KevaNextDate);
-    if (!nextDate) return;
+    if (!nextDate || (enrollment && nextDate < providerDay(phoneRenewalSchedule(start, promotionMonth).nextDate))) {
+      await renewalIssue();
+      return;
+    }
     providerNextDate = str(detail.KevaNextDate);
     if (promotionMonth) {
       const renewalTime = providerTime(providerNextDate + " 00:00");
@@ -137,7 +158,7 @@ export async function activatePaidKeva(env: Env, row: Record<string, unknown>, k
         db.prepare(`UPDATE payment_orders SET state='paid',transaction_id=?,receipt_id=?,subscription_id=?,entitlement_id=?,updated_at=?,confirmation=COALESCE(?,confirmation)
           WHERE id=? AND state IN ('issued','awaiting_settlement')`).bind(transactionId, receiptId, id, id, now, immediate?.confirmation || null, enrollment.id),
         db.prepare("UPDATE phone_keva_enrollments SET keva_id=? WHERE order_id=?").bind(kevaId, enrollment.id),
-        db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='התשלום אושר מול הסולק' WHERE order_id=? AND kind IN ('pbx_abandoned','pbx_released_late') AND status='open' AND EXISTS(SELECT 1 FROM payment_orders WHERE id=? AND state='paid')").bind(now, enrollment.id, enrollment.id),
+        db.prepare("UPDATE payment_issues SET status='resolved',resolved_at=?,resolution='התשלום אושר מול הסולק' WHERE order_id=? AND kind IN ('pbx_abandoned','pbx_released_late','phone_keva_creation_pending','phone_keva_next_date','phone_keva_postcharge_date','phone_keva_activation') AND status='open' AND EXISTS(SELECT 1 FROM payment_orders WHERE id=? AND state='paid')").bind(now, enrollment.id, enrollment.id),
       ] : [db.prepare(`INSERT INTO payment_orders(id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,channel,transaction_id,receipt_id,subscription_id,entitlement_id,created_at,updated_at)
         VALUES (?1,?2,(SELECT p.customer_id FROM customer_phones p WHERE p.phone=?3 AND p.customer_id=?4
           AND NOT EXISTS (SELECT 1 FROM standing_orders s WHERE s.customer_id=p.customer_id AND s.state IN ('pending','active','past_due'))
@@ -158,7 +179,7 @@ export async function activatePhoneKeva(env: Env, row: Record<string, unknown>) 
   if (!paymentsConfigured(env)) return false;
   const match = /^dibura-([0-9a-f]{32})$/.exec(str(row.Groupe));
   if (!match) return false;
-  const load = () => env.DB.prepare(`SELECT o.*,e.phone FROM payment_orders o JOIN phone_keva_enrollments e ON e.order_id=o.id WHERE o.id=?`)
+  const load = () => env.DB.prepare(`SELECT o.*,e.phone,e.keva_id AS enrollment_keva_id FROM payment_orders o JOIN phone_keva_enrollments e ON e.order_id=o.id WHERE o.id=?`)
     .bind(match[1]).first<Record<string, any>>();
   let enrollment = await load();
   if (!enrollment) return false;
