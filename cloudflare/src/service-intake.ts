@@ -1,3 +1,4 @@
+import { serviceCancellationSnapshot } from "./service-cancellation-policy";
 import { nowIso, sha256Hex } from "./env";
 import { visiblePhone } from "./phone";
 
@@ -44,7 +45,8 @@ export async function recordServiceIntake(db:D1Database,input:ServiceIntakeInput
   const callbackId="service-intake-callback:"+(await sha256Hex(key)).slice(0,32);
   const now=nowIso(),details=careDetails(input.details);
   const title=labels[kind]+(details ? " · "+details : "");
-  const body={id,customer:customerId,kind:"task",title,due:now,by:"phone-service",source:"service-intake",service_kind:kind,details,call_id:callId};
+  const cancellation=kind==="cancel_request"?await serviceCancellationSnapshot(db,customerId,now):{};
+  const body={id,customer:customerId,kind:"task",title,due:now,by:"phone-service",source:"service-intake",service_kind:kind,details,call_id:callId,...cancellation};
   const phone=input.callback===true && typeof input.callbackPhone==="string" ? visiblePhone(input.callbackPhone) : null;
   // Optional callback belongs to the explicit confirmed phone, not to an
   // inferred primary number. Invalid callback data cannot erase the case.

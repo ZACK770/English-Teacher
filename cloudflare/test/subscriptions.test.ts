@@ -360,3 +360,19 @@ it("keeps existing Start paid period unchanged and grants 180 only at next renew
   await store.recordRenewal(sub.id,addMonths(at,1),"intro-policy-renewal",{amountAgorot:5900,vatRate:0});
   expect(receipts()).toHaveLength(2);
 });
+
+it("resets only prospective monthly grants at their paid end, preserving prior paid rollover promises", async()=>{
+  const cutoff="2026-02-01T00:00:00.000+00:00";
+  db.sql.prepare("UPDATE console_settings SET body=? WHERE id='monthly-grant-policy:v1'").run(JSON.stringify({effective_at:cutoff,carry_months:0}));
+  const old=await store.create("owner","school-step",at);
+  const prior=receipts()[0];
+  expect(prior.expires_at).toBe(addMonths(at,2));
+  await store.recordRenewal(old.id,cutoff,"after-cutover");
+  const grants=receipts();
+  expect(grants).toHaveLength(2);
+  expect(grants.find(r=>r.id===prior.id)).toEqual(prior);
+  expect(grants.find(r=>r.valid_from===cutoff)?.expires_at).toBe(addMonths(cutoff,1));
+  date(addMonths(cutoff,1));
+  expect((await store.summary("owner"))[0].rollover_minutes).toBe(0);
+  expect((await b.reserveCall("owner","teacher","after-expiry",60)).mode).toBe("blocked");
+});
