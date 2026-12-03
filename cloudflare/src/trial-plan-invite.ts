@@ -68,11 +68,29 @@ export function trialExchangeKey(tutor: string) {
 // A limited set of familiar everyday items and places makes local matching
 // high-confidence. We do not infer fluency from token count or generic English.
 const food = "pizza|soup|salad|bread|sandwich|pasta|rice|apple|orange|banana|fruit|egg|eggs|fish|chicken|cheese|food";
+const fruit = "apple|orange|banana";
 const drink = "water|coffee|tea|milk|juice|orange juice|apple juice";
 const place = "home|work|school|office|park|store|shop|restaurant|market|library|station|hotel";
 const time = "today|tomorrow|morning|afternoon|evening|night";
 const simple = "(?:"+food+"|"+drink+"|"+place+"|"+time+"|red|blue|green|yellow|white|black)";
-const oneOption = (answer:string, pattern:string) => new RegExp("^(?:(?:yes|no) )?(?:(?:i|we) (?:would like|like|want|prefer|love|need) (?:to (?:eat|drink) )?|(?:can|could|may) i (?:have|get|order) |(?:a|an|some) )?(?:a |an |some |a (?:glass|cup) of )?(?:"+pattern+")(?: please)?$").test(answer);
+const oneOption = (answer:string, pattern:string, action="(?:eat|drink)") => new RegExp("^(?:(?:yes|no) )?(?:(?:i|we) (?:would like|like|want|prefer|love|need) (?:to "+action+" )?|(?:can|could|may) i (?:have|get|order) |(?:a|an|some) )?(?:a |an |some |a (?:glass|cup) of )?(?:"+pattern+")(?: please)?$").test(answer);
+
+function alignedPlaceExchange(q: string, answer: string) {
+  // A shared place noun does not establish success if the learner answered
+  // a different question. Recognize only a bounded predicate/tense pair.
+  const timePattern = "now|right now|today|tomorrow|yesterday|on weekends";
+  const question = q.match(new RegExp("^where (?:(do|did|will|would) you (live|work|study|go|stay)|(are|were) you)(?: ("+timePattern+"))?$"));
+  if (!question) return false;
+  const [,aux,verb,be,when] = question;
+  const past = {live:"lived",work:"worked",study:"studied",go:"went",stay:"stayed"} as const;
+  const predicate = be ? (be === "are" ? "(?:i am|we are)" : "(?:i was|we were)") :
+    "(?:i|we) "+(aux === "did" ? past[verb as keyof typeof past] : aux === "do" ? verb : aux+" "+verb);
+  const location = "(?:(?:"+(verb === "go" ? "to" : "at|in|near")+") (?:the )?(?:"+place+")|home)";
+  const response = answer.match(new RegExp("^"+predicate+" "+location+"(?: ("+timePattern+"))?$"));
+  if (!response) return false;
+  const normalizeWhen = (value?: string) => value === "right now" ? "now" : value;
+  return !when || !response[1] || normalizeWhen(when) === normalizeWhen(response[1]);
+}
 
 export function meaningfulTrialExchange(tutor: string, learner: string) {
   const t = tutor.trim(), l = normalizePitch(learner).toLowerCase().replace(/[’‘]/g,"'");
@@ -94,11 +112,14 @@ export function meaningfulTrialExchange(tutor: string, learner: string) {
   // confirmation. The object follows the actual food/drink question.
   const beverage = /(?:what (?:do|would) you (?:like|want) to drink|what (?:can|could|may) i (?:get|offer|bring)(?: for)? you to drink|would you like .*?(?:water|coffee|tea|milk|juice))/.test(q);
   const meal = /(?:what (?:do|would) you (?:like|want) to eat|what (?:can|could|may) i (?:get|offer|bring)(?: for)? you to eat|would you like .*?(?:pizza|soup|salad|bread|sandwich))/.test(q);
-  if (!copied && beverage && oneOption(answer,drink)) return true;
-  if (!copied && meal && oneOption(answer,food)) return true;
-  if (!copied && /^what is your favou?rite (?:food|fruit|drink)/.test(q) && new RegExp("^(?:my (?:favorite|favourite) (?:food|fruit|drink) is|i (?:like|love|prefer)) (?:"+food+"|"+drink+")$").test(answer)) return true;
-  if (!copied && /^where (?:do|did|are|were|would|will)/.test(q) &&
-      new RegExp("^(?:i|we) (?:live|work|study|go|went|stay|stayed|are|am|would go)(?: (?:at|in|to|near|from))? (?:the )?(?:"+place+")(?: (?:today|tomorrow|on weekends))?$").test(answer)) return true;
+  if (!copied && beverage && oneOption(answer,drink,"drink")) return true;
+  if (!copied && meal && oneOption(answer,food,"eat")) return true;
+  const favorite = q.match(/^what is your favou?rite (food|fruit|drink)$/)?.[1];
+  if (!copied && favorite) {
+    const options = favorite === "drink" ? drink : favorite === "fruit" ? fruit : food;
+    if (new RegExp("^(?:my favou?rite "+favorite+" is|i (?:like|love|prefer)) (?:"+options+")$").test(answer)) return true;
+  }
+  if (!copied && alignedPlaceExchange(q,answer)) return true;
   return false;
 }
 

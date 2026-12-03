@@ -171,3 +171,43 @@ it("accepts finite contextual choices but not an unrelated answer or bare agreem
   expect(meaningfulTrialExchange("Can you say home?","Home.")).toBe(false);
   expect(meaningfulTrialExchange("Will you eat at work or at home?","Yes.")).toBe(false);
 });
+
+it.each([
+  ["Where do you work?","I went to the park."],
+  ["Where did you go yesterday?","I work at school."],
+  ["Where did you go yesterday?","I went to the park tomorrow."],
+  ["Where are you from?","I work at school."],
+  ["What is your favorite drink?","My favorite food is pizza."],
+  ["What is your favorite food?","My favorite drink is milk."],
+  ["What is your favorite drink?","I love pizza."],
+  ["What is your favorite fruit?","I like pizza."],
+  ["What do you like to eat?","I like to drink pizza."],
+  ["What do you like to drink?","I like to eat water."],
+])("does not count the wrong predicate, tense, time or category as success: %s → %s",async(q,a)=>{
+  const claim=vi.fn().mockResolvedValue(true);
+  const invite=new TrialPlanInvite(true,claim,()=>true);
+  const exchange=meaningfulTrialExchange(q,a);
+  expect(exchange).toBe(false);
+  expect(await invite.take({...decision("unknown"),turn:3},{choice:successfulTrialChoice(q,a),exchange,key:trialExchangeKey(q)})).toBeUndefined();
+  expect(claim).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["Where do you work?","I work at school."],
+  ["Where do you go on weekends?","I go to the park."],
+  ["Where did you go yesterday?","I went to the park yesterday."],
+  ["Where are you?","I am at home."],
+  ["Where would you go?","I would go to the hotel."],
+  ["What is your favorite drink?","My favorite drink is coffee."],
+  ["What is your favourite food?","I love pizza."],
+  ["What is your favorite fruit?","I like banana."],
+  ["What do you like to eat?","I like to eat pizza."],
+  ["What do you like to drink?","I like to drink water."],
+])("still counts an aligned natural exchange: %s → %s",async(q,a)=>{
+  const claim=vi.fn().mockResolvedValue(true);
+  const invite=new TrialPlanInvite(true,claim,()=>true);
+  const exchange=meaningfulTrialExchange(q,a);
+  expect(exchange).toBe(true);
+  expect(await invite.take({...decision("unknown"),turn:3},{choice:successfulTrialChoice(q,a),exchange,key:trialExchangeKey(q)})).toContain("כבר השתמשת באנגלית בשיחה");
+  expect(claim).toHaveBeenCalledTimes(1);
+});
