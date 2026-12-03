@@ -23,7 +23,7 @@ const FALLBACK="נתקלנו בתקלה בשיחת המידע. אפשר להשא
 /** Separate, short service conversation on the same authenticated PCM socket.
  * It never constructs TutorSession, reserves lesson access, saves learning
  * progress, runs lesson tools, or contacts a customer. ASR only transcribes;
- * all answers and CRM actions are deterministic and server-side. */
+ * catalog answers and CRM actions are grounded in server-side state. */
 export class ServiceVoiceSession {
   private abort=new AbortController();
   private input=new AsyncQueue<Uint8Array>(v=>v.byteLength);
@@ -57,6 +57,7 @@ export class ServiceVoiceSession {
   async run(_raw:string,_profile:string|null,_shared:boolean){
     const progress=new ProgressStore(this.env.DB),b=new BusinessStore(this.env.DB);
     let claimed=false;
+    let serviceFailed=false;
     let target=this.admission.source;
     let turns=0;
     let timeout:ReturnType<typeof setTimeout>|undefined;
@@ -110,12 +111,15 @@ export class ServiceVoiceSession {
       }
     }catch{
       if(!this.disconnected && (!this.abort.signal.aborted || ["service_lease_lost","service_lease_failed"].includes(this.abort.signal.reason))){
-        target="service";
-        await b.saveContext(this.start.callId,{service_voice_failed:true}).catch(()=>{});
+        serviceFailed=true;
         if(!this.abort.signal.aborted)await this.speak(synth,FALLBACK).catch(()=>{});
       }
     }finally{
       if(timeout)clearTimeout(timeout);if(heartbeat)clearInterval(heartbeat);
+      if (!this.disconnected && (serviceFailed || ["service_lease_lost","service_lease_failed","invalid_audio"].includes(this.abort.signal.reason))) {
+        target="service";
+        await b.saveContext(this.start.callId,{service_voice_failed:true}).catch(()=>{});
+      }
       this.stop("service_finished");
       if(claimed){
         await progress.releaseCall(this.start.callId,this.ownerId).catch(()=>{});
