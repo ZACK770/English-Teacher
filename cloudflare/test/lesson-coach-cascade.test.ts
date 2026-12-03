@@ -1,3 +1,5 @@
+import { schoolFaqCatalog, type SchoolFaq } from "../src/school-faq";
+import { PRICING_PACKAGES } from "../../src/pricing";
 import { describe, expect, it, vi } from "vitest";
 import { CascadeLive } from "../src/cascade";
 import { TranscriptCoach, type CoachMode } from "../src/lesson-coach";
@@ -11,7 +13,7 @@ const question = 'אפשר לחזור אחריי: "I have a reservation"?';
 function sse(text: string|string[]) {
   return new Response((Array.isArray(text)?text:[text]).map(part=>"data: "+JSON.stringify({choices:[{delta:{content:part}}]})+"\n").join("")+"data: [DONE]\n");
 }
-function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }, selected=plan, reply:string|string[]=question, guard=false, school=false) {
+function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }, selected=plan, reply:string|string[]=question, guard=false, school=false, faq?:SchoolFaq) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = { accept: vi.fn(), send: vi.fn(), close: vi.fn(), addEventListener: (name: string, fn: (event: { data: string }) => void) => listeners.set(name, fn) };
   const modelRequests: any[] = []; const requests: string[] = []; const spoken:string[]=[];
@@ -31,7 +33,7 @@ function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }
   }) as typeof fetch;
   const engine = new CascadeLive({ sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "mock", voice: "mock" },
     { setup: { systemInstruction: { parts: [{ text: "Original school rules; teach English only." }] } } }, request,
-    mode ? new TranscriptCoach(selected, mode, guard) : undefined, () => true, semantic, undefined, school?{level:selected.level}:undefined);
+    mode ? new TranscriptCoach(selected, mode, guard) : undefined, () => true, semantic, undefined, school?{level:selected.level}:undefined,faq);
   const input = (text: string, final = true) => listeners.get("message")!({ data: JSON.stringify({ tokens: [{ text, is_final: final }, ...(final ? [{ text: "<end>", is_final: true }] : [])] }) });
   const complete = async () => {
     const events: GeminiEvent[] = [];
@@ -47,6 +49,20 @@ function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }
   return { engine, modelRequests, requests, spoken, input, complete };
 }
 describe("pre-generation hook in the actual CascadeLive engine", () => {
+  it("answers verified actual service pricing without LLM, payment tool, or coach grade", async()=>{
+    const f=fixture("active",undefined,plan,"What do you like to eat?",true,true,schoolFaqCatalog(PRICING_PACKAGES,true));
+    await f.engine.connect();
+    try {
+      f.engine.startGreeting("Start now"); await f.complete();
+      f.input("כמה עולה מנוי בספיקול?"); const faq=await f.complete();
+      expect(f.modelRequests).toHaveLength(1);
+      expect(faq).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:expect.stringContaining('59 ש"ח לחודש')}));
+      expect(faq.some(e=>e.type==="tool_call" || e.type==="lesson_coach")).toBe(false);
+      f.input("I do not want to pay for the soup"); await f.complete();
+      expect(f.modelRequests).toHaveLength(2);
+    } finally { f.engine.close(); }
+  });
+
   it("evaluates the final Soniox transcript before the next LLM request in active mode", async () => {
     const f = fixture("active"); await f.engine.connect();
     try {
