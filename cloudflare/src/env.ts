@@ -26,6 +26,8 @@ export interface Env {
   PBX_PILOT_MODEL?: string;
   PBX_PILOT_VOICE?: string;
   PBX_PILOT_CAPTURE?: string;
+  /** Optional comma-separated verified caller IDs, configured only on pilot 888. */
+  PBX_PILOT_ALLOWED_CALLERS?: string;
   PBX_PILOT_INTERRUPTION?: PilotInterruption;
   PBX_PILOT_ENDPOINT_MS?: number;
   PBX_PILOT_TUNING?: TurnTuning;

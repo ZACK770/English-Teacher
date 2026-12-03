@@ -3,7 +3,7 @@ import type { Env } from "./env";
 type Stage =
   | "upgrade_arrived" | "not_configured" | "missing_upgrade" | "durable_rejected" | "durable_failed"
   | "socket_accepted" | "socket_busy" | "start_timeout" | "start_received" | "start_rejected"
-  | "channel_mismatch" | "start_validated" | "caller_not_visible" | "pre_session_failure"
+  | "channel_mismatch" | "start_validated" | "caller_not_visible" | "caller_not_authorized" | "pre_session_failure"
   | "socket_closed" | "socket_error";
 
 export function pilotLog(env: Env, stage: Stage, details: Record<string, boolean | number> = {}) {

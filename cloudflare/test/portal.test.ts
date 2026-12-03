@@ -1801,6 +1801,22 @@ describe("real learner portal", () => {
     expect(prompt).toHaveBeenCalledWith(expect.stringContaining("Intake is complete: do not ask for name, level or goal again."));
     expect(session.controls.lesson).toBe(controls.lesson);
   });
+  it("denies external telephone callers to 888 before identity, lease, quota or provider usage",async()=>{
+    await progress.createBot({id:"isaac-basic",label:"Teacher",role:"teacher",description:"",audience:"general",channel_id:"pilot-channel",
+      enabled:true,phone_enabled:true,web_enabled:false},controlsFromSettings(false));
+    Object.assign(env,{PBX_CASCADE_PILOT:"1",TEST_TEACHER_CHANNEL_ID:"pilot-channel",PBX_PILOT_CAPTURE:"0"});
+    const mix={model:"google/gemini-3.1-flash-lite",voice:"Amos",sonioxKey:"mock",openrouterKey:"mock",inworldKey:"mock"};
+    const identify=vi.spyOn(BusinessStore.prototype,"identifyCall"),claim=vi.spyOn(ProgressStore.prototype,"claimCall"),
+      reserve=vi.spyOn(BusinessStore.prototype,"reserveCall"),connect=vi.spyOn(CascadeLive.prototype,"connect");
+    const send=vi.fn(),close=vi.fn();
+    const tutor=new TutorSession({send,close} as unknown as WebSocket,env,settings(env),"owner",null,undefined,mix);
+    await tutor.run(JSON.stringify({type:"start",format:"pcm16;rate=8000;ch=1",token:"pilot-channel",callId:"external-pilot",caller:"0500000002"}),"isaac-basic",false);
+    expect(identify).not.toHaveBeenCalled();expect(claim).not.toHaveBeenCalled();expect(reserve).not.toHaveBeenCalled();expect(connect).not.toHaveBeenCalled();
+    expect(send).toHaveBeenLastCalledWith(JSON.stringify({type:"hangup"}));
+    expect(db.sql.prepare("SELECT COUNT(*) AS n FROM call_customers WHERE call_id='external-pilot'").get()).toMatchObject({n:0});
+    expect(db.sql.prepare("SELECT details_json FROM diagnostic_events WHERE event_type='pilot_transport' ORDER BY id DESC LIMIT 1").get())
+      .toMatchObject({details_json:'{"stage":"caller_not_authorized"}'});
+  });
   it("compiles the actual approved production profile for an isolated 888 call without production writes",async()=>{
     const local=controlsFromSettings(true);
     const approved="You are an approved English teacher for all ages. Prefer natural short conversation.";
@@ -1809,7 +1825,7 @@ describe("real learner portal", () => {
     const first=vi.fn(async()=>({settings_json:JSON.stringify({...local,base_prompt:approved,custom_instructions:"PRODUCTION STYLE MARKER: brief natural feedback.",store_transcripts:false,
       voice:"Puck",temperature:1.7})}));
     const bind=vi.fn(()=>({first})),prepare=vi.fn(()=>({bind}));
-    Object.assign(env,{PBX_CASCADE_PILOT:"1",TEST_TEACHER_CHANNEL_ID:"pilot-channel",PBX_PILOT_CAPTURE:"0",LESSON_COACH_MODE:"off",ADMIN_DB:{prepare}});
+    Object.assign(env,{PBX_CASCADE_PILOT:"1",PBX_PILOT_ALLOWED_CALLERS:"0500000001",TEST_TEACHER_CHANNEL_ID:"pilot-channel",PBX_PILOT_CAPTURE:"0",LESSON_COACH_MODE:"off",ADMIN_DB:{prepare}});
     const mix={model:"google/gemini-3.1-flash-lite",voice:"chirp-mix-orus",speech:"google" as const,googleKey:"mock",sonioxKey:"mock",openrouterKey:"mock",inworldKey:"",speed:1};
     vi.spyOn(CascadeLive.prototype,"connect").mockResolvedValue();
     vi.spyOn(CascadeLive.prototype,"startGreeting").mockImplementation(()=>{});

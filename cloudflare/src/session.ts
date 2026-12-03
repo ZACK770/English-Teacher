@@ -26,7 +26,8 @@ import { geminiKeyForCall, hasPaidReceipt } from "./gemini-key";
 import { acquireGeminiBudget, acquireCascadeBudget, GeminiBudgetError, isGeminiError, reportGeminiOutcome, type BudgetDenial } from "./gemini-budget";
 import { SessionMeter } from "./meter";
 import { CallRecorder } from "./recordings";
-import { isCh14Bot, isCh14Owner, markQuickIntro, quickOpening, runtimeContext, startSchool } from "./pbx";
+import { CH14_OWNER_PHONE, isCh14Bot, isCh14Owner, markQuickIntro, quickOpening, runtimeContext, startSchool } from "./pbx";
+import { allowedPilotPhone } from "./pilot-access";
 import { ProgressStore } from "./progress";
 import { practiceSummary } from "./practice";
 import { reminderGuidance, savePracticeReminder } from "./practice-reminders";
@@ -327,6 +328,11 @@ export class TutorSession {
       authenticated = true;
       if (!this.portal && !this.pilotBrowser && this.rejectHiddenCaller(start.caller)) {
         if (cascadePilot) await pilotLog(this.env, "caller_not_visible");
+        return;
+      }
+      if (cascadePilot && !this.pilotBrowser && !allowedPilotPhone(this.env,start.caller,CH14_OWNER_PHONE)) {
+        this.reason = "pilot_caller_not_authorized";
+        await pilotLog(this.env,"caller_not_authorized");
         return;
       }
       this.callerPhone = this.portal ? "" : start.caller;
