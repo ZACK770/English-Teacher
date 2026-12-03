@@ -346,3 +346,34 @@ and 9 to that area; verify the live provider main-menu routing before
 announcing a two-key sequence (if native, it is configured outside the Worker).
 The safe wording once tested is "באזור האישי הקישו 9 להסרה". No dedicated
 new provider extension is required for users already entering `/2`.
+
+## Optional /777 shared-stream canary (off by default)
+
+The existing /7 native extension and its router channel remain unchanged. No new
+public endpoint is needed: the canary uses the same shared router transport with
+a **different** provider channel token. This is not an authorization by extension
+number alone.
+
+Before any canary activation, use an authorized PBX console or read-only provider
+access to verify the current /7 and availability/configuration of /777 without
+printing secret settings. Keep a redacted snapshot and create or configure a
+separate owner-only /777 test extension only with explicit operational approval.
+The dedicated channel token is a Worker secret named
+`TLIVR_ROUTER_CANARY_CHANNEL`; it must differ from all normal shared-router
+tokens. Do not change /7 or the main menu.
+
+`TLIVR_STREAM_777_CANARY` is `off` by default in both Worker configurations.
+`shadow` leaves every callback destination unchanged; for the existing owner or
+explicit QA caller it records whether a fresh trusted admission would allow the
+stream, without enforcing it. `on` redirects only those authorized test callers
+from a normal, authenticated /7 menu transition to /777 when the distinct channel
+and fresh context are present. The canary channel fails closed without a fresh,
+one-use caller/customer/profile admission. Other customers continue through /7
+and the existing paid/free entitlement path. Disabling the flag restores /7
+without changing provider configuration.
+
+Do not activate until actual authorized native checks verify Pirsumfon /50,
+root/school /1, teacher and lesson options /2, translator, quota, sales offer and
+summary callback routes. This canary is independent of the broader shared /7
+admission hardening, which must remain unmerged/unrolled out until native routes
+have been verified.

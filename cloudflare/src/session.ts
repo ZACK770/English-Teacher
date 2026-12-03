@@ -28,6 +28,7 @@ import { SessionMeter } from "./meter";
 import { CallRecorder } from "./recordings";
 import { CH14_OWNER_PHONE, isCh14Bot, isCh14Owner, markQuickIntro, quickOpening, runtimeContext, startSchool } from "./pbx";
 import { allowedPilotPhone } from "./pilot-access";
+import { allowedCanaryCaller, canaryMode, distinctCanaryChannel, validCanaryAdmission } from "./router-canary";
 import { ProgressStore } from "./progress";
 import { practiceSummary } from "./practice";
 import { reminderGuidance, savePracticeReminder } from "./practice-reminders";
@@ -280,6 +281,12 @@ export class TutorSession {
       const initial = JSON.parse(raw);
       let profileId = requestedProfile;
       const testChannel = !!this.env.TEST_TEACHER_CHANNEL_ID && initial.token === this.env.TEST_TEACHER_CHANNEL_ID;
+      // A distinct channel identifies the native /777 clone without a new
+      // public endpoint or altering the existing /7 provider route.
+      const canaryChannel=shared?distinctCanaryChannel(this.env,this.s.routerChannels):undefined;
+      const sharedCanary=!!canaryChannel&&initial.token===canaryChannel;
+      const mode777=canaryMode(this.env);
+      if(sharedCanary&&mode777!=="on")throw new Error("Canary channel disabled");
       if (cascadePilot && (!testChannel || shared || this.portal || profileId !== "isaac-basic")) {
         await pilotLog(this.env, "channel_mismatch", {
           token_present: typeof initial.token === "string" && initial.token.length > 0, channel_matches: testChannel,
@@ -298,10 +305,22 @@ export class TutorSession {
         this.meter.useCascade();
       }
       if (shared) {
-        const start = parseStartFrame(raw, this.s.routerChannels);
+        const start = parseStartFrame(raw, sharedCanary ? canaryChannel! : this.s.routerChannels);
         authenticated = true;
         if (this.rejectHiddenCaller(start.caller)) return;
-        profileId = (await this.b.loadContext(start.callId)).selected_bot;
+        const context=await this.b.loadContext(start.callId);
+        if(sharedCanary){
+          if(!allowedCanaryCaller(this.env,start.caller,CH14_OWNER_PHONE)||!await validCanaryAdmission(this.b,start.callId,start.caller,context,"on")){
+            this.reason="canary_stream_not_authorized";
+            await this.progress.logDiagnostic("router","","stream_777_canary_denied",{reason:"missing_or_invalid_admission"}).catch(()=>{});
+            return;
+          }
+        }else if(mode777==="shadow"&&allowedCanaryCaller(this.env,start.caller,CH14_OWNER_PHONE)){
+          // Observation only: a missing marker never changes the legacy route.
+          const wouldAdmit=await validCanaryAdmission(this.b,start.callId,start.caller,context,"shadow").catch(()=>false);
+          await this.progress.logDiagnostic("router","","stream_777_shadow",{would_admit:wouldAdmit}).catch(()=>{});
+        }
+        profileId = context.selected_bot;
         if (!profileId) {
           const customerId = await this.b.identifyCall(start.caller || "private", start.callId, "ivr");
           await startSchool(this.b, this.progress, this.s, start.callId, customerId);
@@ -316,7 +335,7 @@ export class TutorSession {
       const bot = await this.progress.getBot(profileId);
       if (!bot || !bot.enabled || !(this.portal ? bot.web_enabled : bot.phone_enabled)) throw new Error("Tutor unavailable");
       this.profileId = profileId;
-      const channel = this.portal ? "portal" : testChannel ? this.env.TEST_TEACHER_CHANNEL_ID : shared ? this.s.routerChannels : bot.channel_id;
+      const channel = this.portal ? "portal" : testChannel ? this.env.TEST_TEACHER_CHANNEL_ID : shared ? (sharedCanary?canaryChannel!:this.s.routerChannels) : bot.channel_id;
       let start: ReturnType<typeof parseStartFrame>;
       try {
         start = parseStartFrame(raw, channel ?? "");
@@ -339,7 +358,10 @@ export class TutorSession {
       this.leaseCallId = start.callId;
       if (isCh14Bot(profileId, this.s)) {
         const radio = this.s.radioStreams[profileId];
-        if (radio && isCh14Owner(this.callerPhone)) await this.relayRadio(radio);
+        if (radio && isCh14Owner(this.callerPhone)) {
+          if(sharedCanary)await this.b.saveContext(start.callId,{stream_canary_admission:null});
+          await this.relayRadio(radio);
+        }
         else this.pbx.send(JSON.stringify({ type: "hangup" }));
         return;
       }
@@ -347,6 +369,14 @@ export class TutorSession {
       if (!claimed) {
         this.reason = "call_failed";
         return;
+      }
+      if(sharedCanary){
+        const context=await this.b.loadContext(start.callId);
+        if(context.selected_bot!==profileId||!await validCanaryAdmission(this.b,start.callId,start.caller,context,"on")){
+          this.reason="canary_stream_not_authorized";
+          return;
+        }
+        await this.b.saveContext(start.callId,{stream_canary_admission:null});
       }
       heartbeat = setInterval(() => {
         void this.progress.renewCall(this.leaseCallId, this.ownerId).then(async (renewed) => {

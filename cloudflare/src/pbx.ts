@@ -11,6 +11,7 @@ import { PaymentStore, paymentResponse, canPurchaseByPhone, SCHOOL_SALES_PACKAGE
 import { ProgressStore } from "./progress";
 import { DEFAULT_TEACHER_NAME, learnerDisplayName, PlanSchema, TeacherSchema, teachersKind } from "./learner";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
+import { allowedCanaryCaller, canaryMode, distinctCanaryChannel, issueCanaryAdmission } from "./router-canary";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
 import { recordedHangup, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
@@ -299,6 +300,11 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
       : withRecordedAudio({ ...menu("hiddenCallerEnd", HIDDEN_CALLER_MESSAGE, "0"), times: 1, timeout: 1, errorReturn: "END" }, s.publicBaseUrl);
   }
   s = { ...s, systemPhone: system.phone, projectPath: system.base, publicBaseUrl };
+  const canaryPath=extensionPath(s.projectPath,"/777");
+  if(s.systemPhone===SPEAKCALL_PHONE&&canaryMode(env)!=="off"&&(path===canaryPath||path.startsWith(canaryPath+"/"))) {
+    // /777 is a native stream, not a callback entry that can mint admission.
+    return {type:"hangup"};
+  }
   try {
     if (route === "options" && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
       if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
@@ -403,6 +409,16 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   if (qaPhone && route === "school" && result.goTo === extensionPath(s.projectPath, "/7") &&
       s.systemPhone === SPEAKCALL_PHONE && visiblePhone(p.PBXphone ?? "") === qaPhone) {
     await b.saveContext(callId, { qa_phone_trial_caller: qaPhone });
+  }
+  // Existing /7 choice, QA and callback semantics are already resolved.
+  // Only the owner/explicit QA caller can enter the optional /777 canary.
+  const canary=canaryMode(env),normalStream=extensionPath(s.projectPath,"/7"),testStream=extensionPath(s.projectPath,"/777");
+  if(canary!=="off"&&s.systemPhone===SPEAKCALL_PHONE&&result.goTo===normalStream&&
+      path!==normalStream&&!path.startsWith(normalStream+"/")&&path!==testStream&&!path.startsWith(testStream+"/")&&allowedCanaryCaller(env,p.PBXphone,CH14_OWNER_PHONE)){
+    const channel=!!s.routerChannel&&!!distinctCanaryChannel(env,s.routerChannels);
+    const issued=(canary==="shadow"||channel) && await issueCanaryAdmission(b,callId,customerId,p.PBXphone,canary).catch(()=>false);
+    await progress.logDiagnostic("router","","stream_777_canary",{mode:canary,issued,channel_configured:channel}).catch(()=>{});
+    if(canary==="on"&&issued&&channel)result={...result,goTo:testStream};
   }
   let slot = ({ main: "welcome", options: "options", school: "school", translator: "translator", languages: "languages", sales: "sales", quota: "quota", mode: "school_mode", service: "service" } as Record<string, string>)[route];
   if (slot && route !== "sales" && result.files?.length) {
