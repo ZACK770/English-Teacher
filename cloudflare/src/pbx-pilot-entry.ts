@@ -4,7 +4,7 @@ import { type Env } from "./env";
 import { pilotSettingsPage } from "./pbx-pilot-settings-page";
 import { pilotLab } from "./pbx-pilot-lab";
 import { pilotLog } from "./pbx-pilot-log";
-import { qaAuthorized, QA_CALL_ID, QA_ORIGIN, QA_PATH } from "./voice-qa";
+import { qaAuthorized, QA_CALL_ID, QA_ORIGINS, QA_PATH } from "./voice-qa";
 export { CallSession } from "./call";
 
 export default {
@@ -20,7 +20,7 @@ export default {
     }
     // QA bearer is accepted only by these two routes on this isolated pilot Worker.
     if (path === QA_PATH || path.startsWith(QA_PATH + "/")) {
-      if (url.origin !== QA_ORIGIN || !qaAuthorized(request, env)) return new Response("Unauthorized", { status: 401 });
+      if (!QA_ORIGINS.has(url.origin) || !qaAuthorized(request, env)) return new Response("Unauthorized", { status: 401 });
       if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
       if (path === QA_PATH + "/trial") {
         if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("Expected WebSocket", { status: 426 });

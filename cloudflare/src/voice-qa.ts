@@ -4,7 +4,11 @@ import type { PilotMix } from "./voice-mix";
 export const QA_CALL_ID = /^lab-web-qa-[a-f0-9]{24}$/;
 export const QA_MAX_MS = 120_000;
 export const QA_DAILY_LIMIT = 10;
-export const QA_ORIGIN = "https://speakcall.app";
+// Both are official routes to this same isolated pilot Worker; no wildcard origins.
+export const QA_ORIGINS = new Set([
+  "https://speakcall.app",
+  "https://english-teacher-pilot-888.a0527698420.workers.dev",
+]);
 export const QA_PATH = "/dashboard/pilot-888/qa";
 const QA_QUOTA_KEY = "machine-qa-trials";
 const QA_WINDOW_MS = 24 * 60 * 60 * 1000;

@@ -38,9 +38,9 @@ FRAME_MS = 20
 FRAME_BYTES = RATE * 2 * FRAME_MS // 1000
 SILENCE = bytes(FRAME_BYTES)
 HOST = "speakcall.app"
+PILOT_WORKER_HOST = "english-teacher-pilot-888.a0527698420.workers.dev"
+LAB_HOSTS = (HOST, PILOT_WORKER_HOST)
 LAB_ORIGIN = f"https://{HOST}"
-LAB_BASE = f"{LAB_ORIGIN}/dashboard/pilot-888"
-LAB_WS = f"wss://{HOST}/dashboard/pilot-888/trial"
 LAB_ID = re.compile(r"^lab-web-(?:qa-)?[a-f0-9]{24}(?:~[a-f0-9]{16})?$")
 MACHINE_ID = re.compile(r"^lab-web-qa-[a-f0-9]{24}$")
 MAX_TURN_BYTES = RATE * 2 * 30
@@ -381,8 +381,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class LabAPI:
-    def __init__(self, session: str, machine=False):
+    def __init__(self, session: str, machine=False, host=HOST):
+        if host not in LAB_HOSTS or (host != HOST and not machine):
+            raise QAError("QA host must be allowed; direct host requires machine bearer")
         self.machine = machine
+        self.origin = f"https://{host}"
+        self.base = self.origin + "/dashboard/pilot-888" + ("/qa" if machine else "")
+        self.ws = f"wss://{host}/dashboard/pilot-888" + ("/qa" if machine else "") + "/trial"
         self.hdr = (
             {"Authorization": "Bearer " + session}
             if machine
@@ -395,8 +400,7 @@ class LabAPI:
             raise QAError("Only read-only Voice Lab call records are allowed")
         if self.machine and (not params or not MACHINE_ID.fullmatch(params.get("id", ""))):
             raise QAError("Machine QA requires an exact synthetic QA call ID")
-        base = LAB_BASE + ("/qa" if self.machine else "")
-        url = f"{base}/{section}" + ("?" + urlencode(params) if params else "")
+        url = f"{self.base}/{section}" + ("?" + urlencode(params) if params else "")
         request = urllib.request.Request(url, headers={**self.hdr, "Accept": "application/json"})
         try:
             with self.opener.open(request, timeout=12) as response:
@@ -404,7 +408,7 @@ class LabAPI:
         except Exception as error:
             if isinstance(error, QAError):
                 raise
-            raise QAError("Voice Lab read failed; check owner session and network") from None
+            raise QAError("Voice Lab read failed; check authorization and network") from None
 
     def list_calls(self) -> list[dict]:
         return self.get("calls").get("calls", [])
@@ -996,6 +1000,20 @@ async def run_mock(scenario: Scenario, draft: dict) -> tuple[dict, dict, list[st
     return data, mock_logs(scenario), None
 
 
+def no_redirect_websocket_connector():
+    try:
+        from websockets.asyncio.client import connect
+    except ImportError:
+        raise QAError("Install websockets>=15 before running live lab mode") from None
+
+    class NoRedirectWebSocket(connect):
+        # Never forward a dedicated bearer or owner cookie to a redirect destination.
+        def process_redirect(self, exc):
+            return exc
+
+    return NoRedirectWebSocket
+
+
 async def run_live(
     scenario: Scenario,
     draft: dict,
@@ -1006,12 +1024,10 @@ async def run_live(
     profile: str,
     machine=False,
     preset="baseline",
+    lab_host=HOST,
 ) -> tuple[dict, dict, list[str]]:
-    try:
-        from websockets.asyncio.client import connect
-    except ImportError:
-        raise QAError("Install websockets>=15 before running live lab mode") from None
-    api = LabAPI(token, machine=machine)
+    connect = no_redirect_websocket_connector()
+    api = LabAPI(token, machine=machine, host=lab_host)
     samples = []
     # Built-in strings only; never accept arbitrary customer text or audio files.
     for index, prompt in enumerate(scenario.prompts):
@@ -1026,8 +1042,8 @@ async def run_live(
     wall_started = time.time()
     try:
         async with connect(
-            LAB_WS.replace("/trial", "/qa/trial") if machine else LAB_WS,
-            origin=LAB_ORIGIN,
+            api.ws,
+            origin=api.origin,
             additional_headers=api.hdr,
             open_timeout=10,
             close_timeout=3,
@@ -1045,7 +1061,7 @@ async def run_live(
         if isinstance(error, QAError):
             raise
         raise QAError(
-            "Voice Lab connection failed; owner session/route/network may be unavailable"
+            "Voice Lab connection failed; authorization/route/network may be unavailable"
         ) from None
     call_id, logs = await asyncio.to_thread(
         api.completed, before, data["announced_id"], wall_started
@@ -1064,6 +1080,9 @@ async def main_async(args) -> int:
             raise QAError("Use --confirm-lab for authorized isolated provider calls")
         machine_token = os.environ.get("VOICE_QA_888_TOKEN")
         machine = bool(machine_token)
+        lab_host = getattr(args, "lab_host", HOST)
+        if lab_host not in LAB_HOSTS or (lab_host != HOST and not machine):
+            raise QAError("Official direct pilot host requires the dedicated machine bearer")
         token_file = os.environ.get("VOICE_QA_888_SESSION_FILE")
         key = os.environ.get("GEMINI_API_KEY")
         router_key = os.environ.get("OPENROUTER_API_KEY")
@@ -1121,6 +1140,7 @@ async def main_async(args) -> int:
                         profile,
                         machine=machine,
                         preset=preset_name,
+                        lab_host=lab_host,
                     )
                 result = evaluate(scenario, data, logs, heard, mock=args.mode == "mock")
                 row = {
@@ -1204,7 +1224,15 @@ def main() -> int:
         ),
     )
     p.add_argument("--max-duration", type=int, default=120)
+    p.add_argument(
+        "--lab-host",
+        choices=LAB_HOSTS,
+        default=HOST,
+        help="Exact approved isolated pilot hostname; direct Worker requires machine bearer",
+    )
     args = p.parse_args()
+    if args.lab_host != HOST and args.mode != "lab":
+        p.error("Direct pilot Worker hostname is only available for machine lab mode")
     if not 15 <= args.max_duration <= MAX_DURATION:
         p.error("max duration must be 15–180 seconds")
     try:
