@@ -24,10 +24,17 @@ beforeEach(() => {
   vi.stubGlobal("location", { pathname: "/", hash: "" });
   vi.stubGlobal("window", new EventTarget());
   vi.stubGlobal("PopStateEvent", Event);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({items:[]})));
   vi.stubGlobal("history", { replaceState: vi.fn((_, __, path) => { location.pathname = path; }) });
 });
 afterEach(() => { cleanup?.(); cleanup = undefined; vi.unstubAllGlobals(); });
-const mount = () => { renderToStaticMarkup(createElement(SpeakoolLanding)); cleanup = hooks.effects[0](); };
+const mount = () => {
+  renderToStaticMarkup(createElement(SpeakoolLanding));
+  // Resume and pricing are independent effects; no network request is made by
+  // this test. Hash/scroll effect needs a browser document and is not tested here.
+  const cleanups = hooks.effects.slice(0,2).map(effect => effect());
+  cleanup = () => cleanups.forEach(dispose => dispose?.());
+};
 
 describe("landing session resume", () => {
   it.each(["", "/english"])("resumes to the existing learner home under %s without a reload", async base => {
@@ -39,6 +46,7 @@ describe("landing session resume", () => {
     await vi.waitFor(() => expect(history.replaceState).toHaveBeenCalledWith(null, "", base + "/learn"));
     expect(navigation).toHaveBeenCalledOnce();
     expect(resumeLearnerSession).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith(base + "/v1/public/packages",expect.objectContaining({cache:"no-store"}));
   });
   it("keeps signup visible when no valid session can be resumed", async () => {
     mount();
