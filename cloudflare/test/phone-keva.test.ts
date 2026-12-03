@@ -516,9 +516,9 @@ describe("bound monthly sales offer billing", () => {
       expect(await callback("qa-verified", "0500000001")).toMatchObject({ goTo: "/7" });
       expect(await stream("qa-verified", "+972500000001")).toBe(true);
       await callback("qa-other", "0500000002");
-      expect(await stream("qa-other", "0500000001")).toBe(false);
+      expect(await stream("qa-other", "0500000001")).toBeUndefined();
       await callback("qa-mismatch", "0500000001");
-      expect(await stream("qa-mismatch", "0500000002")).toBe(false);
+      expect(await stream("qa-mismatch", "0500000002")).toBeUndefined();
       await callback("qa-disabled", "0500000001");
       delete env.QA_PHONE_TRIAL_CALLER;
       expect(await stream("qa-disabled", "0500000001")).toBe(false);
