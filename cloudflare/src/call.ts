@@ -466,23 +466,29 @@ export class CallSession {
       // Buffer subsequent frames behind this short routing promise so no
       // audio or close event is raced into the wrong persona/session.
       const newTutor = () => new TutorSession(server, callEnv, s, this.ctx.id.toString(), request.headers.get("Authorization"), undefined, cascade);
-      const ready = shared && !isPilot ? (async () => {
-          const start = parseStartFrame(raw, s.routerChannels);
-          const choice = await consumeServiceVoiceAdmission(callEnv,start);
-          if (choice.kind !== "none") {
-            const base = s.systems.some(system=>system.base=== (choice.kind==="accepted"?choice.admission.base:choice.base));
-            if(expired)return null;
-            if(!base){server.close(1008,"Invalid service route");return null;}
-            if (choice.kind==="denied") {
-              server.send(transferCommand(extensionPath(choice.base,"/4")));
-              server.close(1000,"service unavailable");
-              return null;
-            }
-            return new ServiceVoiceSession(server,callEnv,s,this.ctx.id.toString(),start,choice.admission);
-          }
-        return expired ? null : newTutor();
-      })().then(session => { this.session = session; return session; }) : Promise.resolve(this.session = newTutor());
-      incoming = ready.then(()=>{});
+      const sharedSession = async () => {
+        const start = parseStartFrame(raw, s.routerChannels);
+        const choice = await consumeServiceVoiceAdmission(callEnv, start);
+        if (expired) return null;
+        if (choice.kind === "none") return newTutor();
+        const base = choice.kind === "accepted" ? choice.admission.base : choice.base;
+        if (!s.systems.some(system => system.base === base)) {
+          server.close(1008, "Invalid service route");
+          return null;
+        }
+        if (choice.kind === "denied") {
+          server.send(transferCommand(extensionPath(base, "/4")));
+          server.close(1000, "service unavailable");
+          return null;
+        }
+        return new ServiceVoiceSession(server, callEnv, s, this.ctx.id.toString(), start, choice.admission);
+      };
+      const ready = shared && !isPilot
+        ? sharedSession().then(session => this.session = expired ? null : session)
+        : Promise.resolve(this.session = newTutor());
+      // The lifecycle below closes the transport on admission failure. A
+      // rejected independent input queue must not escape the request.
+      incoming = ready.then(() => {}, () => {});
       this.ctx.waitUntil(ready.then(session=>session?.run(raw,profile,shared)).catch(()=>{
         try { server.close(1011,"Call failed"); } catch { /* peer closed */ }
       }).finally(()=>{this.session=null;}));
