@@ -12,7 +12,8 @@ export async function claimPhoneKevaFirstCharge(env: Env, orderId: string, kevaI
   if (!paymentsConfigured(env) || !/^\d{1,20}$/.test(kevaId)) return false;
   const result = await env.DB.prepare(`INSERT OR IGNORE INTO phone_keva_first_charges(order_id,keva_id,state,created_at)
     SELECT o.id,?,'checking',? FROM payment_orders o JOIN phone_keva_enrollments e ON e.order_id=o.id
-    WHERE o.id=? AND o.channel='phone' AND o.state='issued' AND json_extract(o.snapshot,'$.billing')='monthly'`)
+    WHERE o.id=? AND o.channel='phone' AND o.state='issued' AND json_extract(o.snapshot,'$.billing')='monthly'
+    AND NOT EXISTS(SELECT 1 FROM console_audit a WHERE a.entity_id=o.id AND a.action='payment:pbx_no_result')`)
     .bind(kevaId, nowIso(), orderId).run();
   return !!result.meta.changes;
 }

@@ -1,7 +1,7 @@
 import { BusinessStore } from "./business";
 import { fromLocal, localDate, nextCallingSlot, normalizePhone } from "./callbacks";
 import { type Env, HttpError, extensionPath, nowIso } from "./env";
-import { ExistingMonthlyEnrollmentError, PaymentStore, paymentResponse } from "./payments";
+import { ExistingMonthlyEnrollmentError, monthlyEnrollmentMessage, PaymentStore, paymentResponse } from "./payments";
 import { SCHOOL_FREE_POLICY } from "../../src/pricing";
 import { isQaCustomer, qaCustomerSql } from "./qa-customers";
 import { offerMenu, recordedOfferMenu, SALES_OFFER_CAP_SQL, SALES_OFFER_PACKAGE } from "./sales-offer-product";
@@ -319,7 +319,7 @@ export async function salesOfferResponse(b: BusinessStore, env: Env, base: strin
   if (!offer || offer.customer_id !== customerId || offer.call_id !== p.PBXcallId || offer.expires_at <= nowIso() ||
     !salesOfferAllowed(env, offer.phone) || !salesOfferTestPhone(env, offer.phone) && await customerBought(b, customerId)) return null;
   if (p.PBXcallStatus === "HANGUP") {
-    await new PaymentStore(b).cancelSelection(p.PBXcallId);
+    await new PaymentStore(b).recordPhoneHangup(p.PBXcallId, customerId);
     return { type: "hangup" };
   }
   if (p.isaacOfferUnavailable) return { type: "hangup" };
@@ -347,7 +347,7 @@ export async function salesOfferResponse(b: BusinessStore, env: Env, base: strin
     try {
       await new PaymentStore(b).create(p.PBXcallId, customerId, SALES_OFFER_PACKAGE, false, env);
     } catch (error) {
-      if (error instanceof ExistingMonthlyEnrollmentError) return offerMenu("כבר קיים מנוי פעיל בחשבון. לסיום הקישו 0.", "isaacOfferUnavailable", "0");
+      if (error instanceof ExistingMonthlyEnrollmentError) return offerMenu(monthlyEnrollmentMessage(error) + " לסיום הקישו 0.", "isaacOfferUnavailable", "0");
       return withFailureRecording(offerMenu("החבילה אינה זמינה לרכישה. לסיום הקישו 0.", "isaacOfferUnavailable", "0"), env.PUBLIC_BASE_URL, "לסיום הקישו 0.");
     }
     return pay();
@@ -385,7 +385,7 @@ export async function dedicatedOfferResponse(b: BusinessStore, env: Env, base: s
       try {
         await store.create(callId, customerId, packageId, false, env, month);
       } catch (error) {
-        if (month && error instanceof ExistingMonthlyEnrollmentError) return offerMenu("כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0.", unavailable, "0");
+        if (month && error instanceof ExistingMonthlyEnrollmentError) return offerMenu(monthlyEnrollmentMessage(error) + " לחזרה הקישו 0.", unavailable, "0");
         return offerMenu("לא ניתן לפתוח רכישה נוספת. אם כבר שילמתם, אין לשלם שוב. לחזרה הקישו 0.", unavailable, "0");
       }
       return paymentResponse(store, env, base, { PBXcallId: callId }, customerId, [packageId], promotion);

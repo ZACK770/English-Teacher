@@ -736,6 +736,7 @@ describe("sales offers", () => {
   });
   it.each([
     [new ExistingMonthlyEnrollmentError(), "כבר קיים מנוי פעיל בחשבון. לסיום הקישו 0."],
+    [new ExistingMonthlyEnrollmentError("pending"), "בקשת רכישה קודמת עדיין ממתינה לבדיקת התשלום. אין לשלם שוב לפני אימות. לסיום הקישו 0."],
     [new Error("unavailable"), "החבילה אינה זמינה לרכישה. לסיום הקישו 0."],
   ])("explains offer creation failure %s without issuing a payment", async (error, text) => {
     await answered();

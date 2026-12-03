@@ -804,6 +804,83 @@ describe("phone monthly enrollment", () => {
     expect(counts()).toEqual([1, 1, 1]);
   });
 
+  it.each(["webhook", "sync"])("audits an issued hangup without a retry, then resolves through late %s", async completion => {
+    const module = await issue();
+    const order = (await store.orderForCall("phone-hk"))!;
+    // Duplicate HANGUP callbacks must be harmless, including any stale
+    // untrusted PBX status/confirmation attached to the callback.
+    expect(await respond({ PBXcallStatus: "HANGUP" })).toEqual({ type: "hangup" });
+    expect(await respond({ PBXcallStatus: "HANGUP", isaacPayStatus: "OK", CONFIRM_isaacPayStatus: "not-a-provider-confirmation" })).toEqual({ type: "hangup" });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+    expect((await store.orderForCall("phone-hk"))!.confirmation).toBe("");
+    expect(db.sql.prepare("SELECT kind,status FROM payment_issues WHERE order_id=?").all(order.id)).toEqual([{ kind: "pbx_abandoned", status: "open" }]);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM console_audit WHERE action='payment:pbx_no_result' AND entity_id=?").get(order.id)!.n).toBe(1);
+    expect(await respond({ isaacPackage: "1" }, "retry-call")).toMatchObject({ name: "isaacPayExit", files: [{ text: expect.stringContaining("בקשת רכישה קודמת עדיין ממתינה") }] });
+    expect(await store.orderForCall("retry-call")).toBeNull();
+    expect(counts()).toEqual([0, 0, 0]);
+    expect(fetch).not.toHaveBeenCalled();
+    provider(String(module.category));
+    if (completion === "webhook") {
+      await hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Amount: "59", Currency: "1" });
+      await hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Amount: "59", Currency: "1" });
+    } else await syncKevas(env, true);
+    expect(counts()).toEqual([1, 1, 1]);
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("paid");
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE order_id=? AND kind='pbx_abandoned'").get(order.id)?.status).toBe("resolved");
+    expect(providerForms().map(form => form.get("Action"))).not.toContain("TashlumBodedNew");
+  });
+
+  it("resolves a monthly hangup issue on an authoritative refusal but never on a PBX-only ERROR", async () => {
+    const module = await issue();
+    const order = (await store.orderForCall("phone-hk"))!;
+    await respond({ PBXcallStatus: "HANGUP" });
+    await respond({ isaacPayStatus: "ERROR" });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+    expect(await respond({ isaacPackage: "1" }, "retry-call")).toMatchObject({ name: "isaacPayExit", files: [{ text: expect.stringContaining("בקשת רכישה קודמת עדיין ממתינה") }] });
+    expect(await store.orderForCall("retry-call")).toBeNull();
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE order_id=? AND kind='pbx_abandoned'").get(order.id)?.status).toBe("open");
+    expect(counts()).toEqual([0, 0, 0]);
+    expect(fetch).not.toHaveBeenCalled();
+    await hook({ MosadNumber: "7019554", Groupe: module.category, Status: "Error", Message: "Declined" });
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE order_id=? AND kind='pbx_abandoned'").get(order.id)?.status).toBe("resolved");
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("failed");
+    expect(counts()).toEqual([0, 0, 0]);
+    expect(await respond({ isaacPackage: "1" }, "retry-after-refusal")).toMatchObject({ name: "isaacPayConfirm" });
+  });
+
+  it("never creates a first charge on a late PBX OK after an audited hangup", async () => {
+    const module = await issue();
+    const order = (await store.orderForCall("phone-hk"))!;
+    await respond({ PBXcallStatus: "HANGUP" });
+    // Even when the provider has created a Keva but no payment, a delayed
+    // PBX callback after the ended call cannot initiate a monetary action.
+    immediateProvider(String(module.category));
+    expect(await respond({ isaacPayStatus: "OK", CONFIRM_isaacPayStatus: "54321" })).toMatchObject({ name: "isaacPayExit", files: [{ text: expect.stringContaining("אין לבצע תשלום נוסף") }] });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("awaiting_settlement");
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM phone_keva_first_charges WHERE order_id=?").get(order.id)!.n).toBe(0);
+    expect(providerForms().map(form => form.get("Action"))).not.toContain("TashlumBodedNew");
+    expect(counts()).toEqual([0, 0, 0]);
+    provider(String(module.category));
+    await hook({ MosadNumber: "7019554", Groupe: module.category, KevaId: "54321", Amount: "59", Currency: "1" });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("paid");
+    expect(db.sql.prepare("SELECT status FROM payment_issues WHERE order_id=? AND kind='pbx_abandoned'").get(order.id)?.status).toBe("resolved");
+    expect(counts()).toEqual([1, 1, 1]);
+    expect(providerForms().map(form => form.get("Action"))).not.toContain("TashlumBodedNew");
+  });
+
+  it("audits a fixed-term hangup without introducing a new financial lock and accepts late payment", async () => {
+    const module = await issue("5");
+    const order = (await store.orderForCall("phone-hk"))!;
+    await respond({ PBXcallStatus: "HANGUP" });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("issued");
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM console_audit WHERE action='payment:pbx_no_result' AND entity_id=?").get(order.id)!.n).toBe(1);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues WHERE order_id=?").get(order.id)!.n).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    await hook({ MosadNumber: "7019554", Groupe: module.category, Amount: "1490", Currency: "1", TransactionId: "987654", Confirmation: "approved" });
+    expect((await store.orderForCall("phone-hk"))!.state).toBe("paid");
+    expect(counts()).toEqual([1, 1, 0]);
+  });
+
   it("clamps the billing day to 28 and preserves the one-time top-up", async () => {
     vi.setSystemTime(new Date("2026-11-30T13:00:00Z"));
     expect(await issue()).toMatchObject({ kevaDay: 28 });
@@ -898,7 +975,10 @@ describe("phone monthly enrollment", () => {
     db.sql.prepare(`INSERT INTO standing_orders(id,customer_id,package_id,snapshot,monthly_agorot,first_order_id,state,created_at,updated_at)
       VALUES ('existing','c1','school-step','{}',5900,'first',?,'2026-11-22','2026-11-22')`).run(state);
     expect(await respond({ isaacPackage: "1" })).toMatchObject({ name: "isaacPayExit", enabledKeys: "0,9",
-      files: [{ text: "כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0. לשירות הקישו 9." }] });
+      files: [{ text: state === "pending"
+        ? "בקשת רכישה קודמת עדיין ממתינה לבדיקת התשלום. אין לשלם שוב לפני אימות. לחזרה הקישו 0. לשירות הקישו 9."
+        : state === "active" ? "כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0. לשירות הקישו 9."
+        : "כבר קיים מנוי בחשבון. אפשר לפנות לשירות הלקוחות. לחזרה הקישו 0. לשירות הקישו 9." }] });
     expect(await store.orderForCall("phone-hk")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
     expect(await respond({ isaacPayExit: "0" })).toMatchObject({ type: "goTo", goTo: "/" });
@@ -909,7 +989,8 @@ describe("phone monthly enrollment", () => {
     db.sql.prepare(`INSERT INTO subscriptions(id,customer_id,plan_id,status,price_agorot,started_at,created_at,updated_at)
       VALUES ('existing','c1','school-step',?,5900,'2026-11-22','2026-11-22','2026-11-22')`).run(status);
     expect(await respond({ isaacPackage: "1" })).toMatchObject({ name: "isaacPayExit",
-      files: [{ text: "כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0. לשירות הקישו 9." }] });
+      files: [{ text: status === "active" ? "כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0. לשירות הקישו 9."
+        : "כבר קיים מנוי בחשבון. אפשר לפנות לשירות הלקוחות. לחזרה הקישו 0. לשירות הקישו 9." }] });
     expect(await store.orderForCall("phone-hk")).toBeNull();
   });
 
@@ -917,7 +998,7 @@ describe("phone monthly enrollment", () => {
     await store.create("another-call", "c1", "school-step");
     db.sql.prepare("UPDATE payment_orders SET state=? WHERE call_id='another-call'").run(state);
     expect(await respond({ isaacPackage: "1" })).toMatchObject({ name: "isaacPayExit",
-      files: [{ text: "כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0. לשירות הקישו 9." }] });
+      files: [{ text: "בקשת רכישה קודמת עדיין ממתינה לבדיקת התשלום. אין לשלם שוב לפני אימות. לחזרה הקישו 0. לשירות הקישו 9." }] });
     expect(await store.orderForCall("phone-hk")).toBeNull();
   });
 
@@ -928,7 +1009,7 @@ describe("phone monthly enrollment", () => {
       return batch(statements);
     });
     expect(await respond({ isaacPackage: "1" })).toMatchObject({ name: "isaacPayExit",
-      files: [{ text: "כבר קיים מנוי פעיל בחשבון. לחזרה הקישו 0. לשירות הקישו 9." }] });
+      files: [{ text: "בקשת רכישה קודמת עדיין ממתינה לבדיקת התשלום. אין לשלם שוב לפני אימות. לחזרה הקישו 0. לשירות הקישו 9." }] });
     expect(await store.orderForCall("phone-hk")).toBeNull();
     expect((await store.orderForCall("winning-call"))!.state).toBe("selected");
   });
@@ -993,6 +1074,8 @@ describe("phone monthly enrollment", () => {
     env.NEDARIM_PHONE_ENABLED = "false";
     expect(await respond({ PBXcallStatus: "HANGUP", isaacPayStatus: "OK" })).toEqual({ type: "hangup" });
     expect((await store.orderForCall("phone-hk"))!.state).toBe("cancelled");
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM console_audit WHERE action='payment:pbx_no_result'").get()!.n).toBe(0);
+    expect(db.sql.prepare("SELECT COUNT(*) n FROM payment_issues WHERE kind='pbx_abandoned'").get()!.n).toBe(0);
     expect(fetch).not.toHaveBeenCalled();
   });
 
