@@ -24,29 +24,42 @@ const pending = `(
       OR EXISTS(SELECT 1 FROM payment_issues i WHERE i.order_id=p.id AND i.kind='phone_keva_delete_failed' AND i.status='open')
     ))))
 )`;
-const used = "(SELECT COUNT(*) FROM start_intro_quotes WHERE intro=1 AND state IN ('paid','reserved'))";
+// A verified abandoned release permits retry, but late provider evidence is
+// still possible; retain that customer's original cohort slot rather than sell
+// it to a 51st person. A retry may reuse the same customer's slot.
+const retained = "EXISTS(SELECT 1 FROM start_intro_quotes WHERE customer_id=?1 AND intro=1 AND state='retained')";
+const used = "(SELECT COUNT(DISTINCT customer_id) FROM start_intro_quotes WHERE intro=1 AND state IN ('paid','reserved','retained'))";
 
 /** Explicit rollback toggle. Normal rollout migration enables the approved cohort. */
 export async function startIntroEnabled(db:D1Database) {
   return !!await db.prepare("SELECT 1 FROM start_intro_policy WHERE id=1 AND enabled=1").first();
 }
 
+export async function startIntroEffectiveAt(db:D1Database) {
+  return (await db.prepare("SELECT effective_at FROM start_intro_policy WHERE id=1 AND enabled=1").first<{effective_at:string}>())?.effective_at ?? null;
+}
+
 export async function startIntroAvailability(db: D1Database, customerId: string) {
   if (!await startIntroEnabled(db)) return {available:false,remaining:0};
-  const row = await db.prepare(`SELECT MAX(0,${START_INTRO_CAP}-${used}) AS remaining, NOT ${alreadyPaid} AND NOT ${pending} AS eligible`)
-    .bind(customerId).first<{remaining:number;eligible:number}>();
+  const row = await db.prepare(`SELECT MAX(0,${START_INTRO_CAP}-${used}) AS remaining, NOT ${alreadyPaid} AND NOT ${pending} AS eligible, ${retained} AS retained`)
+    .bind(customerId).first<{remaining:number;eligible:number;retained:number}>();
   const remaining = row?.remaining ?? 0;
-  return { available: !!row?.eligible && remaining > 0 && !customerId.startsWith("anonymous-"), remaining };
+  return { available: !!row?.eligible && (remaining > 0 || !!row?.retained) && !customerId.startsWith("anonymous-"), remaining };
 }
 
 /** Atomically choose an intro or regular Start quote and serialize both channels.
  * A missing row means an outstanding enrollment, not permission to charge 59. */
-export async function claimStartQuote(db: D1Database, customerId: string, orderId: string, packageId = START_PACKAGE) {
+export async function cancelExpiredStartSelections(db:D1Database) {
   // Only expired selections never issued to the provider may be released.
-  await db.prepare("UPDATE payment_orders SET state='cancelled',updated_at=? WHERE customer_id=? AND state='selected' AND channel='phone' AND json_extract(snapshot,'$.billing')='monthly' AND created_at<=?")
-    .bind(nowIso(),customerId,new Date(Date.now()-30*60_000).toISOString().replace("Z","+00:00")).run();
+  await db.prepare(`UPDATE payment_orders SET state='cancelled',updated_at=? WHERE state='selected' AND channel='phone' AND created_at<=?
+    AND EXISTS(SELECT 1 FROM start_intro_quotes q WHERE q.order_id=payment_orders.id AND q.state='reserved')`)
+    .bind(nowIso(),new Date(Date.now()-30*60_000).toISOString().replace("Z","+00:00")).run();
+}
+
+export async function claimStartQuote(db: D1Database, customerId: string, orderId: string, packageId = START_PACKAGE) {
+  await cancelExpiredStartSelections(db);
   const result = await db.prepare(`INSERT INTO start_intro_quotes(order_id,customer_id,intro,state,created_at)
-    SELECT ?2,?1,CASE WHEN ?4='school-step' AND NOT ${alreadyPaid} AND ${used}<${START_INTRO_CAP} THEN 1 ELSE 0 END,'reserved',?3
+    SELECT ?2,?1,CASE WHEN ?4='school-step' AND NOT ${alreadyPaid} AND (${used}<${START_INTRO_CAP} OR ${retained}) THEN 1 ELSE 0 END,'reserved',?3
     WHERE NOT ${pending} AND EXISTS(SELECT 1 FROM start_intro_policy WHERE id=1 AND enabled=1) ON CONFLICT DO NOTHING RETURNING intro`).bind(customerId,orderId,nowIso(),packageId).first<{intro:number}>();
   return result ? { intro: result.intro === 1 } : null;
 }
