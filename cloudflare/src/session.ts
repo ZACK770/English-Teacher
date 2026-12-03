@@ -839,6 +839,8 @@ export class TutorSession {
         this.failureStarted ??= event.since;
       } else if (event.type === "lesson_coach") {
         await this.latency("lesson_coach_turn", event.details).catch(() => {});
+      } else if (event.type === "lesson_coach_output_guard") {
+        await this.latency("lesson_coach_output_guard",{reason:event.reason,blocked_characters:event.blockedCharacters}).catch(()=>{});
       } else if (event.type === "school_scope_redirect") {
         await this.latency("school_scope_redirect", { direction:event.direction, topic:event.topic }).catch(()=>{});
       } else if (event.type === "lesson_coach_semantic") {
