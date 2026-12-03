@@ -1,7 +1,7 @@
 import { buyerSalesResponse } from "./buyer-sales";
 import { PRIMARY_MAIN_PROMPT, PERSONAL_OPTIONS_PROMPT, PERSONAL_LEARNING_PARAMS } from "./personal-phone-copy";
 import { personalLearningResponse } from "./personal-phone-preferences";
-import { withPublicSalesGoogleAudio,salesAudioLogResult } from "./sales-menu-audio";
+import { withPublicSalesGoogleAudio,salesAudioLogResult,carryPublicSalesMenu } from "./sales-menu-audio";
 import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
 import { salesFaqResponse } from "./ivr-sales-faq";
 import { startIntroAvailability, startIntroEnabled } from "./start-intro";
@@ -63,7 +63,7 @@ export const menu = (name: string, content: string, keys: string): IVRResponse =
 // the existing payment/offer routes and unrelated menu behaviors intact.
 function selectableMenuResult(result: IVRResponse): IVRResponse {
   if (result.type !== "simpleMenu" || !Array.isArray(result.removeParams) || typeof result.name !== "string") return result;
-  return { ...result, removeParams: result.removeParams.filter((name: string) => name !== result.name) };
+  return carryPublicSalesMenu(result, { ...result, removeParams: result.removeParams.filter((name: string) => name !== result.name) });
 }
 const SERVICE_MODE_COPY = "להשארת הודעה, הקישו 1. לבירורים ולהשארת פנייה באמצעות נציג שירות וירטואלי, הקישו 2. לתפריט הראשי, הקישו 0.";
 const REMOVE = [...PERSONAL_LEARNING_PARAMS,"isaacServiceMode","isaacMain", "isaacTeacher", "isaacTranslation", "isaacLanguage", "isaacSales", "isaacQuota", "isaacBasicMode", "isaacAdvancedMode", "isaacThanks", "isaacMessage", "FILEID_isaacMessage", "isaacBotChoice", "isaacMode", "isaacOptions"];
