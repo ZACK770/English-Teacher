@@ -926,7 +926,7 @@ describe("phone monthly enrollment", () => {
     const response = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=sales-menu"), env, settings(env), "sales");
     expect(response.name).toBe("isaacPackage");
     const text = JSON.stringify(response.files);
-    expect(response.files).toEqual([{ text: SALES_MENU_TEXT }]);
+    expect(response.files).toEqual([{ text: SALES_MENU_TEXT }, {text:"לפרטים נוספים על החבילות והתנאים הקישו שבע."}]);
     expect(text).not.toContain("דקות");
     const context = await b.loadContext("payments:sales-menu");
     expect(context.package_ids).toEqual(ids);
