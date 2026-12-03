@@ -16,7 +16,6 @@ export const menuPreviewScripts = {
 const base = "/v1/admin/ivr-menu-previews";
 const model = "gemini-3.8-flash-tts";
 const voice = "Charon";
-const direction = "Read the Hebrew script verbatim in native Israeli Hebrew. Professional warm baritone, brisk pace, clear consonants. Pause briefly before each keypad number. Speak only the script.";
 
 export async function menuNarrationPreview(request: Request, env: Env, settings: Settings, path: string) {
   if (path === base && request.method === "GET") {
@@ -36,7 +35,7 @@ export async function menuNarrationPreview(request: Request, env: Env, settings:
 
 async function renderPreview(env: Env, settings: Settings, slug: keyof typeof menuPreviewScripts) {
   const text = menuPreviewScripts[slug];
-  const hash = await sha256Hex(JSON.stringify([direction, model, voice, text]));
+  const hash = await sha256Hex(JSON.stringify(["verbatim-v1", model, voice, text]));
   const id = "ivr-preview-" + hash;
   const store = new BusinessStore(env.DB);
   let file = (await store.getAudio(id))?.wav;
@@ -51,7 +50,7 @@ async function renderPreview(env: Env, settings: Settings, slug: keyof typeof me
         method: "POST", redirect: "error", signal: abort.signal,
         headers: { "Content-Type": "application/json", "x-goog-api-key": settings.geminiKey },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: direction + "\n\n" + text }] }],
+          contents: [{ parts: [{ text }] }],
           generationConfig: { responseModalities: ["AUDIO"], speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
           } },
