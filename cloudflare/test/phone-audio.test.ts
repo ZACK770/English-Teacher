@@ -1,3 +1,4 @@
+import menuReview from "../../docs/phone-menu-audio-review-20261203.json";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { URL } from "node:url";
@@ -102,4 +103,27 @@ describe("reviewed inbound recording boundary", () => {
       expect(pcm.length % 2).toBe(0);
     }
   });
+});
+
+
+describe("verified inbound menu recordings", () => {
+  for (const [slug, clip] of Object.entries(menuReview)) {
+    it("serves the exact reviewed WAV for " + slug + " only in an incoming menu", () => {
+      const data = readFileSync(new URL("../../public/brand/phone/" + clip.file, import.meta.url));
+      expect(createHash("sha256").update(data).digest("hex")).toBe(clip.sha256);
+      expect(createHash("sha256").update(clip.text).digest("hex")).toBe(clip.text_sha256);
+      expect(data.readUInt32LE(24)).toBe(8000);
+      expect(data.readUInt16LE(22)).toBe(1);
+      expect(data.readUInt16LE(34)).toBe(16);
+      expect(clip.asr_verified_exact).toBe(true);
+      const incoming = withRecordedAudio({ files: [{text:clip.text}] }, "https://site.test", true);
+      if (!clip.ivr_static_map_candidate) {
+        expect(incoming.files[0]).toEqual({text:clip.text});
+        return;
+      }
+      expect(incoming.files[0].fileLink).toBe("https://site.test/brand/phone/" + clip.file);
+      const outbound = withRecordedAudio({ files: [{text:clip.text}] }, "https://site.test");
+      expect(outbound.files[0].fileLink).not.toBe(incoming.files[0].fileLink);
+    });
+  }
 });
