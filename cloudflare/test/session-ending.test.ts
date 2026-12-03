@@ -44,7 +44,7 @@ it("only opens the phone trial wrap-up within the deadline window and permits co
   tutor.maybeWrapUpTrial(deadline - 34_000);
   tutor.maybeWrapUpTrial(deadline - 32_000);
   expect(tutor.ai.prompt).toHaveBeenCalledTimes(1);
-  expect(tutor.ai.addContext).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("SpeakCall subscription"));
+  expect(tutor.ai.addContext).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Do not offer any subscription"));
   expect(tutor.ai.addContext.mock.calls[0][0]).toContain("complete, brief goodbye");
   expect(await tutor.recordTool(complete)).toBe(true);
 });

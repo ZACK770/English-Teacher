@@ -1,6 +1,7 @@
 import { schoolFaqCatalog, type SchoolFaq } from "../src/school-faq";
 import { PRICING_PACKAGES } from "../../src/pricing";
 import { describe, expect, it, vi } from "vitest";
+import { TrialPlanInvite } from "../src/trial-plan-invite";
 import { CascadeLive } from "../src/cascade";
 import { TranscriptCoach, type CoachMode } from "../src/lesson-coach";
 import type { GeminiEvent } from "../src/gemini";
@@ -13,7 +14,7 @@ const question = 'אפשר לחזור אחריי: "I have a reservation"?';
 function sse(text: string|string[]) {
   return new Response((Array.isArray(text)?text:[text]).map(part=>"data: "+JSON.stringify({choices:[{delta:{content:part}}]})+"\n").join("")+"data: [DONE]\n");
 }
-function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }, selected=plan, reply:string|string[]=question, guard=false, school=false, faq?:SchoolFaq) {
+function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }, selected=plan, reply:string|string[]=question, guard=false, school=false, faq?:SchoolFaq, trialInvite?: TrialPlanInvite) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = { accept: vi.fn(), send: vi.fn(), close: vi.fn(), addEventListener: (name: string, fn: (event: { data: string }) => void) => listeners.set(name, fn) };
   const modelRequests: any[] = []; const requests: string[] = []; const spoken:string[]=[];
@@ -33,7 +34,7 @@ function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }
   }) as typeof fetch;
   const engine = new CascadeLive({ sonioxKey: "mock", openrouterKey: "mock", inworldKey: "mock", model: "mock", voice: "mock" },
     { setup: { systemInstruction: { parts: [{ text: "Original school rules; teach English only." }] } } }, request,
-    mode ? new TranscriptCoach(selected, mode, guard) : undefined, () => true, semantic, undefined, school?{level:selected.level}:undefined,faq);
+    mode ? new TranscriptCoach(selected, mode, guard) : undefined, () => true, semantic, undefined, school?{level:selected.level,trialInvite}:undefined,faq);
   const input = (text: string, final = true) => listeners.get("message")!({ data: JSON.stringify({ tokens: [{ text, is_final: final }, ...(final ? [{ text: "<end>", is_final: true }] : [])] }) });
   const complete = async () => {
     const events: GeminiEvent[] = [];
@@ -186,4 +187,26 @@ describe("pre-generation hook in the actual CascadeLive engine", () => {
       expect((await active.complete()).some(e => e.type === "lesson_coach")).toBe(false);
     } finally { active.engine.close(); }
   });
+});
+
+it("inserts a single exact paid-plan invite only after two genuine successful supported practices, with the next question last", async()=>{
+  const claim = vi.fn().mockResolvedValue(true);
+  const invite = new TrialPlanInvite(true, claim, ()=>true);
+  const f=fixture("active",undefined,plan,question,true,true,undefined,invite);
+  await f.engine.connect();
+  try {
+    f.engine.startGreeting("Start now"); await f.complete();
+    f.input("Yes"); await f.complete();
+    f.input("I have a reservation"); await f.complete();
+    expect(claim).not.toHaveBeenCalled();
+    f.input("I have a reservation"); const offered=await f.complete();
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(offered).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:"אפשר להמשיך לתרגל גם במנוי. בתפריט הראשי מקישים שלוש."}));
+    expect(f.spoken.at(-2)).toBe("אפשר להמשיך לתרגל גם במנוי. בתפריט הראשי מקישים שלוש.");
+    expect(f.spoken.at(-1)).toContain("reservation");
+    f.input("No thanks"); await f.complete();
+    f.input("I have a reservation"); await f.complete();
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(f.spoken.filter(t=>t.includes("בתפריט הראשי")).length).toBe(1);
+  } finally { f.engine.close(); }
 });
