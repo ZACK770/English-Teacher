@@ -8,6 +8,7 @@ import {settings,type Env} from "../src/env";
 import {markPublicSalesMenu,publicPackageForSalesAudio,salesAudioChunks,withPublicSalesGoogleAudio} from "../src/sales-menu-audio";
 import {enableStartIntro} from "./start-intro-fixture";
 import worker from "../src/index";
+import {processBuyerQuoteAudioWarmQueue} from "../src/buyer-quote-audio-admin";
 
 class DB {
   sql=new DatabaseSync(":memory:");
@@ -250,6 +251,31 @@ describe("protected exact Google public sales audio",()=>{
     expect(googleLink(after)).toBeUndefined();
     await Promise.all(jobs);
     expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls.map(c=>c[0])).toEqual([before.files[0].text,after.files[0].text]);
+  });
+
+  it("explicit private operations queue warms only the currently approved exact manifest",async()=>{
+    enableStartIntro(db.sql);env.ADMIN_BEARER_SECRET="synthetic-owner-secret";
+    const manifest=await (await worker.fetch(new Request("https://example.test/v1/admin/buyer-quote-audio",{
+      headers:{Authorization:"Bearer synthetic-owner-secret"}
+    }),env,ctx)).json() as any;
+    const requested=(hash:string)=>b.save("buyer-quote-audio-warm-jobs",{state:"pending",manifest_sha256:hash,lease_until:0,attempts:0},"current-catalog-v1");
+    await processBuyerQuoteAudioWarmQueue(env);
+    expect(vi.mocked(BasicTranslator.prototype.speak)).not.toHaveBeenCalled();
+    await requested("a".repeat(64));
+    await processBuyerQuoteAudioWarmQueue(env);
+    expect(await b.record("buyer-quote-audio-warm-jobs","current-catalog-v1")).toMatchObject({state:"failed",failure:"catalog_changed"});
+    expect(vi.mocked(BasicTranslator.prototype.speak)).not.toHaveBeenCalled();
+    await requested(manifest.manifest_sha256);
+    await Promise.all([processBuyerQuoteAudioWarmQueue(env),processBuyerQuoteAudioWarmQueue(env)]);
+    const warmed=await b.record("buyer-quote-audio-warm-jobs","current-catalog-v1");
+    if(!warmed)throw new Error("Missing warm queue result");
+    expect(warmed).toMatchObject({state:"ready",attempts:1,failure:""});
+    expect(warmed.assets).toHaveLength(7);
+    expect(warmed.assets.every((v:any)=>v.ready&&/^sales-google-[a-f0-9]{64}$/.test(v.cache_id)&&/^[a-f0-9]{64}$/.test(v.audio_sha256))).toBe(true);
+    expect(JSON.stringify(warmed)).not.toContain("/sales-audio/");
+    expect(vi.mocked(BasicTranslator.prototype.speak).mock.calls).toHaveLength(7);
+    expect(count("payment_orders")).toBe(0);
+    expect(count("start_intro_quotes")).toBe(0);
   });
 
 });

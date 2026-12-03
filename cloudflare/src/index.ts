@@ -1,4 +1,4 @@
-import { buyerQuoteAudioAdmin } from "./buyer-quote-audio-admin";
+import { buyerQuoteAudioAdmin, processBuyerQuoteAudioWarmQueue } from "./buyer-quote-audio-admin";
 import { salesGoogleAudioDownload } from "./sales-menu-audio";
 import { menuNarrationPreview, processMenuPreviewQueue } from "./ivr-menu-preview";
 import { directLab } from "./nedarim-direct-lab";
@@ -264,6 +264,7 @@ export default {
     if (controller.cron !== "*/10 * * * *") return;
     ctx.waitUntil(new SubscriptionStore(env.DB, env).tick().catch(() => undefined));
     ctx.waitUntil(processMenuPreviewQueue(env).catch(() => console.warn("Menu narration preview job failed")));
+    ctx.waitUntil(processBuyerQuoteAudioWarmQueue(env).catch(() => console.warn("Buyer quote audio warm job failed")));
     ctx.waitUntil(syncCrm(env).catch(() => undefined));
     ctx.waitUntil((async () => {
       await syncKevas(env).catch(error => console.error("Keva sync failed", error));
