@@ -1,3 +1,4 @@
+import { salesGoogleAudioDownload } from "./sales-menu-audio";
 import { menuNarrationPreview, processMenuPreviewQueue } from "./ivr-menu-preview";
 import { directLab } from "./nedarim-direct-lab";
 import { type Env, bearer, secureEqual, settings, HttpError } from "./env";
@@ -77,6 +78,8 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
   if (path.startsWith("/v1/technoline/ivr/")) {
     return Response.json(await handleCallback(request, await withRuntimeSettings(env), s, path.slice("/v1/technoline/ivr/".length), ctx));
   }
+  const generalSalesAudio=path.match(/^\/v1\/technoline\/sales-audio\/(sales-google-[a-f0-9]{64})\/([a-f0-9]{64})\/(\d{1,12})\/([a-f0-9]{64})\.wav$/);
+  if(generalSalesAudio&&["GET","HEAD"].includes(request.method))return salesGoogleAudioDownload(request,env,generalSalesAudio[1],generalSalesAudio[2],generalSalesAudio[3],generalSalesAudio[4]);
   const narration = path.match(/^\/v1\/technoline\/narrations\/([^/]+)\/([a-f0-9]{64})\.wav$/);
   if (narration && request.method === "GET") return publicNarration(env, decodeURIComponent(narration[1]), narration[2]);
   if (path === "/v1/payments/nedarim/webhook" && request.method === "POST") return Response.json(await handleWebhook(request, env));

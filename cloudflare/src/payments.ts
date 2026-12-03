@@ -1,3 +1,4 @@
+import { markPublicSalesMenu,carryPublicSalesMenu,publicPackageForSalesAudio } from "./sales-menu-audio";
 import { START_PACKAGE, START_INTRO_CAP, START_INTRO_PRICE, START_RENEWAL_PRICE, START_MINUTES, claimStartQuote, releaseUnexposedStartQuote, isStartIntroOrder, startIntroAvailability, startIntroEnabled, cancelExpiredStartSelections } from "./start-intro";
 import { BusinessStore, PackageSchema } from "./business";
 import { purchaseAttribution } from "./analytics";
@@ -680,7 +681,8 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
       if (["0", "ERROR"].includes(serviceChoice)) {
         const back = { ...params };
         for (const name of singleParams) delete back[name];
-        return { ...await paymentResponse(store, env, base, back, customerId, packageIds), removeParams: singleParams };
+        const menu=await paymentResponse(store,env,base,back,customerId,packageIds);
+        return carryPublicSalesMenu(menu,{...menu,removeParams:singleParams});
       }
       return {
         ...selectionMenu("isaacSalesService", SALES_SERVICE_TEXT, "0,1,2,3"),
@@ -700,15 +702,16 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
       } else if (available) {
         if (await startIntroEnabled(env.DB) || start.minutes !== 60 || start.monthly_minutes !== 60) {
           const intro = await startIntroAvailability(env.DB, customerId);
-          return selectionMenu("isaacSinglePackage", spokenPurchaseChoice({...start, id:START_PACKAGE}, 1, intro.available) +
+          const menu=selectionMenu("isaacSinglePackage", spokenPurchaseChoice({...start, id:START_PACKAGE}, 1, intro.available) +
             " לכל החבילות הקישו 9. להנהלת חשבונות ושירות לקוחות הקישו 8. לחזרה הקישו 0.", "0,1,8,9");
+          return publicPackageForSalesAudio({...start,id:START_PACKAGE})?markPublicSalesMenu(menu):menu;
         }
-        return {
+        return markPublicSalesMenu({
           ...selectionMenu("isaacSinglePackage", SALES_SINGLE_TEXT, "0,1,8,9"),
           files: env.SALES_SINGLE_AUDIO_URL && env.SALES_SINGLE_AUDIO_VERSION
             ? [{ fileLink: env.SALES_SINGLE_AUDIO_URL, fileName: "sales-single-" + env.SALES_SINGLE_AUDIO_VERSION }]
             : [{ text: SALES_SINGLE_TEXT }],
-        };
+        });
       }
     }
   }
@@ -733,12 +736,12 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
   const legacyMinutes = [60, 200, 300, 150, 150];
   if (!pricingActive && SCHOOL_SALES_PACKAGE_IDS.every((id, i) => packages[id]?.minutes === legacyMinutes[i] && packageIds[i] === id && packages[id]?.active && packages[id]?.phone_enabled && canPurchaseByPhone(packages[id]) &&
     packages[id].price_ils === quotedPrices[i] && (packages[id].max_payments ?? 1) === quotedPayments[i])) {
-    return {
+    return markPublicSalesMenu({
       ...selectionMenu("isaacPackage", SALES_MENU_TEXT, "0,1,2,3,4,5,9"),
       files: env.SALES_MENU_AUDIO_URL && env.SALES_MENU_AUDIO_VERSION
         ? [{ fileLink: env.SALES_MENU_AUDIO_URL, fileName: "sales-menu-" + env.SALES_MENU_AUDIO_VERSION }]
         : [{ text: SALES_MENU_TEXT }],
-    };
+    });
   }
   const term = (p: Record<string, any>) => p.duration_months === 6 ? "לחצי שנה" : p.duration_months === 12 ? "לשנה" : p.duration_months ? `ל-${p.duration_months} חודשים` : `ל-${p.validity_days} ימים`;
   const introQuote = pricingActive ? await startIntroAvailability(env.DB, customerId) : null;
@@ -766,7 +769,11 @@ export async function paymentResponse(store: PaymentStore, env: Env, base: strin
     plans.length ? "ההצטרפות למנוי או למסלול נעשית באתר ספיקול או באמצעות נציג. להשארת פרטים ונציג יחזור אליכם, הקישו 9." : "לשירות הקישו 9.",
   ].filter(Boolean).join(" ");
   if (!lines.length) return selectionMenu("isaacPayExit", intro + " לחזרה לתפריט הראשי הקישו 0.");
-  return selectionMenu("isaacPackage", [intro, ...lines, "לחזרה לתפריט הראשי הקישו 0."].join(" "), ["0", "9", ...packageIds.map((_, i) => String(i + 1))].join(","));
+  const menu=selectionMenu("isaacPackage", [intro, ...lines, "לחזרה לתפריט הראשי הקישו 0."].join(" "), ["0", "9", ...packageIds.map((_, i) => String(i + 1))].join(","));
+  // Only known public plan IDs and canonical names may enter the protected
+  // general-purpose Google cache; private/custom rows retain ordinary text.
+  const rendered=all.filter(p=>p.active&&p.price_ils>0&&(packageIds.includes(p.id)||plans.includes(p)));
+  return rendered.every(publicPackageForSalesAudio)?markPublicSalesMenu(menu):menu;
 }
 
 export async function handleWebhook(request: Request, env: Env): Promise<Record<string, unknown>> {
