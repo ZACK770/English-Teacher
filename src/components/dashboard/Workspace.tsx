@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { LayoutDashboard, Users, Phone, Wallet, AudioLines, BookOpen, BarChart3, MessageSquare, ListChecks, Search, Menu, ChevronLeft, Megaphone } from 'lucide-react';
+import { LayoutDashboard, Users, Phone, Wallet, AudioLines, BookOpen, BarChart3, MessageSquare, ListChecks, Search, Menu, ChevronLeft } from 'lucide-react';
 
 const groups = [
   { name: 'סביבת עבודה', items: [['today','לטיפול היום',LayoutDashboard],['people','לקוחות',Users],['active-calls','שיחות פעילות',Phone],['messages','הודעות ושירות',MessageSquare],['payments','תשלומים והוראות קבע',Wallet]] },
   { name: 'הוראה וקול', items: [['teachers','תבניות מורה',BookOpen],['voice-lab','מעבדת הקול',AudioLines],['call-reviews','סקירת שיחות',ListChecks]] },
-  { name: 'ניהול וצמיחה', items: [['analytics','אנליטיקה ופעילות',BarChart3],['campaign-preflight','בדיקת רשימת תפוצה',Megaphone],['costs','עלויות ותובנות',Wallet],['provider-balances','יתרות ספקים ותחזית',Wallet]] },
+  { name: 'ניהול וצמיחה', items: [['analytics','אנליטיקה ופעילות',BarChart3],['campaign-preflight','בדיקת רשימת תפוצה',ListChecks],['costs','עלויות ותובנות',Wallet],['provider-balances','יתרות ספקים ותחזית',Wallet]] },
 ] as const;
 export const workspaceTitles = Object.fromEntries(groups.flatMap(group => group.items.map(([key,label]) => [key,label])));
 

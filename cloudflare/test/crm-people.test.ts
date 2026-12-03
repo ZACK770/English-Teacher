@@ -1317,7 +1317,7 @@ describe("marketing campaign recipient preflight", () => {
     const response = await post(input);
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    const result = await response.json();
+    const result = await response.json() as { phones: string[] };
     expect(result).toEqual({
       checked_at: expect.any(String), input: 7, invalid: 1, duplicates: 1, suppressed: 3, eligible: 2, phones: ["0501111111","0504444444"],
     });
