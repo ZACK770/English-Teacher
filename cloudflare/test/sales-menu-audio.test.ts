@@ -146,13 +146,13 @@ describe("protected exact Google public sales audio",()=>{
     expect(count("narration_audio")).toBe(0);
     expect((await callback("still-outage")).files[0].text).toBe(cold.files[0].text);
   });
-  it("new buyer copy stays text-only until approved; prior audio cannot leak price or a stale menu",async()=>{
+  it("approved new menu uses its exact fixed WAV; price remains authoritative text before separate price renderer",async()=>{
     const cold=await callback("legacy-cold");await Promise.all(jobs);
     expect(googleLink(await callback("legacy-warm"))).toBeTruthy();
     enableStartIntro(db.sql);
     const next=await callback("buyer");
     expect(next).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,1,2,3,4,5,6,7"});
-    expect(next.files[0].text).not.toContain("שקלים");
+    expect(next.files).toEqual([{fileLink:"https://example.test/brand/phone/ivr-approved-packages-b6c4a45d1263.wav",fileName:"ivr-approved-packages-b6c4a45d1263"}]);
     expect(googleLink(next)).toBeUndefined();
     const calls=vi.mocked(BasicTranslator.prototype.speak).mock.calls.length;
     const quote=await callback("buyer",{isaacBuyerPackage:"1"});

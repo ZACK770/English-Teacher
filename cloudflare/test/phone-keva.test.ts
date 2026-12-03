@@ -1747,7 +1747,7 @@ describe("approved buyer IVR through actual /3 callback",()=>{
   });
   it("offers stable 1–7 and 0 only, no stale menu, price or eligibility chatter",async()=>{
     const result=await callback();
-    expect(result).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,1,2,3,4,5,6,7",files:[{text:"לסטארט הקישו אחת. לסמול טוק הקישו שתיים. לפרו הקישו שלוש. למקס הקישו ארבע. למאסטר הקישו חמש. לשאלות נפוצות הקישו שש. להנהלת חשבונות הקישו שבע. לחזרה הקישו אפס."}]});
+    expect(result).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,1,2,3,4,5,6,7",files:[{fileLink:"https://example.test/brand/phone/ivr-approved-packages-b6c4a45d1263.wav",fileName:"ivr-approved-packages-b6c4a45d1263"}]});
     expect(await callback({isaacSinglePackage:"1",isaacPackage:"1"})).toMatchObject({name:"isaacBuyerPackage"});
     expect(await store.orderForCall("buyer")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
@@ -1808,7 +1808,7 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     immediateProvider(String(module.category),"25",{onCharge:()=>{detail.KevaNextDate="03/12/2026";detail.KevaAmount="25";}});
     Object.assign(detail,{CreatedDate:"03/12/2026",KevaNextDate:"03/12/2026"});rows[0].CreationDate="03/12/2026";
     await hook({MosadNumber:"7019554",Groupe:module.category,KevaId:"54321",Amount:"25",Currency:"1",NextDate:"03/12/2026"});
-    expect(await callback({isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"})).toMatchObject({name:"isaacPayExit",files:[{text:expect.stringContaining("התשלום אושר והחבילה נפתחה")} ]});
+    expect(await callback({isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"})).toMatchObject({name:"isaacPayExit",files:[{fileLink:"https://example.test/brand/phone/ivr-approved-payment-success-33861db1c5a8.wav",fileName:"ivr-approved-payment-success-33861db1c5a8"}]});
     await callback({isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"});
     expect(providerForms().filter(form=>form.get("Action")==="TashlumBodedNew")).toHaveLength(1);
     expect(detail).toMatchObject({KevaNextDate:"03/01/2027",KevaAmount:"59.00"});
@@ -1864,11 +1864,13 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     Object.assign(env,{AI:{},GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
     await callback();
     expect(await callback({isaacBuyerPackage:"6"})).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4",files:[
-      {text:"למסלולים הקישו אחת. לתשלום וחידוש הקישו שתיים. לביטול מנוי הקישו שלוש. לחזרה הקישו אפס."},
-      {text:"לשאלה בקול הקישו ארבע."}
+      {fileLink:"https://example.test/brand/phone/ivr-approved-faq-a945d7ac6a54.wav",fileName:"ivr-approved-faq-a945d7ac6a54"},
+      {fileLink:"https://example.test/brand/phone/ivr-approved-ask-voice-2584b14b0ffc.wav",fileName:"ivr-approved-ask-voice-2584b14b0ffc"}
     ]});
     expect(await callback({isaacBuyerFaq:"1"})).toMatchObject({name:"isaacBuyerFaqBack",enabledKeys:"0,4",files:[
-      {text:expect.stringContaining("180 דקות")},{text:"לחזרה הקישו אפס."},{text:"לשאלה בקול הקישו ארבע."}
+      {text:expect.stringContaining("180 דקות")},
+      {fileLink:"https://example.test/brand/phone/ivr-approved-back-116431d90d06.wav",fileName:"ivr-approved-back-116431d90d06"},
+      {fileLink:"https://example.test/brand/phone/ivr-approved-ask-voice-2584b14b0ffc.wav",fileName:"ivr-approved-ask-voice-2584b14b0ffc"}
     ]});
     expect(await callback({isaacBuyerFaqBack:"4"})).toMatchObject({type:"goTo",goTo:"/7"});
     const admission=await b.record("service-voice-admission","buyer");
