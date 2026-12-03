@@ -490,7 +490,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     else if(p.isaacServiceMode==="2"&&offered?.customer===customerId&&offered.expires>Date.now()) result=await voice("service").then(r=>r?{...r,removeParams:["isaacServiceMode","isaacMessage","isaacThanks"]}:ivrResponse("service",p,copy,s.projectPath));
     else if(p.isaacServiceMode==="0") result={type:"goTo",goTo:extensionPath(s.projectPath),removeParams:REMOVE};
     else if(p.isaacServiceMode==="ERROR") result={type:"hangup"};
-    else {await b.saveContext(callId,{service_menu_offered:{customer:customerId,expires:Date.now()+120000}});result={...menu("isaacServiceMode",SERVICE_MODE_COPY,"0,1,2"),removeParams:["isaacServiceMode"]};}
+    else {await b.saveContext(callId,{service_menu_offered:{customer:customerId,expires:Date.now()+120000}});result=menu("isaacServiceMode",SERVICE_MODE_COPY,"0,1,2");}
   } else if (route === "offer-hanukkah" || route === "offer-month") {
     result = await dedicatedOfferResponse(b, env, s.projectPath, p, customerId, route === "offer-month" ? "month" : "hanukkah");
   } else if (route === "sales" || directOffer || completedOfferExit) {
