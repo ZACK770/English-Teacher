@@ -66,8 +66,12 @@ describe("dedicated inbound information and service admission",()=>{
   expect(await callback("service","vm",{isaacServiceMode:"1"})).toMatchObject({type:"record",name:"isaacMessage"});
   expect(await callback("service","forged",{isaacServiceMode:"2"})).toMatchObject({name:"isaacServiceMode"});
   expect(await consumeServiceVoiceAdmission(env,callFrame("forged"))).toEqual({kind:"none"});
-  expect(await callback("service","talk")).toMatchObject({name:"isaacServiceMode"});
-  expect(await callback("service","talk",{isaacServiceMode:"2"})).toMatchObject({type:"goTo",goTo:"/7"});
+  const offer = await callback("service","talk");
+  expect(offer).toMatchObject({name:"isaacServiceMode"});
+  const providerParams:Record<string,string> = {[offer.name]:"2"};
+  for (const key of offer.removeParams ?? []) delete providerParams[key];
+  expect(providerParams).toEqual({isaacServiceMode:"2"});
+  expect(await callback("service","talk",providerParams)).toMatchObject({type:"goTo",goTo:"/7"});
   expect(await consumeServiceVoiceAdmission(env,callFrame("talk"))).toMatchObject({kind:"accepted",admission:{source:"service"}});
  });
  it("retires old /33 and dedicated month advertisements without consuming cap or opening payment",async()=>{
