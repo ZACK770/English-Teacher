@@ -57,6 +57,14 @@ export type IVRResponse = Record<string, any>;
 export const menu = (name: string, content: string, keys: string): IVRResponse => ({
   type: "simpleMenu", name, enabledKeys: keys, times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [{ text: content }],
 });
+// Technoline applies removeParams to chained callback fields. Removing the
+// currently offered field can erase the caller's newly entered DTMF digit.
+// Limit this normalization to the new buyer and personal menu journeys; keep
+// the existing payment/offer routes and unrelated menu behaviors intact.
+function selectableMenuResult(result: IVRResponse): IVRResponse {
+  if (result.type !== "simpleMenu" || !Array.isArray(result.removeParams) || typeof result.name !== "string") return result;
+  return { ...result, removeParams: result.removeParams.filter((name: string) => name !== result.name) };
+}
 const SERVICE_MODE_COPY = "להשארת הודעה, הקישו 1. לבירורים ולהשארת פנייה באמצעות נציג שירות וירטואלי, הקישו 2. לתפריט הראשי, הקישו 0.";
 const REMOVE = [...PERSONAL_LEARNING_PARAMS,"isaacServiceMode","isaacMain", "isaacTeacher", "isaacTranslation", "isaacLanguage", "isaacSales", "isaacQuota", "isaacBasicMode", "isaacAdvancedMode", "isaacThanks", "isaacMessage", "FILEID_isaacMessage", "isaacBotChoice", "isaacMode", "isaacOptions"];
 export const CH14_OWNER_PHONE = "0527180504";
@@ -506,7 +514,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
           ? await buyerSalesResponse(store,env,s.projectPath,p,customerId,async()=>{
             const intro=await startIntroAvailability(b.db,customerId).catch(()=>({available:false,remaining:0}));
             return schoolFaqCatalog(await b.list("packages").catch(()=>[]),paymentsConfigured(env),intro.available);
-          },serviceVoiceAvailable(env)?()=>voice("sales"):undefined)
+          },serviceVoiceAvailable(env)?()=>voice("sales"):undefined).then(selectableMenuResult)
           : await salesFaqResponse(b, s.projectPath, p, customerId, async () => {
           const intro = await startIntroAvailability(b.db, customerId).catch(() => ({available:false,remaining:0}));
           return schoolFaqCatalog(await b.list("packages").catch(() => []), paymentsConfigured(env), intro.available);
@@ -598,6 +606,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     if (result.type === "simpleMenu" && result.name === "isaacMain") { result.enabledKeys += ",5"; result.files.push({ text: YIDDISH_NOTICE }); }
     if (p.isaacMain === "5") result={type:"goTo",goTo:"/5",removeParams:REMOVE};
   }
+  if (personalRoot || personalLearning) result = selectableMenuResult(result);
   withRecordedAudio(result, s.publicBaseUrl, inboundServiceAudio);
   if(route==="sales"&&path===extensionPath(s.projectPath,"/3")&&!offerContext.offer_call&&!p.isaacPayConfirm&&!p.isaacPayStatus&&p.PBXcallStatus!=="HANGUP"){
     result=await withPublicSalesGoogleAudio(result,env,s,ctx);
