@@ -30,13 +30,89 @@ export async function queueRecapEmail(db:D1Database,cid:string,callId:string,ema
   return Number(res.meta.changes??0)===1;
 }
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]!);
+
+// Use the canonical landing palette and its actual PNG wordmark, not a new
+// logo or a remote font. Inline table layout also works when email clients
+// strip stylesheets, and the complete text body survives image blocking.
+const recapBrand={paper:"#111A1A",card:"#1B2726",ink:"#F0F5EF",quiet:"#A9BBB4",line:"#35423E",lime:"#C0F67D",sage:"#25362D"};
+const font="Heebo,Arial,'Segoe UI',sans-serif";
+const portalUrl=SALES_SITE+"/learn";
+const brandLogo=SALES_SITE+"/brand/speakcall/logo-en-reverse.png";
+const subject="סיכום השיחה שלך בספיקול";
+type EmailWord={text:string;meaning_he:string;statusLabel?:string;usage_en?:string;exercise_he?:string};
+const wordText=(w:EmailWord)=>w.text+(w.meaning_he?" — "+w.meaning_he:"")+(w.statusLabel?" · "+w.statusLabel:"");
+const wordLines=(w:EmailWord)=>[wordText(w),...(w.usage_en?["דוגמה לשימוש: "+w.usage_en]:[]),...(w.exercise_he?["תרגול קצר: "+w.exercise_he]:[])];
+function wordRows(rows:EmailWord[]){
+  return rows.map(w=>`<tr><td dir="rtl" style="padding:12px 0;border-bottom:1px solid ${recapBrand.line};color:${recapBrand.ink};font-family:${font};font-size:16px;line-height:1.6;overflow-wrap:anywhere;">
+    <span dir="ltr" lang="en" style="font-family:Manrope,Arial,sans-serif;font-size:18px;font-weight:700;color:${recapBrand.ink};word-break:break-word;">${escape(w.text)}</span>${w.meaning_he?`<span dir="rtl" lang="he" style="color:${recapBrand.quiet};"> — ${escape(w.meaning_he)}</span>`:""}${w.statusLabel?` <span dir="rtl" lang="he" style="font-size:14px;font-weight:700;color:${recapBrand.lime};">· ${escape(w.statusLabel)}</span>`:""}
+    ${w.usage_en?`<p dir="rtl" style="margin:6px 0 0;color:${recapBrand.quiet};font-size:14px;line-height:1.6;">דוגמה לשימוש: <span dir="ltr" lang="en" style="font-family:Manrope,Arial,sans-serif;font-weight:700;color:${recapBrand.ink};word-break:break-word;">${escape(w.usage_en)}</span></p>`:""}
+    ${w.exercise_he?`<p dir="rtl" style="margin:4px 0 0;color:${recapBrand.quiet};font-size:14px;line-height:1.6;">תרגול קצר: ${escape(w.exercise_he)}</p>`:""}
+  </td></tr>`).join("");
+}
+function sectionRows(rows:EmailWord[]){
+  return `<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;">${wordRows(rows)}</table>`;
+}
 export function recapEmailMessage(recap:LessonRecap) {
-  const words=recap.words.filter(w=>w.status!=="not_assessed");
-  const lines=["שלום, הנה סיכום השיחה שלך בספיקול.", "המילים מהשיחה שלך",
-    ...(words.length?words.map(w=>`${w.text}${w.meaning_he?" — "+w.meaning_he:""} · ${recapStatusLabels[w.status]}`):["הפעם לא נשמרו מילים לחזרה."]),
-    ...(recap.prep.items.length?["לקראת האימון הבא",recap.prep.kind==="review_fallback"?"כדאי לחזור על:":"מילים שכדאי להכיר:", ...recap.prep.items.map(w=>`${w.text}${w.meaning_he?" — "+w.meaning_he:""}`), "נסו לומר את המילה באנגלית, ואז בדקו את התשובה."]:[]),
-    "אפשר לראות את הסיכום גם באזור האישי לאחר הזדהות:", SALES_SITE+"/learn"];
-  return {subject:"סיכום השיחה שלך בספיקול",text:lines.join("\n"),html:`<div dir="rtl" lang="he">${lines.slice(0,-1).map(l=>`<p>${escape(l)}</p>`).join("")}<p><a href="${SALES_SITE}/learn">האזור האישי בספיקול</a></p></div>`};
+  // Optional teaching aids originate in the shared evidence-backed recap
+  // source, never generated or inferred by the mail renderer itself.
+  const aids=(w:{text:string;meaning_he:string;usage_en?:string;exercise_he?:string})=>({
+    text:w.text,meaning_he:w.meaning_he,...(w.usage_en?{usage_en:w.usage_en}:{}),...(w.exercise_he?{exercise_he:w.exercise_he}:{})});
+  const words:EmailWord[]=recap.words.filter(w=>w.status!=="not_assessed").map(w=>({...aids(w),statusLabel:recapStatusLabels[w.status]}));
+  const prep:EmailWord[]=recap.prep.items.map(aids);
+  const greeting="שלום, הנה סיכום השיחה שלך בספיקול.";
+  const wordsHeading="המילים מהשיחה שלך";
+  const emptyWords="הפעם לא נשמרו מילים לחזרה.";
+  const prepSource=recap.prep as typeof recap.prep & {theme_he?:string;exercise_he?:string};
+  const isPlanned=String(prepSource.kind)==="planned";
+  const prepHeading=isPlanned?"התוכנית לאימון הבא":"לקראת האימון הבא";
+  const prepLabel=isPlanned?"מילות האימון המתוכנן:":recap.prep.kind==="review_fallback"?"כדאי לחזור על:":"מילים שכדאי להכיר:";
+  const theme=isPlanned&&prepSource.theme_he?"נושא האימון: "+prepSource.theme_he:"";
+  const plannedExercise=isPlanned&&prepSource.exercise_he?"תרגול קצר לפני האימון: "+prepSource.exercise_he:"";
+  const planNote=isPlanned?"זהו התכנון שנשמר לאימון הבא; הוא עשוי להשתנות לפי בקשתך והתקדמותך.":"";
+  const prepHint="נסו לומר את המילה באנגלית, ואז בדקו את התשובה.";
+  const portalHint="אפשר לראות את הסיכום גם באזור האישי לאחר הזדהות:";
+  // Keep the original plain-text copy and all educational evidence labels.
+  const lines=[greeting,wordsHeading,...(words.length?words.flatMap(wordLines):[emptyWords]),
+    ...(prep.length?[prepHeading,...(theme?[theme]:[]),prepLabel,...prep.flatMap(wordLines),...(plannedExercise?[plannedExercise]:[]),prepHint,...(planNote?[planNote]:[])]:[]),portalHint,portalUrl];
+  const html=`<!doctype html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(subject)}</title></head>
+<body dir="rtl" bgcolor="${recapBrand.paper}" style="margin:0;padding:0;background-color:${recapBrand.paper};color:${recapBrand.ink};font-family:${font};font-size:16px;line-height:1.6;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
+<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="${recapBrand.paper}" style="width:100%;background-color:${recapBrand.paper};"><tr><td align="center" style="padding:24px 12px;">
+<!--[if mso]><table role="presentation" width="600" border="0" cellspacing="0" cellpadding="0"><tr><td><![endif]-->
+<table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" dir="rtl" bgcolor="${recapBrand.card}" style="width:100%;max-width:600px;background-color:${recapBrand.card};border:1px solid ${recapBrand.line};border-radius:20px;overflow:hidden;">
+<tr><td align="right" bgcolor="${recapBrand.paper}" style="padding:24px 24px 16px;background-color:${recapBrand.paper};border-bottom:3px solid ${recapBrand.lime};">
+  <img src="${brandLogo}" alt="SpeakCall — ספיקול" width="184" height="44" style="display:block;width:184px;max-width:100%;height:auto;border:0;color:${recapBrand.ink};font-weight:700;font-size:18px;font-family:${font};">
+</td></tr>
+<tr><td align="right" dir="rtl" style="padding:24px 24px 8px;">
+  <h1 style="margin:0;font-family:${font};font-size:25px;font-weight:800;line-height:1.35;color:${recapBrand.ink};">${escape(greeting)}</h1>
+</td></tr>
+<tr><td align="right" dir="rtl" style="padding:18px 24px 20px;">
+  <h2 style="margin:0 0 8px;font-family:${font};font-size:20px;font-weight:800;line-height:1.4;color:${recapBrand.lime};">${escape(wordsHeading)}</h2>
+  ${words.length?sectionRows(words):`<p style="margin:8px 0;color:${recapBrand.quiet};font-size:16px;">${escape(emptyWords)}</p>`}
+</td></tr>
+${prep.length?`<tr><td align="right" dir="rtl" style="padding:0 24px 20px;">
+  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" bgcolor="${recapBrand.sage}" style="width:100%;background-color:${recapBrand.sage};border:1px solid ${recapBrand.line};border-radius:14px;"><tr><td align="right" dir="rtl" style="padding:18px 16px;">
+  <h2 style="margin:0 0 6px;font-family:${font};font-size:20px;font-weight:800;line-height:1.4;color:${recapBrand.lime};">${escape(prepHeading)}</h2>
+  ${theme?`<p style="margin:0 0 6px;color:${recapBrand.ink};font-family:${font};font-size:17px;font-weight:700;">${escape(theme)}</p>`:""}
+  <p style="margin:0 0 4px;color:${recapBrand.ink};font-family:${font};font-size:16px;">${escape(prepLabel)}</p>
+  ${sectionRows(prep)}
+  ${plannedExercise?`<p style="margin:14px 0 0;color:${recapBrand.ink};font-family:${font};font-size:15px;font-weight:700;line-height:1.6;">${escape(plannedExercise)}</p>`:""}
+  <p style="margin:14px 0 0;color:${recapBrand.quiet};font-family:${font};font-size:15px;line-height:1.6;">${escape(prepHint)}</p>
+  ${planNote?`<p style="margin:8px 0 0;color:${recapBrand.quiet};font-family:${font};font-size:14px;line-height:1.6;">${escape(planNote)}</p>`:""}
+  </td></tr></table>
+</td></tr>`:""}
+<tr><td align="right" dir="rtl" style="padding:20px 24px 26px;border-top:1px solid ${recapBrand.line};">
+  <p style="margin:0 0 14px;color:${recapBrand.ink};font-family:${font};font-size:16px;">${escape(portalHint)}</p>
+  <table role="presentation" border="0" cellspacing="0" cellpadding="0"><tr><td bgcolor="${recapBrand.lime}" style="background-color:${recapBrand.lime};border-radius:24px;">
+    <a href="${portalUrl}" style="display:inline-block;padding:12px 22px;color:${recapBrand.paper};font-family:${font};font-size:16px;font-weight:800;line-height:1.4;text-decoration:none;">האזור האישי בספיקול</a>
+  </td></tr></table>
+  <p dir="ltr" style="margin:10px 0 0;text-align:right;overflow-wrap:anywhere;color:${recapBrand.quiet};font-family:Arial,sans-serif;font-size:13px;">${portalUrl}</p>
+</td></tr>
+</table>
+<!--[if mso]></td></tr></table><![endif]-->
+</td></tr></table>
+</body></html>`;
+  return {subject,text:lines.join("\n"),html};
 }
 export type RecapDelivery = "none"|"unavailable"|"sent"|"unknown"|"canceled";
 // The SendEmail binding does not expose a cancellation signal. Bound the local
