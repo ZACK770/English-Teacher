@@ -16,6 +16,52 @@ const plan: LessonPlan = {
 const phrase = 'כדי לבקש חדר אומרים "I have a reservation". אפשר לחזור אחריי?';
 const coach = (override: Partial<LessonPlan> = {}) => new TranscriptCoach({ ...plan, ...override }, "active");
 describe("independent final-transcript lesson coach", () => {
+  it("replays the advanced 888 habit/routine exchange without forcing the old restaurant target",()=>{
+    const c = coach({phone_curriculum:true});
+    c.tutorCompleted("שלום, כאן ינקי. I am your waiter today. Hello! What can I get you to drink?");
+    const first=c.observeLearner("I have been working on improving my conversational English.");
+    expect(first.directive).toContain("even as a second unrelated question");
+    expect(first.directive).not.toContain("Keep the learner's configured lesson mode, topic/material");
+    c.tutorCompleted("That is a great goal! Working on conversation is the best way to learn. So, as your waiter, would you like some water or perhaps some juice?");
+    const request=c.observeLearner("Can we discuss the difference between a habit and a routine?");
+    expect(request).toMatchObject({outcome:"unknown",action:"follow_topic"});
+    expect(request.target_id).toBeUndefined();
+    expect(request.directive).toContain("Do not tack on a question from the old scene");
+    expect(c.learnerLedThread()).toBe(true);
+    c.tutorCompleted("That is an interesting topic. A habit is often automatic, while a routine is a planned sequence of actions. To practice our goal, how would you ask for water while we talk?");
+    const continuation=c.observeLearner("I tend to read before going to bed.");
+    expect(continuation).toMatchObject({outcome:"unknown",action:"follow_topic"});
+    expect(continuation.target_id).toBeUndefined();
+    expect(continuation.directive).toContain("Continue this exchange across replies");
+    expect(c.unheardTargets()).toContain("travel.water");
+    c.tutorCompleted("What helps you maintain this routine?");
+    expect(c.observeLearner("I drink water after I read.")).toMatchObject({action:"follow_topic"});
+    expect(c.unheardTargets()).not.toContain("travel.water");
+    expect(c.knownAssistedOnlyTargets()).toEqual([]);
+    expect(c.deliveryFluent()).toBe(false); // a language request is not a persisted level certificate
+    c.tutorCompleted("What happens when you miss a day?");
+    expect(c.observeLearner("Let's return to the restaurant.")).toMatchObject({action:"return_topic",directive:expect.stringContaining("explicitly asked to return")});
+    expect(c.learnerLedThread()).toBe(false);
+  });
+  it("preserves ordinary beginner practice, scope and service requests, and does not apply topic steering in shadow",()=>{
+    const c=coach({phone_curriculum:true});
+    c.tutorCompleted("Water or tea?");
+    expect(c.observeLearner("Water please.").action).not.toBe("follow_topic");
+    expect(c.learnerLedThread()).toBe(false);
+    c.tutorCompleted("What would you like?");
+    expect(c.observeLearner("Can we discuss the difference between movies and films?").action).not.toBe("follow_topic");
+    expect(c.learnerLedThread()).toBe(false);
+    c.tutorCompleted("What would you like?");
+    c.observeLearner("Can we discuss the difference between a habit and a routine?");
+    expect(c.learnerLedThread()).toBe(true);
+    c.tutorCompleted("What routine do you enjoy?");
+    expect(c.observeLearner("אני רוצה לסיים").outcome).toBe("service_request");
+    expect(c.learnerLedThread()).toBe(false);
+    const shadow=new TranscriptCoach({...plan,phone_curriculum:true},"shadow");
+    shadow.tutorCompleted("Water or tea?");
+    expect(shadow.observeLearner("Can we discuss the difference between a habit and a routine?").action).not.toBe("follow_topic");
+    expect(shadow.learnerLedThread()).toBe(false);
+  });
   it("only enables explicitly configured shadow or active modes", () => {
     expect([undefined, "off", "true", "shadow", "active"].map(coachMode)).toEqual([undefined, undefined, undefined, "shadow", "active"]);
   });

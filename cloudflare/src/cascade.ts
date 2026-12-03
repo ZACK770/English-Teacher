@@ -1,6 +1,6 @@
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
-import { fluentDeliverySystem, repeatedSchoolGreeting } from "./english-delivery";
+import { fluentDeliverySystem, learnerLedTopicSystem, repeatedSchoolGreeting } from "./english-delivery";
 import { spokenHebrewText } from "./spoken-hebrew";
 import { explicitLearnerStop, lessonSpeechPrefix, stripSpokenLessonScore, confusedLearner, LESSON_SPOKEN_CONTRACT, CONFUSION_GUIDANCE } from "./lesson-speech-guard";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
@@ -611,7 +611,8 @@ export class CascadeLive {
   private async answer(text: string, signal: AbortSignal, guidance?: string, confusion = false, invite?: string) {
     const originalSystem = this.setup.systemInstruction?.parts?.map((part) => part.text ?? "").join("\n") ?? "";
     const scopedSystem = this.schoolScope ? originalSystem.replace(SCHOOL_SCOPE_FINAL, "") : originalSystem;
-    const system = this.schoolScope && this.coach?.deliveryFluent() ? fluentDeliverySystem(scopedSystem) : scopedSystem;
+    const deliverySystem = (this.schoolScope || this.coach?.mode === "active") && this.coach?.deliveryFluent() ? fluentDeliverySystem(scopedSystem) : scopedSystem;
+    const system = this.coach?.learnerLedThread() ? learnerLedTopicSystem(deliverySystem) : deliverySystem;
     const tools = (this.setup.tools ?? []).flatMap((group) => group.functionDeclarations ?? [])
       .map(({ name, description, parameters }) => ({
         type: "function", function: { name, description, parameters: parameters ?? { type: "object" } },

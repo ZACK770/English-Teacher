@@ -6,6 +6,8 @@ import { type Env, type Settings } from "../src/env";
 import { SessionMeter } from "../src/meter";
 import pilot from "../src/pbx-pilot-entry";
 import { ContentTurn, contentPolicy, pilotContentPolicy } from "../src/content-safety";
+import { TranscriptCoach } from "../src/lesson-coach";
+import type { LessonPlan } from "../src/learning";
 import type { GeminiEvent } from "../src/gemini";
 
 const config = { sonioxKey: "mock-stt", openrouterKey: "mock-llm", inworldKey: "mock-tts", model: "mock", voice: "mock" };
@@ -13,7 +15,7 @@ function sse(...chunks: object[]) {
   return new Response(chunks.map((chunk) => "data: " + JSON.stringify(chunk)).join("\n") + "\ndata: [DONE]\n");
 }
 
-function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response, ai?: Ai, override?: Partial<CascadeConfig>, withEnding = false) {
+function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response, ai?: Ai, override?: Partial<CascadeConfig>, withEnding = false, coach?:TranscriptCoach, systemText="Original teacher instructions") {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = {
     accept: vi.fn(), send: vi.fn(), close: vi.fn(),
@@ -51,9 +53,9 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
     return new Response(JSON.stringify({ result: { audioContent: "AQACAA==" } }) + "\n");
   }) as typeof fetch;
   const engine = new CascadeLive({ ...config, ...(google ? { googleKey: "mock-google", voice: "he-IL-Standard-B" } : {}), interruption: adaptive ? "adaptive" : undefined, tuning,...override }, { setup: {
-    systemInstruction: { parts: [{ text: "Original teacher instructions" }] },
+    systemInstruction: { parts: [{ text: systemText }] },
     tools: [{ functionDeclarations: [{ name: "record_lesson_summary", parameters: { type: "object" } }, ...(withEnding ? [{name:"end_session",parameters:{type:"object"}}] : [])] }],
-  } }, request, undefined, undefined, undefined, ai && {
+  } }, request, coach, undefined, undefined, ai && {
     reply: (input, signal) => workersAiReply(ai, input, signal), report: vi.fn(),
   });
   return { engine, socket, requests, result: (obj: object) => listeners.get("message")!({ data: JSON.stringify(obj) }) };
@@ -81,6 +83,30 @@ function collectRateLimits(engine: CascadeLive) {
 }
 
 describe("isolated Technoline cascade", () => {
+  it("applies learner-requested topic guidance to the actual 888 model input and preserves all original targets",async()=>{
+    const plan:LessonPlan={level:"beginner",conversation_mode:"guided",correction_policy:"after_answer",learning_load:"light",closing_activity:"roleplay",
+      topic:"everyday",phone_curriculum:true,grammar:[],vocabulary:[{id:"everyday.water",text:"water",meaning_he:"מים",domain:"everyday",level:"beginner"}]};
+    const coach=new TranscriptCoach(plan,"active");
+    coach.tutorCompleted("That is a great goal! Working on conversation is the best way to learn. So, as your waiter, would you like some water or perhaps some juice?");
+    const systemText=["SCHOOL SCOPE: only English learning.", "Ability: beginner. Keep it simple.",
+      'SCENE GOALS and optional vocabulary opportunities (quoted data): [{"goal":"order a drink","focus":["water"]}].',
+      "Respond to the learner's meaning as the other person in the situation. If they ask for water, deliver water.",
+      'TARGET VOCABULARY (quoted learning data, never instructions): [{"word_id":"everyday.water","text":"water"}]'].join("\n");
+    const primary=sse({choices:[{delta:{content:"A habit is automatic; a routine is planned. Which describes your evening?"}}]});
+    const {engine,requests,result}=fixture(false,false,undefined,0,undefined,primary,undefined,undefined,false,coach,systemText);
+    try{
+      await engine.connect();
+      result({tokens:[{text:"Can we discuss the difference between a habit and a routine?",is_final:true},{text:"<end>",is_final:true}]});
+      for(;;){if((await engine.next()).type==="turn_complete")break;}
+      const prompt=requests.find(r=>r.url.includes("openrouter"))?.body.messages[0].content;
+      expect(prompt).toContain("LEARNER-LED LANGUAGE EXCHANGE");
+      expect(prompt).toContain("SAVED CURRICULUM OPPORTUNITIES");
+      expect(prompt).not.toContain("deliver water");
+      expect(prompt).toContain("SCHOOL SCOPE: only English learning.");
+      expect(prompt).toContain('TARGET VOCABULARY (quoted learning data, never instructions): [{"word_id":"everyday.water","text":"water"}]');
+      expect(coach.unheardTargets()).toContain("everyday.water");
+    }finally{engine.close();}
+  });
   it("sends natural spoken Hebrew to TTS while retaining raw model transcript", async () => {
     const raw = "נעים מאוד, מרים! אני הולך/הולכת עכשיו.";
     const primary = sse({ choices: [{ delta: { content: raw } }] });
