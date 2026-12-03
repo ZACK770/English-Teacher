@@ -393,6 +393,41 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(await j.key("1","service","/4")).toMatchObject({type:"record"});
    assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
+ it("bounds blank callbacks after level or topic offer and routes to independent native voicemail when support input also fails",async()=>{
+   enableNewJourney();
+   Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
+   await new ProgressStore(env.DB).createBot({id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true},controlsFromSettings(false));
+   for (const [selection,offerName] of [["1","isaacLearningLevel"],["2","isaacLearningTopic"]]) {
+     const j=journey("provider-blank-"+selection);
+     expect(await j.send("mode","/2/2")).toMatchObject({name:"isaacLearningPref"});
+     expect(await j.key(selection,"mode","/2/2")).toMatchObject({name:offerName});
+     j.reset(); // Real provider omitted ALL isaac keys, not an ERROR value.
+     expect(await j.send("mode","/2/2")).toMatchObject({name:offerName});
+     expect(await j.send("mode","/2/2")).toMatchObject({type:"goTo",goTo:"/4"});
+     expect(await j.send("service","/4")).toMatchObject({name:"isaacServiceMode"});
+     expect(await j.send("service","/4")).toMatchObject({name:"isaacServiceMode"});
+     expect(await j.send("service","/4")).toMatchObject({type:"goTo",goTo:"/4/1"});
+   }
+   expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);assertNoActions();
+   expect((await b.loadContext("preferences:c1")).level).toBeUndefined();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("never starts a payment on missing quote callback and returns support after a single re-prompt",async()=>{
+   enableNewJourney();
+   const j=journey("missing-quote");await j.send();const quote=await j.key("1");expect(quote.name).toMatch(/^isaacBuyerQuote/);
+   j.reset();
+   expect(await j.send()).toMatchObject({name:quote.name});
+   expect(await j.send()).toMatchObject({type:"goTo",goTo:"/4"});
+   expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("logs only known parameter names, no raw hidden form keys/values or credentials for provider diagnosis",async()=>{
+   enableNewJourney();
+   const query=new URLSearchParams({key:"cb",PBXnum:"0765673575",PBXextensionPath:"/2",unknownQuerySecret:"synthetic-secret"});
+   const form=new URLSearchParams({PBXphone:"0500000001",PBXcallId:"profile-synthetic",PBXcallStatus:"CALL",isaacUnused:"secret-value",unknownBodySecret:"synthetic-other",callback_key:"never-log"});
+   await handleCallback(new Request("https://example.test/v1/technoline/ivr/options?"+query,{method:"POST",body:form}),env,settings(env),"options");
+   const event=(await b.list("ivr-events")).find(e=>e.call_id==="profile-synthetic");
+   expect(event?.request_key_profile).toEqual({query:{known:["PBXextensionPath","PBXnum"],other_count:1},form:{known:["PBXcallId","PBXcallStatus","PBXphone","isaacUnused"],other_count:1}});
+   expect(JSON.stringify(event?.request_key_profile)).not.toContain("secret");expect(JSON.stringify(event?.request_key_profile)).not.toContain("0500000001");
+ });
  it("denies nonowner private alias before identifying or saving a customer",async()=>{
    enableNewJourney();
    const c0=Number(db.sql.prepare("SELECT COUNT(*) n FROM customers").get()?.n);
