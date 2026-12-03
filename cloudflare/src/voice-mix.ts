@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Env } from "./env";
-import { googleStandardVoices } from "./pbx-pilot-google";
+import { googlePilotVoices } from "./pbx-pilot-google";
 import { resolveTurnTuning, TurnTuningSchema } from "./turn-tuning";
 import { fallbackVoicesInput, sonioxVoices } from "./tts-fallback";
 
@@ -65,7 +65,7 @@ export function voiceMixProblem(mix: VoiceMix, inworldKey?: string, googleKey?: 
     if(mix.speechLanguage==="mixed"&&mix.inworldModel!=="inworld-tts-2")return "הקראה דו־לשונית מפורשת מחייבת Inworld TTS-2 מלא.";
     return inworldKey ? null : "חסר חיבור Inworld.";
   }
-  if (!googleStandardVoices.some(voice => voice.id === mix.voice)) return "בחר קול Google מהרשימה.";
+  if (!googlePilotVoices.some(voice => voice.id === mix.voice)) return "בחר קול Google מהרשימה.";
   if (!googleKey) return "חסר חיבור Google Cloud Text-to-Speech.";
   return null;
 }

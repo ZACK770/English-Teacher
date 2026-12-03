@@ -13,11 +13,41 @@ export const googleStandardVoices = [
   { id: "wave-mix-D-J", name: "דו־לשוני WaveNet · עברית D + אנגלית J" },
 ];
 
+// Chirp 3 HD uses native Hebrew and US-English voices. The mixed options
+// route language runs separately; identical archetype names don't guarantee
+// the same voice identity or cadence across locales.
+export const googleChirpVoices = [
+  { id: "he-IL-Chirp3-HD-Charon", name: "עברית · Chirp 3 HD · Charon" },
+  { id: "he-IL-Chirp3-HD-Orus", name: "עברית · Chirp 3 HD · Orus" },
+  { id: "en-US-Chirp3-HD-Charon", name: "אנגלית אמריקאית · Chirp 3 HD · Charon" },
+  { id: "en-US-Chirp3-HD-Orus", name: "אנגלית אמריקאית · Chirp 3 HD · Orus" },
+  { id: "chirp-mix-charon", name: "דו־לשוני Chirp 3 HD · Charon" },
+  { id: "chirp-mix-orus", name: "דו־לשוני Chirp 3 HD · Orus" },
+];
+export const googlePilotVoices = [...googleStandardVoices, ...googleChirpVoices];
+export const isGoogleChirpVoice = (voice?: string) => googleChirpVoices.some(v => v.id === voice);
+export const googleVoiceModel = (voice: string) =>
+  isGoogleChirpVoice(voice) ? "Chirp 3 HD" : voice.includes("Wavenet") || voice.startsWith("wave-mix-") ? "WaveNet" : "Standard";
+// https://cloud.google.com/text-to-speech/pricing — marginal price,
+// ignoring free usage allowances. No charge is asserted from API response.
+export const estimateGoogleSpeechUsd = (voice: string | undefined, text: string) =>
+  Array.from(text).length * (isGoogleChirpVoice(voice) ? 30 : 4) / 1_000_000;
+
+const mixedVoices: Record<string, readonly [string, string]> = {
+  "wave-mix-B-D": ["he-IL-Wavenet-B", "en-US-Wavenet-D"],
+  "wave-mix-D-J": ["he-IL-Wavenet-D", "en-US-Wavenet-J"],
+  "chirp-mix-charon": ["he-IL-Chirp3-HD-Charon", "en-US-Chirp3-HD-Charon"],
+  "chirp-mix-orus": ["he-IL-Chirp3-HD-Orus", "en-US-Chirp3-HD-Orus"],
+};
+export const googleHebrewNoticeVoice = (voice: string) =>
+  voice.startsWith("he-") || Object.hasOwn(mixedVoices, voice) ? voice
+  : isGoogleChirpVoice(voice) ? "he-IL" + voice.slice(5) : "he-IL-Standard-B";
+
 export async function synthesizeGoogleStandard(
   request: typeof fetch, key: string, voice: string, text: string, signal: AbortSignal, speakingRate?: number,
 ): Promise<Uint8Array> {
-  if(voice==="wave-mix-B-D"||voice==="wave-mix-D-J"){
-    const [he,en]=voice==="wave-mix-B-D"?["he-IL-Wavenet-B","en-US-Wavenet-D"]:["he-IL-Wavenet-D","en-US-Wavenet-J"];
+  if(Object.hasOwn(mixedVoices, voice)){
+    const [he,en]=mixedVoices[voice];
     const runs=speechRuns(text);
     // Batch small independent language runs without changing their playback order.
     const parts:Uint8Array[]=[];
@@ -31,7 +61,10 @@ export async function synthesizeGoogleStandard(
     body: JSON.stringify({
       input: { text },
       voice: { name: voice, languageCode: voice.slice(0, 5) },
-      audioConfig: { audioEncoding: "LINEAR16", sampleRateHertz: 24000, speakingRate },
+      // https://docs.cloud.google.com/text-to-speech/docs/chirp3-hd:
+      // plain text, LINEAR16. Google's general voice overview and Chirp-specific
+      // documentation differ on pace control; omit it during this lab trial.
+      audioConfig: { audioEncoding: "LINEAR16", sampleRateHertz: 24000, ...(!isGoogleChirpVoice(voice) ? { speakingRate } : {}) },
     }),
   });
   if (!response.ok) throw new Error("google_tts_" + response.status);

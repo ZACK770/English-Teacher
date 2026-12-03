@@ -601,6 +601,24 @@ describe("isolated Technoline cascade", () => {
     }
   });
 
+  it("uses native Chirp voices and records the premium price in the 888 telephone cascade", async () => {
+    const text="שלום Hello!";
+    const {engine,requests}=fixture(true,false,undefined,0,undefined,sse({choices:[{delta:{content:text}}]}),undefined,{speech:"google",voice:"chirp-mix-charon",speed:1.2});
+    await engine.connect();
+    try {
+      engine.startGreeting(text);
+      const events=[];
+      for(let i=0;i<12;i++){const event=await engine.next();events.push(event);if(event.type==="turn_complete")break;}
+      expect(events).toContainEqual({type:"usage",usage:{cascade_tts_usd:Array.from(text).length*30/1_000_000}});
+      expect(requests.filter(r=>r.url.includes("texttospeech.googleapis.com")).map(r=>r.body)).toEqual([
+        {input:{text:"שלום "},voice:{name:"he-IL-Chirp3-HD-Charon",languageCode:"he-IL"},audioConfig:{audioEncoding:"LINEAR16",sampleRateHertz:24000}},
+        {input:{text:"Hello!"},voice:{name:"en-US-Chirp3-HD-Charon",languageCode:"en-US"},audioConfig:{audioEncoding:"LINEAR16",sampleRateHertz:24000}},
+      ]);
+      expect(events.some(event=>event.type==="audio")).toBe(true);
+      expect(requests.some(r=>r.url.includes("api.inworld.ai"))).toBe(false);
+    }finally{engine.close();}
+  });
+
   it("ignores short noises and separated bursts but accepts an early recognized word", async () => {
     const { engine, result } = fixture(false, true);
     await engine.connect();

@@ -6,7 +6,7 @@ import { ProgressStore } from "./progress";
 import { pilotLab } from "./pbx-pilot-lab";
 import { withRuntimeSettings } from "./runtime-settings";
 
-import { googleStandardVoices, synthesizeGoogleStandard } from "./pbx-pilot-google";
+import { googlePilotVoices, googleVoiceModel, isGoogleChirpVoice, synthesizeGoogleStandard } from "./pbx-pilot-google";
 import { fallbackVoicesInput, type FallbackVoice } from "./tts-fallback";
 import { cascadeForMix, managerMode, pilotActive, pilotCallEnv, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix, type VoiceMix } from "./voice-mix";
 
@@ -59,7 +59,7 @@ export class CallSession {
             transcription: { provider: "Soniox" },
             model: { provider: "OpenRouter", id: active.model },
             speech: active.speech === "google"
-              ? { provider: "Google Cloud Text-to-Speech", model: active.voice.includes("Wavenet")||active.voice.startsWith("wave-mix-")?"WaveNet":"Standard", voice: active.voice }
+              ? { provider: "Google Cloud Text-to-Speech", model: googleVoiceModel(active.voice), voice: active.voice }
               : active.speech==="soniox"?{provider:"Soniox",model:"tts-rt-v2",voice:active.voice}
               : { provider: "Inworld", model: active.inworldModel??"inworld-tts-2-flash", voice: active.voice },
           },
@@ -111,7 +111,7 @@ export class CallSession {
           if (!expected.success || JSON.stringify(resolveVoiceMix(expected.data)) !== JSON.stringify(target)) {
             return Response.json({ error: "טענו את התמהיל השמור ובדקו אותו לפני החלה." }, { status: 409, headers: settingsHeaders });
           }
-          if(target.speech==="soniox"||target.voice.startsWith("wave-mix-")||target.inworldModel==="inworld-tts-2"||(target.speechLanguage&&target.speechLanguage!=="auto"))return Response.json({error:"התמהיל הזה מיועד כרגע למעבדת 888. נבדוק אותו לפני פרסום לשלוחה 1."},{status:409,headers:settingsHeaders});
+          if(target.speech==="soniox"||target.voice.startsWith("wave-mix-")||isGoogleChirpVoice(target.voice)||target.inworldModel==="inworld-tts-2"||(target.speechLanguage&&target.speechLanguage!=="auto"))return Response.json({error:"התמהיל הזה מיועד כרגע למעבדת 888. נבדוק אותו לפני פרסום לשלוחה 1."},{status:409,headers:settingsHeaders});
           target.fallbackVoices = undefined;
         } else {
           const previous = await transaction.get<{ mix: VoiceMix | null }>(SCHOOL_PREVIOUS);
@@ -140,13 +140,13 @@ export class CallSession {
     if (key && (speech !== "google" || key.length > 256 || !/^[A-Za-z0-9_-]+$/.test(key))) {
       return Response.json({ error: "הדבק מפתח API תקין של Google Cloud בשדה מפתח Google לטלפון." }, { status: 400, headers: settingsHeaders });
     }
-    if (speech === "google" && !googleStandardVoices.some(voice => voice.id === body.voice)) {
-      return Response.json({ error: "בחר קול Google Standard מהרשימה." }, { status: 400, headers: settingsHeaders });
+    if (speech === "google" && !googlePilotVoices.some(voice => voice.id === body.voice)) {
+      return Response.json({ error: "בחר קול Google מהרשימה." }, { status: 400, headers: settingsHeaders });
     }
     if (key) {
       try {
         const voice = String(body.voice);
-        await synthesizeGoogleStandard((input, init) => fetch(input, init), key, voice, voice.startsWith("he-") ? "שלום" : "Hello", AbortSignal.timeout(8000));
+        await synthesizeGoogleStandard((input, init) => fetch(input, init), key, voice, voice.startsWith("chirp-mix-") ? "שלום, hello" : voice.startsWith("he-") ? "שלום" : "Hello", AbortSignal.timeout(8000));
       } catch (error) {
         const status = error instanceof Error ? /^google_tts_(\d+)$/.exec(error.message)?.[1] : undefined;
         return Response.json({ error: "בדיקת מפתח Google נכשלה" + (status ? " (HTTP " + status + ")" : "") +

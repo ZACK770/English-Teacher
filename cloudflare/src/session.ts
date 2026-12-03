@@ -12,6 +12,7 @@ import { callWithLessonSummary, canCallWithLessonSummary, lessonSummaryAudioText
 import { adultControls, controlsFromSettings, type TutorControls } from "./controls";
 import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, SCHOOL_TEACHER_SPEED, secureEqual, sha256Hex, withinBase } from "./env";
 import { GeminiLive, type ToolCall } from "./gemini";
+import { googleVoiceModel } from "./pbx-pilot-google";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "./cascade";
 import { googleFallbackSpeech, whisperTurn, workersAiReply } from "./cascade-fallback";
 import { coachMode, TranscriptCoach } from "./lesson-coach";
@@ -363,7 +364,7 @@ export class TutorSession {
       }
       await this.latency("session_started", this.cascadeConfig ? {
         model: this.cascadeConfig.model, voice: this.cascadeConfig.voice,
-        speech_model:this.cascadeConfig.inworldModel,speech_language:this.cascadeConfig.speechLanguage, speech: this.cascadeConfig.speech==="soniox"?"Soniox":this.cascadeConfig.googleKey ? (this.cascadeConfig.voice.includes("Wavenet")||this.cascadeConfig.voice.startsWith("wave-mix-")?"Google WaveNet":"Google Standard") : "Inworld",
+        speech_model:this.cascadeConfig.inworldModel,speech_language:this.cascadeConfig.speechLanguage, speech: this.cascadeConfig.speech==="soniox"?"Soniox":this.cascadeConfig.googleKey ? ("Google "+googleVoiceModel(this.cascadeConfig.voice)) : "Inworld",
         transcript_enabled: this.env.PBX_PILOT_CAPTURE === "1",
       } : {});
       const defaults = profileId === this.s.adultStudentId ? adultControls(this.s.storeTranscripts) : controlsFromSettings(this.s.storeTranscripts);
@@ -388,7 +389,7 @@ export class TutorSession {
           this.cascadeConfig = { ...selected, speed: Number(this.env.SCHOOL_TEACHER_SPEED) || SCHOOL_TEACHER_SPEED };
           this.schoolCascade = true;
           await this.latency("school_voice_selected", { model: selected.model, voice: selected.voice,
-            speech: selected.speech==="soniox"?"Soniox":selected.googleKey ? (selected.voice.includes("Wavenet")||selected.voice.startsWith("wave-mix-")?"Google WaveNet":"Google Standard") : "Inworld" });
+            speech: selected.speech==="soniox"?"Soniox":selected.googleKey ? ("Google "+googleVoiceModel(selected.voice)) : "Inworld" });
         }
         this.controls = { ...this.controls, store_transcripts: true };
       }

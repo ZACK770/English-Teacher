@@ -54,10 +54,10 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <p class="status">אותה טיוטה משמשת לדגימה, לשיחת המיקרופון ולשמירה לחיוג הבא ל־888.</p>
 <p class="status">מנוע תמלול: Soniox · מנוע שיחה: OpenRouter. שיחות המורה בשלוחות 1 ו־888 משתמשות בתמהיל Cascade. הפורטל מנוהל בנפרד.</p>
 <label for="model">מודל המורה</label><select id="model" disabled></select>
-<div class="line"><button type="button" class="secondary" id="preset-budget" disabled>חסכוני · WaveNet</button><button type="button" class="secondary" id="preset-balanced" disabled>מאוזן · Soniox</button><button type="button" class="secondary" id="preset-premium" disabled>פרימיום · Inworld TTS-2</button></div>
+<div class="line"><button type="button" class="secondary" id="preset-budget" disabled>חסכוני · WaveNet</button><button type="button" class="secondary" id="preset-balanced" disabled>מאוזן · Soniox</button><button type="button" class="secondary" id="preset-premium" disabled>פרימיום · Inworld TTS-2</button><button type="button" class="secondary" id="preset-chirp" disabled>Chirp 3 HD · דו־לשוני</button></div>
 <p class="muted">בחירת תמהיל ממלאת את הטופס בלבד. שמור ואז חייג 888.</p>
 <label for="speech">מנוע הקראה</label>
-<select id="speech" disabled><option value="inworld">Inworld</option><option value="google">Google Standard / WaveNet</option><option value="soniox">Soniox TTS</option></select>
+<select id="speech" disabled><option value="inworld">Inworld</option><option value="google">Google Standard / WaveNet / Chirp 3 HD</option><option value="soniox">Soniox TTS</option></select>
 <div id="phone-inworld" hidden><label for="phone-inworld-model">מודל Inworld לשיחה חיה</label><select id="phone-inworld-model"><option value="inworld-tts-2-flash">TTS-2 Flash</option><option value="inworld-tts-2">TTS-2 מלא</option></select>
 <label for="phone-inworld-language">שפת ההקראה</label><select id="phone-inworld-language"><option value="auto">אוטומטי</option><option value="he">עברית</option><option value="en">אנגלית</option><option value="mixed">דו־לשוני (TTS-2 מלא)</option></select></div>
 <label for="voice">קול</label><select id="voice" disabled></select>
@@ -65,6 +65,7 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <label for="phone-google-key">מפתח Google לטלפון</label>
 <input id="phone-google-key" type="password" autocomplete="off" placeholder="הדבק פעם אחת את מפתח Google Cloud">
 </div>
+<p id="chirp-note" class="muted" hidden>Chirp 3 HD · זמין רק ב־888 · אומדן $30 למיליון תווים · מהירות ברירת המחדל של הקול.</p>
 <label for="speed">מהירות הקראה · רגיל 1.0</label><input type="number" id="speed" min="0.5" max="1.5" step="0.05" disabled>
 <label for="temperature">טמפרטורת מודל · ריק משתמש בברירת המחדל</label><input type="number" id="temperature" min="0" max="2" step="0.05" disabled>
 <label for="languages">רמזי שפה לתמלול · למשל he, en · ריק יורש מהתבנית</label><input id="languages" dir="ltr" maxlength="48" disabled>
@@ -238,6 +239,7 @@ function options(id, entries, selected) {
   if (selected && !entries.some(item => item.id === selected)) $(id).add(new Option(selected + ' · הגדרה שמורה', selected));
   if (selected) $(id).value = selected;
 }
+const isChirpVoice = voice => voice.includes("-Chirp3-HD-") || voice.startsWith("chirp-mix-");
 function fallbackEditor(panel, initial, save) {
   panel.querySelector('.fallback-editor')?.remove();
   const list = [...(initial ?? [])];
@@ -251,7 +253,7 @@ function fallbackEditor(panel, initial, save) {
   voice.setAttribute('aria-label','קול גיבוי חדש');
   const choices = [
     ...sonioxVoices.map(voice => ({provider:'soniox',voice,label:'Soniox · '+voice})),
-    ...catalog.voices.google.map(item => ({provider:'google',voice:item.id,label:'Google · '+item.name})),
+    ...catalog.voices.google.filter(item => !isChirpVoice(item.id)).map(item => ({provider:'google',voice:item.id,label:'Google · '+item.name})),
   ];
   voice.replaceChildren(...choices.map((item, i) => new Option(item.label, String(i))));
   const same = (a,b) => a.provider === b.provider && a.voice === b.voice;
@@ -303,9 +305,15 @@ function englishFallbackEditors() {
   fallbackEditor($('school-panel'), version.productionFallbackVoices, save('fallbacks'));
   fallbackEditor($('english-settings-panel'), version.active.fallbackVoices, save('pilot-fallbacks'));
 }
+function showChirpNote() {
+  const chirp = $('speech').value === 'google' && isChirpVoice($('voice').value);
+  $('chirp-note').hidden = !chirp;
+  $('speed').disabled = chirp || !version;
+}
 function phoneVoices(selected) {
   const speech = $('speech').value;
   options('voice', catalog.voices[speech], selected);
+  showChirpNote();
   $('phone-google').hidden = speech !== 'google';
   $('phone-inworld').hidden=speech!=='inworld';
   $('phone-google-key').placeholder = version.googleConfigured ? 'מפתח כבר שמור · השאר ריק כדי להשתמש בו' : 'הדבק פעם אחת את מפתח Google Cloud';
@@ -314,7 +322,7 @@ function mixText(mix) {
   const tuning = mix.tuning ?? tuningDefaults;
   return [
     'Soniox + OpenRouter + ' + (mix.speech === 'google' ? 'Google' : mix.speech==='soniox' ? 'Soniox TTS' : 'Inworld '+(mix.inworldModel||'inworld-tts-2-flash')+' / '+(mix.speechLanguage||'auto')),
-    mix.model + ' / ' + mix.voice, 'מהירות ' + mix.speed,
+    mix.model + ' / ' + mix.voice, 'מהירות ' + (mix.speech === 'google' && isChirpVoice(mix.voice) ? 'ברירת הספק' : mix.speed),
     'טמפרטורה ' + (mix.temperature ?? 'מהתבנית / ספק'),
     'רמזי שפה ' + (mix.languages?.length ? mix.languages.join(', ') : 'מהתבנית / עברית ואנגלית'),
     'קטיעה ' + mix.interruption, 'סוף תור ' + (mix.endpointMs ? mix.endpointMs + ' ms' : 'מהתבנית'),
@@ -359,7 +367,8 @@ function applySettings(result) {
   $('temperature').value = result.active.temperature ?? '';
   $('languages').value = (result.active.languages ?? []).join(', ');
   setTuning(result.active.tuning); enableTuning();
-  for (const id of ['model','speech','voice','interruption','endpoint','speed','temperature','languages','capture','coach','semantic','save','export','trial-toggle','preset-budget','preset-balanced','preset-premium']) $(id).disabled = false;
+  for (const id of ['model','speech','voice','interruption','endpoint','speed','temperature','languages','capture','coach','semantic','save','export','trial-toggle','preset-budget','preset-balanced','preset-premium','preset-chirp']) $(id).disabled = false;
+  showChirpNote();
   $('rollback').disabled = !result.previous;
   showSchool();
 }
@@ -395,7 +404,7 @@ async function presentAudio(data,audioId,linkId,statusId){
   const ready=new Promise((resolve,reject)=>{const cleanup=()=>{clearTimeout(timer);audio.removeEventListener('loadedmetadata',ok);audio.removeEventListener('error',fail);};const ok=()=>{cleanup();resolve();};const fail=()=>{cleanup();reject(new Error('הדפדפן לא הצליח לפענח את השמע. ניתן להוריד את הקובץ.'));};const timer=setTimeout(fail,7000);audio.addEventListener('loadedmetadata',ok,{once:true});audio.addEventListener('error',fail,{once:true});});
   audio.src=url;audio.load();await ready;
   const duration=Number.isFinite(audio.duration)?audio.duration:data.durationSeconds;
-  write(statusId,'שמע מוכן · '+(duration?duration.toFixed(1)+' שניות · ':'')+data.ms+' ms · לחץ על נגן או הורד את הקובץ');
+  write(statusId,'שמע מוכן · '+(duration?duration.toFixed(1)+' שניות · ':'')+data.ms+' ms'+(typeof data.estimatedCostUsd==='number'?' · אומדן $'+data.estimatedCostUsd.toFixed(6):'')+' · לחץ על נגן או הורד את הקובץ');
   try{await audio.play();}catch{ /* Safari/Chrome may require a second deliberate click. */ }
 }
 async function preview() {
@@ -592,6 +601,7 @@ $('download-handoff').onclick = () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 };
+$('voice').addEventListener('change', showChirpNote);
 $('speech').onchange = () => {
   phoneVoices($('speech').value === (version.active.speech || 'inworld') ? version.active.voice : undefined);
   showSchoolDraft();
@@ -634,6 +644,7 @@ function applyPreset(model,speech,voice,ttsModel='inworld-tts-2-flash',language=
 $('preset-budget').onclick=()=>applyPreset('google/gemini-3.1-flash-lite','google','wave-mix-B-D');
 $('preset-balanced').onclick=()=>applyPreset('google/gemini-3.1-flash-lite','soniox','Adrian');
 $('preset-premium').onclick=()=>applyPreset('google/gemini-3-flash-preview','inworld','Amos','inworld-tts-2','mixed');
+$('preset-chirp').onclick=()=>applyPreset('google/gemini-3-flash-preview','google','chirp-mix-charon');
 $('save').onclick = () => save(false);
 $('rollback').onclick = () => save(true);
 $('calls').onchange = refresh;
@@ -647,7 +658,7 @@ function renderCards(){const channels=[{id:'1',name:'שלוחה 1',desc:'המו�
 async function loadChannels(){try{const data=await api('channels');registry=data.channels;renderCards();}catch(error){write('channel-status',error.message);}}
 function openTab(tab){activeTab=tab;const panels=['channel-live-panel','channel-connect-panel','channel-teacher-panel','channel-preview-panel','channel-calls-panel','english-settings-panel','school-panel','english-preview-panel','english-calls-panel'];for(const id of panels)$(id).hidden=true;const map=independent()?{live:'channel-live-panel',connection:'channel-connect-panel',settings:'channel-teacher-panel',preview:'channel-preview-panel',calls:'channel-calls-panel'}:activeChannel==='1'?{settings:'school-panel'}:{settings:'english-settings-panel',preview:'english-preview-panel',calls:'english-calls-panel'};if(map[tab])$(map[tab]).hidden=false;for(const b of $('channel-tabs').querySelectorAll('button'))b.setAttribute('aria-selected',String(b.dataset.tab===tab));if(tab==='live'&&independent())loadLiveChannel();if(tab==='calls'){if(independent())loadChannelCalls();else refresh();}}
 function selectChannel(id){clearLiveAudio();liveSignature='';activeChannel=id;if(independent())currentChannel=id;renderCards();$('yiddish-panel').hidden=!independent();$('english-layout').hidden=independent();const name=independent()?registry.find(c=>c.id===id)?.name||id:'שלוחה '+id;write('active-channel-title',name);write('active-channel-description',independent()?'ערוץ Cascade · ספקים עצמאיים':id==='888'?'סביבת ניסוי · לא משנה את המורה הפעיל':'המורה הפעיל באנגלית · שינוי תמהיל מפורש בלבד');const tabs=independent()?[['live','לייב · אבחון'],['connection','חיבור'],['settings','הגדרות מורה'],['preview','בדיקת דפדפן'],['calls','שיחות']]:id==='888'?[['settings','הגדרות מורה'],['preview','בדיקת דפדפן'],['calls','שיחות']]:[['settings','הגדרות מורה']];$('channel-tabs').replaceChildren(...tabs.map(([key,label])=>{const b=document.createElement('button');b.textContent=label;b.dataset.tab=key;b.onclick=()=>openTab(key);return b;}));openTab(tabs[0][0]);if(independent()){resetAudio('channel-audio','channel-download');write('yiddish-status','');loadYiddish();}}
-function updateChannelVoices(test=false,selected){const mode=$(test?'channel-test-speech':'channel-speech').value;options(test?'channel-test-voice':'yiddish-voice',catalog.voices[mode],selected);if(!test)$('channel-inworld-options').hidden=mode!=='inworld';}
+function updateChannelVoices(test=false,selected){const mode=$(test?'channel-test-speech':'channel-speech').value;options(test?'channel-test-voice':'yiddish-voice',catalog.voices[mode].filter(v=>mode!=='google'||!isChirpVoice(v.id)),selected);if(!test)$('channel-inworld-options').hidden=mode!=='inworld';}
 $('channel-speech').onchange=()=>updateChannelVoices();$('channel-test-speech').onchange=()=>updateChannelVoices(true);
 function showChannelSettings(settings){channelSettings=settings;$('channel-speech').value=$('channel-test-speech').value=settings.speech||'yiddish';updateChannelVoices(false,settings.voice);updateChannelVoices(true,settings.voice);$('channel-inworld-language').value=settings.speechLanguage||'auto';$('channel-inworld-model').value=settings.inworldModel||'inworld-tts-2-flash';$('yiddish-model').value=settings.model;$('channel-stt').value=settings.stt||'yiddish-tools';$('channel-interruption').value=settings.interruption||'adaptive';$('channel-endpoint').value=String(settings.endpointMs||700);$('channel-capture').checked=settings.capture!==false;$('live-capture').checked=settings.capture!==false;$('live-compare').checked=settings.compareStt===true;$('live-audio-opt').checked=settings.diagnosticAudio===true;$('live-options-save').disabled=false;for(const key of tuningKeys){$('channel-'+key).value=settings.tuning?.[key]??tuningDefaults[key];showChannelTuning(key);}$('channel-rollback').disabled=!settings.previousAvailable;$('yiddish-prompt').value=settings.prompt;$('yiddish-greeting').value=settings.greeting;$('yiddish-wss').value=settings.wss;for(const id of ['yiddish-channel-token','yiddish-speech-key','yiddish-model-key','channel-inworld-key','channel-google-key'])$(id).value='';$('yiddish-channel-token').placeholder=settings.tokenConfigured?'✓ טוקן שמור · ריק לשמירתו':'הזן מזהה ערוץ';$('yiddish-speech-key').placeholder=settings.speechKeySaved?'✓ מפתח שמור · ריק לשמירתו':'הדבק כאן מפתח Yiddish Tools';$('yiddish-model-key').placeholder=settings.modelKeySaved?'✓ מפתח שמור · ריק לשמירתו':'אופציונלי · מפתח השרת';$('channel-inworld-key').placeholder=settings.inworldKeySaved?'✓ מפתח שמור':'אופציונלי · מפתח השרת';$('channel-google-key').placeholder=settings.googleKeySaved?'✓ מפתח שמור':'הזן מפתח אם נדרש';$('yiddish-save').disabled=$('channel-connect-save').disabled=false;write('channel-connect-status',(settings.speechKeySaved?'מפתח Yiddish Tools שנשמר בערוץ':'מפתח ערוץ טרם נשמר · הזן את המפתח כאן')+(settings.tokenConfigured?' · טוקן מוגדר':' · טוקן חסר')+(settings.lastError?' · תקלה אחרונה: '+settings.lastError:''));}
 async function loadYiddish(){const id=currentChannel;$('channel-teacher-panel').querySelector('.fallback-editor')?.remove();$('yiddish-save').disabled=$('channel-connect-save').disabled=true;try{const settings=await api(channelApi('settings'));if(activeChannel===id){showChannelSettings(settings);showChannelFallbacks(settings);}}catch(error){write('channel-connect-status',error.message);}}

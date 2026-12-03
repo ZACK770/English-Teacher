@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { b64encode, wav } from "../src/audio";
 import type { Env } from "../src/env";
 import pilot, { CallSession } from "../src/pbx-pilot-entry";
 import { TutorSession } from "../src/session";
@@ -30,6 +31,7 @@ describe("pilot voice lab", () => {
     expect(() => new Function(html.match(/<script>([\s\S]*?)<\/script>/)![1])).not.toThrow();
     expect(html).toContain('<select id="voice"');
     expect(html).toContain('Google Standard');
+    expect(html).toContain('Google Standard / WaveNet / Chirp 3 HD');
     expect(html).toContain('<option value="ydd">');
     expect(html).toContain('<option value="inworld-tts-2">');
     expect(html).toContain('id="english-settings-panel"');
@@ -70,6 +72,40 @@ describe("pilot voice lab", () => {
     expect((await response.json() as any).models.map((m: any) => m.id)).toEqual(expect.arrayContaining([
       "google/gemini-2.5-flash", "google/gemini-3-flash-preview", "openai/gpt-4.1-mini",
     ]));
+  });
+
+  it("lists and previews native Chirp in the lab but rejects school promotion and fallback", async () => {
+    const values=new Map<string,unknown>();
+    const storage={
+      get:async(key:string)=>values.get(key),put:async(key:string,value:unknown)=>{values.set(key,value);},
+      transaction:async<T>(fn:(tx:unknown)=>Promise<T>)=>fn(storage),
+    };
+    const env={...environment(),PBX_PILOT_ADMIN_TOKEN:"test-admin",PBX_PILOT_SONIOX_KEY:"test-stt",
+      PBX_PILOT_OPENROUTER_KEY:"test-brain",PBX_PILOT_GOOGLE_TTS_KEY:"test-google"};
+    const requests:any[]=[];
+    vi.stubGlobal("fetch",vi.fn(async(url:string,init:RequestInit)=>{
+      if(url.endsWith("/models"))return new Response(null,{status:503});
+      requests.push(JSON.parse(String(init.body)));
+      return Response.json({audioContent:b64encode(wav(Uint8Array.of(1,0,2,0),24000))});
+    }));
+    const catalog=await pilot.fetch(new Request(base+"/catalog",{headers:{Cookie:cookie}}),env);
+    expect((await catalog.json() as any).voices.google.map((v:any)=>v.id)).toEqual(expect.arrayContaining(["he-IL-Chirp3-HD-Charon","en-US-Chirp3-HD-Orus","chirp-mix-orus"]));
+    const session=new CallSession({storage} as unknown as DurableObjectState,env);
+    const headers={Authorization:"Bearer test-admin"};
+    const voice="chirp-mix-orus",model="google/gemini-3-flash-preview",text="שלום Hello!";
+    const preview=await session.fetch(new Request(base+"/preview",{method:"POST",headers,body:JSON.stringify({mode:"google",voice,text,speed:1.1})}));
+    expect(preview.status).toBe(200);
+    expect(await preview.json()).toMatchObject({mime:"audio/wav",characters:Array.from(text).length,estimatedCostUsd:Array.from(text).length*30/1_000_000});
+    expect(requests.map(r=>r.voice.name)).toEqual(["he-IL-Chirp3-HD-Orus","en-US-Chirp3-HD-Orus"]);
+    expect(requests.every(r=>!Object.hasOwn(r.audioConfig,"speakingRate"))).toBe(true);
+    const mix={model,voice,speech:"google"};
+    const settings=(body:object)=>session.fetch(new Request(origin+"/v1/admin/pilot/settings",{method:"PUT",headers,body:JSON.stringify(body)}));
+    const saved=await settings(mix);
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({active:{voice,speech:"google"}});
+    expect((await settings({production:"cascade",expectedMix:mix})).status).toBe(409);
+    expect((await settings({production:"fallbacks",fallbackVoices:[{provider:"google",voice}]})).status).toBe(400);
+    expect((await settings({production:"pilot-fallbacks",fallbackVoices:[{provider:"google",voice}]})).status).toBe(400);
   });
 
   it("uses an owner session to read actual pilot history", async () => {
