@@ -3287,3 +3287,32 @@ describe("Technoline caller-ID login", () => {
     expect(await b.customerForPhone("0500000003")).toBeNull();
   });
 });
+
+it("uses a persisted voice plan in a normal web text turn and its next text plan in a compatible voice lesson", async()=>{
+  const {persistNextPreparation}=await import("../src/next-lesson-prep");
+  const bot=(await progress.getBot("student"))!;
+  const base=controlsFromSettings(false);
+  await b.savePreference("learner-a",{topic:"property",level:"beginner",learning_load:"light",trial_setup:"selected"});
+  const voice=await applyLearnerControls(b,"learner-a",bot,base,undefined,"phone",false,undefined,{mode:"consume",course:true});
+  const learning=new LearningStore(env.DB);
+  await b.registerWebCall("voice-prep-source","learner-a","student");
+  await learning.begin("learner-a","voice-prep-source",voice.lesson!);
+  await progress.saveSession({student_id:"learner-a",call_id:"voice-prep-source",started_at:new Date(Date.now()-120_000),learner_turns:3,tutor_turns:3,observations:[],transcript:null,summary:{summary_he:"",success_he:"",next_step_he:"",points:0},usage:{input_text_tokens:0,input_audio_tokens:0,output_text_tokens:0,output_audio_tokens:0,thoughts_tokens:0,estimated_cost_usd:0,cost_basis:"test"},model:"test"});
+  const prepared=(await applyLearnerControls(b,"learner-a",bot,base,undefined,"phone",false,undefined,{mode:"plan",course:true})).lesson!.next_preparation!;
+  expect(await persistNextPreparation(env.DB,"learner-a","voice-prep-source",prepared)).toBe(true);
+  vi.spyOn(GeminiLive.prototype,"connect").mockResolvedValue(undefined);
+  vi.spyOn(GeminiLive.prototype,"startGreeting").mockImplementation(()=>{});
+  vi.spyOn(GeminiLive.prototype,"close").mockImplementation(()=>{});
+  vi.spyOn(GeminiLive.prototype,"next").mockResolvedValueOnce({type:"transcript",role:"tutor",text:"What is the monthly rent?"}).mockResolvedValueOnce({type:"turn_complete"}).mockResolvedValue({type:"closed"});
+  const response=await request("/v1/bots/student/turn",tokenA,{text:"I want to rent a home."});
+  expect(response.status).toBe(200);
+  const callId=(await response.json() as any).call_id;
+  const stored=JSON.parse(String(db.sql.prepare("SELECT plan_json FROM learning_lessons WHERE call_id=?").get(callId)!.plan_json));
+  expect(stored.prepared_from.source_call_id).toBe("voice-prep-source");
+  expect(stored.vocabulary.map((t:any)=>t.id)).toEqual(prepared.target_ids.slice(0,3));
+  expect(stored.next_preparation).toBeTruthy();
+  const nextVoice=await applyLearnerControls(b,"learner-a",bot,base,undefined,"phone",false,undefined,{mode:"consume",course:true});
+  expect(nextVoice.lesson?.prepared_from?.source_call_id).toBe(callId);
+  expect(nextVoice.lesson?.vocabulary.map(t=>t.id)).toEqual(stored.next_preparation.target_ids);
+  expect(nextVoice.opening_message).toContain("property");
+});
