@@ -92,6 +92,7 @@ export interface Env {
   TEST_TEACHER_BEARER_SECRET?: string;
   QA_PHONE_TRIAL_CALLER?: string;
   TLIVR_SYSTEM_API_KEY?: string;
+  NATIVE_SERVICE_VOICEMAIL_RECONCILE?: string; // off unless verified native recording intake is separately approved
   TLIVR_CALLBACK_EXTENSION_ID?: string;
   TLIVR_CALLBACK_SECRET?: string;
   TLIVR_CALLBACK_BODY_SECRET?: string;

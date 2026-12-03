@@ -3413,3 +3413,24 @@ it("uses a persisted voice plan in a normal web text turn and its next text plan
   expect(nextVoice.lesson?.vocabulary.map(t=>t.id)).toEqual(stored.next_preparation.target_ids);
   expect(nextVoice.opening_message).toContain("property");
 });
+
+it("stages native same-folder voicemail intake idempotently without new contacts or outreach",async()=>{
+  const {reconcileNativeServiceVoicemail}=await import("../src/native-voicemail-reconcile");
+  const folder={id:18367,belowExtension:10996,extension:"1",type:"record",trash:0,disabled:0,settings:{target:"here",hangupSave:"yes",recSendEmail:"no"}};
+  const row=(id:number,phone:string)=>({id,ivrName:"native-"+id,belowExtension:18367,trash:0,disabled:0,time:"1796000000",details:{phone,callId:"native-test-"+id,duration:"5"}});
+  const mock=vi.fn(async (url:string)=>{
+    const p=new URL(url).searchParams;
+    expect(p.get("extensionId")).toBe("18367");
+    return Response.json(p.get("action")==="folderSettings"?folder:[row(1,"0500000001"),row(2,"0500000999"),{...row(3,"0500000001"),belowExtension:10996}]);
+  });
+  vi.stubGlobal("fetch",mock);
+  Object.assign(env,{NATIVE_SERVICE_VOICEMAIL_RECONCILE:"on",TLIVR_SYSTEM_API_KEY:"test-pbx",VOICEMAIL_AUDIO:{}});
+  const original=(await b.list("customers")).length;
+  expect(await reconcileNativeServiceVoicemail(env)).toMatchObject({enabled:true,queued:2,invalid:1});
+  expect(await reconcileNativeServiceVoicemail(env)).toMatchObject({enabled:true,queued:0,invalid:1});
+  const rows=db.sql.prepare("SELECT file_id,customer_id,status FROM ivr_voicemails ORDER BY file_id").all();
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toMatchObject({file_id:"native-1",customer_id:"learner-a",status:"pending"});
+  expect(rows[1]).toMatchObject({file_id:"native-2",customer_id:expect.stringMatching(/^native-unlinked-/),status:"pending"});
+  expect((await b.list("customers")).length).toBe(original);
+});
