@@ -2,6 +2,19 @@ import type { IVRResponse } from "./pbx";
 import { noticeFile, type PhoneNotice } from "./phone-notice";
 import { HANUKKAH_AD, HANUKKAH_DETAILS, HANUKKAH_INSTALLMENTS, MONTH_AD, MONTH_DETAILS, PROMOTION_SUCCESS, YIDDISH_NOTICE } from "./phone-promotion-copy";
 
+// These exact recordings are staged for the owner's listening review only.
+// Keep this gate false and the PR unmerged/unpublished until explicit approval
+// of the matching review hashes. Dynamic voice-session receipts are assets only.
+export const FAQ_DRAFT_RECORDINGS_ENABLED = false;
+const faqDraftRecordings = new Map<string, string>([
+  ["לפרטים נוספים על החבילות והתנאים הקישו שבע.", "faq-sales-prompt.wav"],
+  ["למידע על המסלולים ותכולתם הקישו אחת. על התשלום והחידוש הקישו שתיים. לבירור וביטול מנוי, או לשירות לקוחות, הקישו שלוש. לחזרה לתפריט החבילות הקישו אפס.", "faq-menu.wav"],
+  ["לחזרה לתפריט המידע הקישו אפס. לשירות לקוחות הקישו תשע.", "faq-return.wav"],
+]);
+export function faqDraftRecordingForText(text: string): string | undefined {
+  return faqDraftRecordings.get(text.trim());
+}
+
 const recordings = new Map<string, string>([
   [MONTH_AD, "call-month-ad-isaac-1796040983124.wav"],
   [MONTH_DETAILS, "call-month-details-4f5abbbaf53c.wav"],
@@ -26,7 +39,8 @@ export function withRecordedAudio(result: IVRResponse, publicBaseUrl?: string): 
   if (!publicBaseUrl || !Array.isArray(result.files)) return result;
   const base = publicBaseUrl.replace(/\/$/, "");
   result.files = result.files.map((file: { text?: string }) => {
-    const name = file.text && recordings.get(file.text.trim());
+    const name = file.text && (recordings.get(file.text.trim()) ??
+      (FAQ_DRAFT_RECORDINGS_ENABLED ? faqDraftRecordingForText(file.text) : undefined));
     return name ? { fileLink: `${base}/brand/phone/${name}`, fileName: name.replace(/\.wav$/, "") } : file;
   });
   return result;
