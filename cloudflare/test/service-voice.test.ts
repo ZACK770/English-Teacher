@@ -59,7 +59,7 @@ describe("dedicated inbound information and service admission",()=>{
   const opts=await callback("options","map-options",{PBXextensionPath:"/2"});expect(opts.enabledKeys).toBe("0,1,2,3,4,5");expect(opts.files).toEqual([menuRecording("ivr-approved-personal","https://example.test")]);
   const quota=await callback("quota","map-quota",{PBXextensionPath:"/88"});expect(quota.enabledKeys).toBe("0,1,4");expect(quota.files).toEqual([menuRecording("ivr-quota-no-lesson", "https://example.test")]);
   expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"4"})).toMatchObject({goTo:"/4"});
-  expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"2"})).toMatchObject({type:"simpleMenu",enabledKeys:"0,1,4",removeParams:["isaacQuota"]});
+  expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"2"})).toMatchObject({type:"simpleMenu",enabledKeys:"0,1,4"});
  });
  it("retains existing voicemail recording at /4 and provides service conversation on key 2",async()=>{
   expect(await callback("service","vm")).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1,2",files:[menuRecording("ivr-approved-service","https://example.test")]});

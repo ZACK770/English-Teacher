@@ -83,7 +83,8 @@ function quotaResponse(p: Record<string, string>, base: string, paymentBlocked: 
   const target = choice === "0" ? "" : choice === "4" ? "/4" : choice === "1" && paymentBlocked === false ? "/3" : null;
   if (target !== null) return { type: "goTo", goTo: extensionPath(base, target), removeParams: REMOVE };
   const content = paymentBlocked === null ? "לא ניתן לאמת כרגע את מצב הגישה. לתמיכה הקישו ארבע. לתפריט הראשי הקישו אפס." : paymentBlocked ? QUOTA_PAYMENT_BLOCKED : QUOTA_NO_LESSON;
-  return { ...menu("isaacQuota", content, paymentBlocked === false ? "0,1,4" : "0,4"), removeParams: ["isaacQuota"] };
+  // Do not remove the DTMF field while the provider is offering it.
+  return menu("isaacQuota", content, paymentBlocked === false ? "0,1,4" : "0,4");
 }
 
 export function ivrResponse(route: string, p: Record<string, string>, copy: IVRCopy, base: string): IVRResponse {

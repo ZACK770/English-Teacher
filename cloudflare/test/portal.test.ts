@@ -638,7 +638,7 @@ it("serves root options, mode and bots routes and a quota menu with no exhausted
   // A stale saved quota copy does not authorize replay of the old native
   // trial-only clip or announce a route back to an exhausted lesson.
   await b.putSetting("ivr-copy", { quota: "שיעורי הניסיון הסתיימו. ללמידה הקישו 2." });
-  const quota = { type: "simpleMenu", name: "isaacQuota", enabledKeys: "0,1,4", removeParams: ["isaacQuota"],
+  const quota = { type: "simpleMenu", name: "isaacQuota", enabledKeys: "0,1,4",
     times: 2, timeout: 7, errorReturn: "ERROR", post: true, files: [menuRecording("ivr-quota-no-lesson", "https://x")] };
   expect(await call("quota", QUOTA_EXTENSION_PATH)).toMatchObject(quota);
   expect(await call("quota", QUOTA_EXTENSION_PATH, "&isaacQuota=1")).toMatchObject({ goTo: "/3" });
@@ -862,7 +862,7 @@ it("keeps payment-blocked quota callbacks in 0/4 only, including stale keys afte
   const call = (extra = "") => handleCallback(new Request("https://x/v1/technoline/ivr/quota?key=cb&PBXcallId=declined&PBXnum=0765673575&PBXextensionPath=%2F88&PBXphone=0500000001" + extra), pbxEnv, settings(pbxEnv), "quota");
   expect(await call()).toMatchObject({ type: "simpleMenu", enabledKeys: "0,1,4" });
   blocked.mockResolvedValue(true);
-  const onlySupport = { type: "simpleMenu", enabledKeys: "0,4", removeParams: ["isaacQuota"],
+  const onlySupport = { type: "simpleMenu", enabledKeys: "0,4",
     files: [menuRecording("ivr-payment-blocked", "https://x")] };
   expect(await call()).toMatchObject(onlySupport);
   for (const key of ["1", "2", "7"]) expect(await call("&isaacQuota=" + key)).toMatchObject(onlySupport);
