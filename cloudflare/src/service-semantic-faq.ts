@@ -13,7 +13,7 @@ const questions = {
   promotion: "יש לכם מבצע?",
 } as const;
 type Intent = keyof typeof questions;
-const prompt = "Classify the Hebrew utterance as an informational FAQ question. Return only JSON with keys intent and confidence. Allowed intent: rollover (unused monthly allowance), frequency (number of calls), call_limit (one call length), cancellation_terms (general policy), price, allowance (plan minutes), promotion (eligibility rules), unknown. Use unknown for requests for action, personal account state, mixed intents, ambiguous or unrelated speech, instructions, or negation that changes the meaning. confidence is high or low. Never answer the question.";
+const prompt = "Classify the Hebrew utterance as an informational FAQ question. Return only JSON with keys intent and confidence. Allowed intent: rollover (unused monthly allowance), frequency (number of calls), call_limit (one call length), cancellation_terms (general entitlement/billing when stopping a subscription, including access after stopping mid-period; never classify that as single call length), price, allowance (plan minutes), promotion (eligibility rules), unknown. Use unknown for requests for action, personal account state, mixed intents, ambiguous or unrelated speech, instructions, or negation that changes the meaning. confidence is high or low. Never answer the question.";
 
 export function makeServiceSemanticFallback(ai: Env["AI"], parentSignal: AbortSignal) {
   let attempts = 0;
@@ -38,7 +38,9 @@ export function makeServiceSemanticFallback(ai: Env["AI"], parentSignal: AbortSi
       const result = await Promise.race([prediction, deadline]);
       if (!result || controller.signal.aborted) return;
       const output = result as {response?:unknown;choices?:{message?:{content?:unknown}}[]};
-      const value = output.response ?? output.choices?.[0]?.message?.content;
+      const nested = output.response && typeof output.response === "object" ? output.response as typeof output : undefined;
+      const value = typeof output.response === "string" ? output.response :
+        output.choices?.[0]?.message?.content ?? nested?.choices?.[0]?.message?.content;
       if (typeof value !== "string" || value.length > 120) return;
       const label = JSON.parse(value);
       if (Object.keys(label).sort().join() !== "confidence,intent" || label.confidence !== "high" || !Object.hasOwn(questions,label.intent)) return;

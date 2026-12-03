@@ -9,10 +9,12 @@ const catalog = (minutes = 180, available = false) => schoolFaqCatalog([
 describe("spoken service policy", () => {
   it("recognizes paraphrases, including a negative, without performing any account action", () => {
     for (const question of ["אם לא ניצלתי את כל הזמן, הוא נשאר לי לחודש שאחרי?", "הדקות נגררות קדימה?", "היתרה לא מצטברת?"]) {
-      expect(servicePolicyReply(question, catalog())).toContain("אינן עוברות");
+      expect(servicePolicyReply(question, catalog())).toContain("לבדוק את תוקף הדקות");
+      expect(servicePolicyReply(question, catalog(), undefined, {cycleExpiry:true,timelyCancellation:false})).toContain("אינן עוברות");
     }
+    expect(servicePolicyReply("כשאני מפסיק באמצע התקופה עד מתי הקו פתוח לי?", catalog())).toContain("מועד סיום הגישה");
     expect(servicePolicyReply("אני לא רוצה לבטל", catalog())).toBeUndefined();
-    expect(servicePolicyReply("אחרי שביטלתי מתי יפסיקו לחייב?", catalog())).toContain("מצב החיוב");
+    expect(servicePolicyReply("אחרי שביטלתי מתי יפסיקו לחייב?", catalog())).toContain("לאמת את עצירת החידוש");
   });
   it("uses the current catalog on compound questions and asks when the referenced plan is ambiguous", () => {
     expect(servicePolicyReply("אני יכול לחייג פעמיים ביום?", catalog())).toContain("איזה מסלול");

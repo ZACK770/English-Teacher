@@ -3,11 +3,13 @@ import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 // Approved policy subset from the owner's service FAQ (3 December 2026).
 // Prices, availability and individual balances are never stored in this file.
 // Source: https://docs.google.com/document/d/1yEnSgB3-3Bx3MuvtSZhvq-E9CvN8YNxCxj9rWTEzAtY/edit
+// These switches stay closed until end-to-end billing verification, including outstanding legacy grants.
+const billingReadiness = { cycleExpiry: false, timelyCancellation: false };
 const monthlyReset = "בסוף כל תקופת מנוי חודשית יתרת דקות המנוי מתאפסת. דקות שלא נוצלו אינן עוברות לחודש הבא.";
 const cancellation = "לפי תנאי המנוי, בקשת ביטול שנקלטה לפני החיוב הבא עוצרת את החידוש. אפשר להמשיך ללמוד עד סוף התקופה ששולמה. כדי לדעת מה קרה במנוי שלכם צריך לבדוק את הבקשה ואת מצב החיוב.";
 const personalBalance = "כדי לברר כמה דקות נשארו לכם צריך לבדוק את נתוני המנוי האישי.";
 
-export function servicePolicyReply(raw: string, faq: SchoolFaq, planName?: string): string | undefined {
+export function servicePolicyReply(raw: string, faq: SchoolFaq, planName?: string, readiness = billingReadiness): string | undefined {
   const text = raw.normalize("NFKC").replace(/[\u0591-\u05bd\u05bf-\u05c7]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
   if (!text) return;
   const plan = faq.plans.find(item => item.name === planName);
@@ -17,7 +19,8 @@ export function servicePolicyReply(raw: string, faq: SchoolFaq, planName?: strin
   const frequency = /כמה (?:שיחות|פעמים|אימונים|שיעורים)|(?:הגבלה|מגבלה|מוגבל).{0,20}(?:מספר|כמות) (?:השיחות|האימונים)|(?:לחייג|להתקשר|להתאמן|לתרגל) (?:שוב ושוב|כמה (?:שארצה|שאני רוצה)|יותר מפעם|פעמיים)|(?:שתי|שלוש) שיחות ביום/.test(text);
   const callLimit = /(?:שיחה אחת|שיחה בודדת|לכל שיחה|בכל שיחה|לשיחה|שיחה אחת ברצף).{0,30}(?:דקות|זמן|תקרה|הגבלה)|(?:תקרת|אורך|משך|ארוכה|כמה דקות).{0,24}(?:לשיחה|שיחה אחת|כל שיחה)|(?:עשר|10) דקות (?:בכל |ל)?שיחה/.test(text);
   const cancelTerms = /(?:ביטול|ביטלתי|מבטל|אבקש לבטל|אבטל|להפסיק את המנוי|בקשת הביטול).{0,65}(?:חיוב|גישה|ללמוד|לתרגל|תקופה|סוף|מתי|להשתמש|יחייבו)|(?:יחייבו|גישה|ממשיך|אפשר ללמוד|אפשר לתרגל|מה קורה|מה יקרה).{0,50}(?:אבקש לבטל|אביטל|אבטל|ביטול|ביטלתי|מבטל)|(?:לא תחייבו|לא יחייבו) אותי בחודש הבא/.test(text);
-  if (cancelTerms) answers.push(cancellation);
+  const stopMidPeriod = /(?:מפסיק|אפסיק|מסיים|אסיים|עוזב|אעזוב).{0,35}(?:תקופה|חודש|מנוי).{0,45}(?:עד מתי|גישה|פתוח|לתרגל|להשתמש|חיוב)/.test(text);
+  if (cancelTerms || stopMidPeriod) answers.push(readiness.timelyCancellation ? cancellation : "אפשר לבקש ביטול לפני החיוב הבא. נציג צריך לאמת את עצירת החידוש ואת מועד סיום הגישה במנוי שלכם. קליטת פנייה לטיפול אינה אישור שהחיוב הופסק.");
   if (frequency) {
     if (!namedStart) answers.push("על איזה מסלול אתם שואלים לגבי מספר השיחות?");
     else if (plan?.id === "school-step" && plan.billing === "monthly" && (plan.monthly_minutes ?? plan.minutes) === 180) {
@@ -25,7 +28,7 @@ export function servicePolicyReply(raw: string, faq: SchoolFaq, planName?: strin
     } else answers.push("אין לי כרגע נתון מאומת על מספר השיחות במסלול הזה.");
   }
   if (callLimit && namedStart) answers.push("אין לי תקרה מאומתת לאורך שיחה בודדת בסטארט.");
-  if (carry) answers.push(monthlyReset);
+  if (carry) answers.push(readiness.cycleExpiry ? monthlyReset : "לגבי העברת דקות לתקופה הבאה, צריך לבדוק את תוקף הדקות שנרשמו למנוי שלכם.");
   if (/כמה (?:דקות|זמן) (?:נשאר|נותר) לי|מה היתרה שלי/.test(text)) answers.push(personalBalance);
   if (!answers.length) return;
   if (/מחיר|כמה עולה|כמה זה עולה|כמה אשלם/.test(text) && plan) {

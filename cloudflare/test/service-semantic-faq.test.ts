@@ -10,10 +10,17 @@ describe("bounded semantic routing for unknown service questions", () => {
     const run = vi.fn().mockResolvedValueOnce({response:'{"intent":"rollover","confidence":"high"}'})
       .mockResolvedValueOnce({choices:[{message:{content:'{"intent":"price","confidence":"high"}'}}]});
     const reply = makeServiceSemanticFallback(ai(run), new AbortController().signal);
-    expect(await reply("אם נשאר לי קצת בסוף הוא הולך איתי הלאה?", faq)).toContain("מתאפסת");
+    expect(await reply("אם נשאר לי קצת בסוף הוא הולך איתי הלאה?", faq)).toContain("לבדוק את תוקף הדקות");
     expect(await reply("באיזה סדר גודל ההוצאה?", faq)).toContain("איזה מסלול");
     expect(await reply("ועוד שאלה אפשר?", faq)).toBeUndefined();
     expect(run).toHaveBeenCalledTimes(2);
+  });
+  it("reads nested completions without accepting arbitrary response objects", async () => {
+    const run = vi.fn().mockResolvedValueOnce({response:{choices:[{message:{content:'{"intent":"cancellation_terms","confidence":"high"}'}}]}})
+      .mockResolvedValueOnce({response:{intent:"price",confidence:"high"}});
+    const reply = makeServiceSemanticFallback(ai(run), new AbortController().signal);
+    expect(await reply("אחרי שאעזוב תישאר לי גישה?", faq)).toContain("מועד סיום הגישה");
+    expect(await reply("ואיך זה עובד?", faq)).toBeUndefined();
   });
   it.each(['{"intent":"cancel_account","confidence":"high"}', '{"intent":"price","confidence":"low"}',
     '{"intent":"price","confidence":"high","answer":"החזר כספי בוצע"}', 'not json'])("discards unsafe or uncertain output", async serialized => {
