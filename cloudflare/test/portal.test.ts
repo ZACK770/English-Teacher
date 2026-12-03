@@ -1,3 +1,4 @@
+import { recapStatusLabels, type RecapWord } from "../../src/lessonRecap";
 import { saveRecapLexicalEvidence, collectRecapLexicalEvidence } from "../src/lesson-recap-evidence";
 import { RECAP_OFFER, RECAP_EMAIL_SEND_TIMEOUT_MS, queueRecapEmail, flushRecapEmail, recapEmailMessage, readRecapEmailStatus } from "../src/lesson-recap-email";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1786,6 +1787,17 @@ describe("learner lesson recap and next vocabulary preparation", () => {
     expect(words.filter((w:any)=>w.usage_en).length).toBeGreaterThanOrEqual(4);
     expect(words.every((w:any)=>w.meaning_he&&w.exercise_he)).toBe(true);
     expect(words.map((w:any)=>w.text)).not.toContain("neighbour");
+    const mail=recapEmailMessage(data.recap);
+    const visible=mail.html.replace(/<[^>]+>/g," ").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">")
+      .replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/\s+/g," ");
+    for(const word of words as RecapWord[]){
+      const line=word.text+(word.meaning_he?" — "+word.meaning_he:"")+" · "+recapStatusLabels[word.status];
+      expect(mail.text).toContain(line);expect(visible).toContain(line);
+      if(word.usage_en){expect(mail.text).toContain("דוגמה לשימוש: "+word.usage_en);expect(visible).toContain("דוגמה לשימוש: "+word.usage_en);}
+      if(word.exercise_he){expect(mail.text).toContain("תרגול קצר: "+word.exercise_he);expect(visible).toContain("תרגול קצר: "+word.exercise_he);}
+    }
+    expect(mail.text+" "+mail.html).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT|neighbour/);
+    expect(mail.text).toContain(recapStatusLabels.learner_used);
     expect(JSON.stringify(data)).not.toMatch(/PrivateName|example.com|family visited us last week|PRIVATE_TRANSCRIPT/);
     expect((await request(path+"?call_id="+callId,tokenB)).status).toBe(404);
   });
