@@ -201,8 +201,10 @@ it("inserts a single exact paid-plan invite only after two genuine successful su
     expect(claim).not.toHaveBeenCalled();
     f.input("I have a reservation"); const offered=await f.complete();
     expect(claim).toHaveBeenCalledTimes(1);
-    expect(offered).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:"אפשר להמשיך לתרגל גם במנוי. בתפריט הראשי מקישים שלוש."}));
-    expect(f.spoken.at(-2)).toBe("אפשר להמשיך לתרגל גם במנוי. בתפריט הראשי מקישים שלוש.");
+    expect(offered).toContainEqual(expect.objectContaining({type:"transcript",role:"tutor",text:"אפשר להמשיך לתרגל בדיוק ככה במנוי. בתפריט הראשי מקישים שלוש."}));
+    expect(offered).toContainEqual({type:"trial_invite",phase:"queued",priced:false});
+    expect(offered).toContainEqual({type:"trial_invite",phase:"synthesized",priced:false});
+    expect(f.spoken.at(-2)).toBe("אפשר להמשיך לתרגל בדיוק ככה במנוי. בתפריט הראשי מקישים שלוש.");
     expect(f.spoken.at(-1)).toContain("reservation");
     f.input("No thanks"); await f.complete();
     f.input("I have a reservation"); await f.complete();

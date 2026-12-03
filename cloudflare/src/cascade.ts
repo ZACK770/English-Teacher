@@ -1,5 +1,5 @@
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
-import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
+import { meaningfulTrialExchange, successfulTrialChoice, trialExchangeKey, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
 import { fluentDeliverySystem, learnerLedTopicSystem, repeatedSchoolGreeting } from "./english-delivery";
 import { spokenHebrewText } from "./spoken-hebrew";
 import { explicitLearnerStop, lessonSpeechPrefix, stripSpokenLessonScore, confusedLearner, LESSON_SPOKEN_CONTRACT, CONFUSION_GUIDANCE } from "./lesson-speech-guard";
@@ -602,9 +602,11 @@ export class CascadeLive {
       if (settings.mode === "active" && decision.mode === "active") guidance = [guidance, await observe()].filter(Boolean).join(" ") || undefined;
       else void observe().catch(() => {}); // no extra wait or teacher self-report in shadow
     }
+    const previousTutor = String(this.history.at(-1)?.content ?? "");
     const invite = learner && !signal.aborted && !this.learnerActive && !confusedLearner(text) && !scopeTopic
       ? await this.schoolScope?.trialInvite?.take(decision,
-        successfulTrialChoice(String(this.history.at(-1)?.content ?? ""), text)) : undefined;
+        {choice: successfulTrialChoice(previousTutor, text), exchange: meaningfulTrialExchange(previousTutor, text),
+          key: trialExchangeKey(previousTutor)}) : undefined;
     if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined, learner && confusedLearner(text), invite);
   }
 
@@ -688,11 +690,16 @@ export class CascadeLive {
           invite = undefined;
           // Fixed sentence and normal tutor response form one ordinary, interruptible
           // speaking turn. Keep the model's next exercise question at the end.
+          const priced=/שקלים לחודש מתחדש/.test(message);
+          this.events.push({type:"trial_invite",phase:"queued",priced});
           this.events.push({type:"transcript",role:"tutor",text:message,rawText:message});
           filteredText = message + " " + filteredText;
           speech = speech.then(async () => {
             await this.speak(message, signal);
-            if (!signal.aborted) spoken += (spoken ? " " : "") + message;
+            if (!signal.aborted) {
+              spoken += (spoken ? " " : "") + message;
+              this.events.push({type:"trial_invite",phase:"synthesized",priced});
+            }
           });
           void speech.catch(() => {});
         }

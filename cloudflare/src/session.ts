@@ -1,3 +1,5 @@
+import { isContactSuppressed } from "./contact-suppression";
+import { PaymentStore } from "./payments";
 import { schoolFaqCatalog, schoolFaqPrompt, type SchoolFaq } from "./school-faq";
 import { TrialPlanInvite, priorTrialConversations, claimTrialInvite } from "./trial-plan-invite";
 import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
@@ -505,9 +507,25 @@ export class TutorSession {
             !this.customerId.startsWith("anonymous-") && (phoneLesson?.language ?? "en") === "en") {
           const previous = await priorTrialConversations(this.env.DB, this.customerId, this.leaseCallId).catch(() => Infinity);
           if (previous < 2) this.trialInvite = new TrialPlanInvite(paymentsConfigured(this.env),
-            () => claimTrialInvite(this.env.DB, this.leaseCallId),
+            reason => claimTrialInvite(this.env.DB, this.leaseCallId, reason),
             () => !this.abort.signal.aborted && !this.finalSent && !this.safetyMuted && !this.privatePaymentAudio &&
-              this.meteredAt !== null && this.meteredAt + this.allowanceMs - Date.now() > TRIAL_WRAP_UP_MS + 15_000);
+              this.meteredAt !== null && this.meteredAt + this.allowanceMs - Date.now() > TRIAL_WRAP_UP_MS + 15_000,
+            async () => {
+              // Only the public, currently purchasable Start plan. The private
+              // ₪20 offer is not bound to this call and must never be mentioned.
+              // Run read-only verification concurrently on this single turn.
+              const phone = paymentsConfigured(this.env);
+              const [suppressed,pkg,blocked] = await Promise.all([
+                isContactSuppressed(this.env.DB, this.callerPhone, this.customerId),
+                this.b.record("packages", "school-step"),
+                phone ? new PaymentStore(this.b).monthlyEnrollmentBlock(this.customerId) : Promise.resolve(undefined),
+              ]);
+              if (suppressed || blocked || !pkg?.active || pkg.product !== "school" || pkg.billing !== "monthly" ||
+                  !Number.isFinite(pkg.price_ils) || pkg.price_ils <= 0) return;
+              if (!phone) return {};
+              if (pkg.phone_enabled === false) return;
+              return {monthlyPrice:pkg.price_ils};
+            });
         }
       }
       if (this.controls.lesson && shared && !this.portal && !this.offerCall && !testChannel && canCallWithLessonSummary(this.env, this.callerPhone)
@@ -843,6 +861,8 @@ export class TutorSession {
         this.cascadeUnavailable = true;
         this.quickIntroUnavailable ||= !this.tutorAudioReceived;
         this.failureStarted ??= event.since;
+      } else if (event.type === "trial_invite") {
+        void this.latency("trial_invite", {phase:event.phase, priced:event.priced}).catch(()=>{});
       } else if (event.type === "lesson_coach") {
         await this.latency("lesson_coach_turn", event.details).catch(() => {});
       } else if (event.type === "school_scope_redirect") {
