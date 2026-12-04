@@ -13,3 +13,9 @@ The owner-only buyer audio administration endpoint can prewarm the current publi
 ## Provider-owned messages
 
 Native extension defaults, access denial, recorder state and secure card prompts can be played independently by Technoline. Fixed provider overrides need verification using the provider's supported message code, exact file and exported playback. Dynamic card/approval data and error announcements stay inside the secure payment provider. The legacy Render tree is independently deployed. A Worker test alone cannot verify the native or legacy caller experience.
+
+## Verification and provider overrides
+
+Only a positive `ivr-fixed-google-approved` record for an allowlisted script can enable a vendor override. Its slug, exact text digest, Google source model and voice, cached preview ID and final WAV digest must match. The download rechecks that proof and the actual stored bytes. A completed preview job alone cannot enable playback. The secure card module can receive approved S30xx fixed fragments and the native recording instruction can receive approved S50xx fragments. Unverified provider defaults remain separately auditable.
+
+Four fixed SpeakCall terminal notices (fault, overload, renewal and end) use the verified Google preview when available, otherwise the same exact fixed text rendered in Chirp 3 HD. The dedicated pilot and other phone systems keep their own recordings. This selection takes place only at the recording playback step and does not reconfigure a conversational voice or model.

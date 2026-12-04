@@ -10,7 +10,8 @@ import { NEUTRAL_HEBREW } from "../src/customer-language";
 import * as google from "../src/google";
 import { settings, type Env } from "../src/env";
 import { handleCallback } from "../src/pbx";
-import { FRAME_BYTES, FRAME_MS, b64encode } from "../src/audio";
+import * as staticGoogle from "../src/speakcall-google-ivr";
+import { FRAME_BYTES, FRAME_MS, b64encode, wav } from "../src/audio";
 import { controlsFromSettings } from "../src/controls";
 import { noticePcm } from "../src/phone-notice";
 
@@ -284,6 +285,7 @@ it.each([true, false])("plays the generic failure before bot selection only on a
   vi.useFakeTimers();
   const { tutor, pbx } = session();
   tutor.s.routerChannels = ["router"];
+  const verified=vi.spyOn(staticGoogle,"fixedTerminalWav").mockResolvedValue(wav(noticePcm("fault"),8000));
   const connect = vi.spyOn(GeminiLive.prototype, "connect");
   const speak = vi.spyOn(BasicTranslator.prototype, "speak");
   const running = tutor.run(JSON.stringify({ type: "start", token: authenticated ? "router" : "invalid", callId: "call", caller: "0501234567", format: "pcm16;rate=8000;ch=1" }), null, true);
@@ -291,6 +293,7 @@ it.each([true, false])("plays the generic failure before bot selection only on a
   await running;
   expect(connect).not.toHaveBeenCalled();
   expect(speak).not.toHaveBeenCalled();
+  expect(verified).toHaveBeenCalledTimes(authenticated?1:0);
   if (authenticated) expect(pbx.send).toHaveBeenNthCalledWith(1, noticePcm("fault").slice(0, FRAME_BYTES));
   else expect(pbx.send).toHaveBeenCalledOnce();
   expect(pbx.send).toHaveBeenLastCalledWith(JSON.stringify(authenticated ? { type:"transfer_extension", target:tutor.extension("/4") } : { type:"hangup" }));

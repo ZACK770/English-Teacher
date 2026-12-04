@@ -1,3 +1,5 @@
+import {verifiedVendorMessages,verifiedFixedBytes} from "./verified-fixed-google";
+import type {PhoneNotice} from "./phone-notice";
 import {concat, wav} from "./audio";
 import {BasicTranslator} from "./basic";
 import {BusinessStore} from "./business";
@@ -20,7 +22,7 @@ const brandFiles = new Set([
 const signedSales = /^\/v1\/technoline\/sales-audio\/sales-google-[a-f0-9]{64}\/[a-f0-9]{64}\/\d{1,12}\/[a-f0-9]{64}\.wav$/;
 const fixedPrefix="fixed-google-v1-";
 const downloadPrefix="/v1/technoline/fixed-google/";
-async function fixedFile(text:string,env:Env,s:Settings,origin:string) {
+async function fixedRecording(text:string,env:Env,s:Settings) {
   // Only exact fixed scripts can reach this cache. A change to the text or voice
   // changes the cache key. No account, caller name or free conversation enters it.
   const textHash=await sha256Hex(JSON.stringify(["he-IL-Chirp3-HD-Charon",text]));
@@ -46,6 +48,19 @@ async function fixedFile(text:string,env:Env,s:Settings,origin:string) {
   }
   if(!file)throw new Error("Fixed audio unavailable");
   const hash=await sha256Hex(file);
+  return {file,hash,textHash,id};
+}
+const noticeCopy:Record<PhoneNotice,string>={"fault":"מצטערים, אירעה תקלה טכנית. אנא נסו שוב מאוחר יותר.","overload":"הקו עמוס כרגע. אנא נסו שוב בעוד זמן קצר.","ended":"השיחה הסתיימה. תודה ולהתראות.","renew":"כדי להמשיך ללמוד, אפשר לחדש את המנוי."};
+const legacyNotices:Record<string,PhoneNotice>={
+  "call-fault-7c8049ae5bf4.wav":"fault","call-overload-b7ba67e64172.wav":"overload",
+  "call-renew-39454adaae1c.wav":"renew","call-ended-06b034d49305.wav":"ended",
+};
+export async function fixedTerminalWav(notice:PhoneNotice,env:Env,s:Settings) {
+  const reviewed=await verifiedFixedBytes(env,"worker-"+notice).catch(()=>null);
+  return reviewed??(await fixedRecording(noticeCopy[notice],env,s)).file;
+}
+async function fixedFile(text:string,env:Env,s:Settings,origin:string){
+  const {textHash,hash,id}=await fixedRecording(text,env,s);
   return {fileLink:origin+downloadPrefix+textHash+"/"+hash+".wav",fileName:id};
 }
 export async function fixedGoogleDownload(request:Request,env:Env,textHash:string,hash:string){
@@ -79,7 +94,7 @@ export async function googleOnlyIvr(result:IVRResponse, env:Env, s:Settings, pat
         if(signedSales.test(url.pathname) || (url.pathname==="/brand/phone/"+name && brandFiles.has(name))){
           files.push({fileLink:url.href,...(file.fileName?{fileName:file.fileName}:{})});continue;
         }
-        text=legacyMenuSourceText(name)??"";
+        text=legacyMenuSourceText(name)??noticeCopy[legacyNotices[name]]??"";
         staticRecording=true;
       }
       if(file.fileId || (staticRecording && !text))throw new Error("Unverified fixed media");
@@ -90,7 +105,11 @@ export async function googleOnlyIvr(result:IVRResponse, env:Env, s:Settings, pat
     }
     return {...item,files};
   };
-  try {return await render(result);}
+  try {
+    const rendered=await render(result);
+    const attach=(item:IVRResponse)=>verifiedVendorMessages(item,env,origin).catch(()=>item);
+    return Array.isArray(rendered)?await Promise.all(rendered.map(attach)):await attach(rendered);
+  }
   catch {
     console.warn("SpeakCall Google IVR audio unavailable");
     if(!identified || path===base+"/4/1")return {type:"hangup"};

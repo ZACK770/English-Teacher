@@ -16,7 +16,7 @@ import { concat, downsample24kTo8k, FRAME_BYTES, FRAME_MS, meanSquare, SILENCE_F
 import { BasicTranslator } from "./basic";
 import { type ContentDenial, ContentSafetyError, ContentSafetyStore, ContentTurn, confirmCriticalIncident, contentDenialMessage, contentPolicy, pilotContentPolicy } from "./content-safety";
 import { type Allowance, BusinessStore } from "./business";
-import { callWithLessonSummary, canCallWithLessonSummary, lessonSummaryAudioText, normalizePhone } from "./callbacks";
+import { callWithLessonSummary, canCallWithLessonSummary, lessonSummaryAudioText, normalizePhone, SPEAKCALL_PHONE } from "./callbacks";
 import { adultControls, controlsFromSettings, type TutorControls } from "./controls";
 import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, SCHOOL_TEACHER_SPEED, secureEqual, sha256Hex, withinBase } from "./env";
 import { GeminiLive, type ToolCall } from "./gemini";
@@ -48,6 +48,7 @@ import { masteredKnowledge, reviewDue } from "./phone-curriculum";
 import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { noticePcm, type PhoneNotice } from "./phone-notice";
+import {fixedTerminalWav} from "./speakcall-google-ivr";
 import { trialConversation, TRIAL_CONVERSATION, TRIAL_SUMMARY_ON_REQUEST, TRIAL_WRAP_UP, TRIAL_WRAP_UP_MS } from "./trial-lesson";
 
 const RADIO_PREBUFFER_FRAMES = 100;
@@ -288,6 +289,7 @@ export class TutorSession {
     let geminiConnected = false;
     let authenticated = false;
     let helpEligible = false;
+    let productionSharedPhone=false;
     let sentEndCommand = false;
     let nextPreparationFactory: (()=>Promise<NextLessonPreparation|undefined>) | undefined;
     const cascadePilot = this.env.PBX_CASCADE_PILOT === "1";
@@ -316,6 +318,7 @@ export class TutorSession {
       if (shared) {
         const start = parseStartFrame(raw, this.s.routerChannels);
         authenticated = true;
+        productionSharedPhone=!cascadePilot && !testChannel && !this.portal && !this.pilotBrowser;
         if (this.rejectHiddenCaller(start.caller)) return;
         helpEligible = !this.portal && !this.pilotBrowser && !cascadePilot;
         profileId = (await this.b.loadContext(start.callId)).selected_bot;
@@ -653,7 +656,11 @@ export class TutorSession {
       let willCallWithSummary = false;
       try {
         if (!this.disconnected) {
-          if (this.finalNotice && !this.portal && !this.pilotBrowser) await this.playFinalNotice(this.finalNotice);
+          if (this.finalNotice && !this.portal && !this.pilotBrowser) {
+            const systems=this.s.systems.filter(system=>!this.pbxBase || system.base===this.pbxBase);
+            const speakCall=productionSharedPhone && systems.length===1 && systems[0].phone===SPEAKCALL_PHONE;
+            await this.playFinalNotice(this.finalNotice,speakCall);
+          }
           else if (this.finalMessage) await this.speakFinalMessage(this.finalMessage);
         }
         if (reserved && this.meteredAt === null) await this.b.cancelCallReservation(this.callId);
@@ -1232,9 +1239,10 @@ export class TutorSession {
     }
   }
 
-  private async playFinalNotice(notice: PhoneNotice) {
+  private async playFinalNotice(notice: PhoneNotice, speakCall=false) {
     try {
-      await this.playFinalAudio(noticePcm(notice));
+      const pcm=speakCall?wavToPcm(await fixedTerminalWav(notice,this.env,this.s)):noticePcm(notice);
+      await this.playFinalAudio(pcm);
     } catch {
       if (this.callId) await this.progress.logDiagnostic(this.profileId, this.callId, "failure_prompt_failed").catch(() => {});
     }
