@@ -52,7 +52,7 @@ async function callback(call:string,params:Record<string,string>={}){
   return response.json() as Promise<Record<string,any>>;
 }
 const count=(table:string)=>Number(db.sql.prepare("SELECT COUNT(*) AS n FROM "+table).get()?.n);
-const googleLink=(data:Record<string,any>)=>data.files.find((f:Record<string,any>)=>f.fileLink?.includes("/sales-audio/"));
+const googleLink=(data:Record<string,any>)=>data.files?.find((f:Record<string,any>)=>f.fileLink?.includes("/sales-audio/"));
 async function reviewVariants() {
   env.ADMIN_BEARER_SECRET="synthetic-owner-secret";
   const r=await worker.fetch(new Request("https://example.test/v1/admin/buyer-quote-audio",{headers:{Authorization:"Bearer synthetic-owner-secret"}}),env,ctx);
@@ -171,16 +171,15 @@ describe("protected exact Google public sales audio",()=>{
     expect(next.files).toEqual([{fileLink:"https://example.test/brand/phone/ivr-approved-packages-b6c4a45d1263.wav",fileName:"ivr-approved-packages-b6c4a45d1263"}]);
     expect(googleLink(next)).toBeUndefined();
     const quote=await callback("buyer",{isaacBuyerPackage:"1"});
-    expect(quote.files[0].text).toContain("25 שקלים");
-    expect(googleLink(quote)).toBeUndefined();
+    expect(quote).toMatchObject({type:"goTo",goTo:"/4"});
+    expect(count("payment_orders")).toBe(0);
     await Promise.all(jobs);
-    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls[0][2]).toBe(buyerQuoteSpeech(quote.files[0].text));
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls[0][2]).toContain("עשרים וחמישה שקלים");
     const introReview=(await reviewVariants()).find(v=>v.amount===25)!;
     await approve(introReview,true);
     await callback("buyer-unapproved");
     const unapproved=await callback("buyer-unapproved",{isaacBuyerPackage:"1"});
-    expect(unapproved.files[0].text).toBe(quote.files[0].text);
-    expect(googleLink(unapproved)).toBeUndefined();
+    expect(unapproved).toMatchObject({type:"goTo",goTo:"/4"});
     await approve(introReview);
     await callback("buyer-two");
     const repeat=await callback("buyer-two",{isaacBuyerPackage:"1"});
@@ -198,8 +197,8 @@ describe("protected exact Google public sales audio",()=>{
     }
     await callback("buyer-three");
     const regular=await callback("buyer-three",{isaacBuyerPackage:"1"});
-    expect(regular.files[0].text).toContain("59 שקלים");expect(regular.files[0].text).not.toContain("25 שקלים");
-    expect(googleLink(regular)).toBeUndefined();
+    expect(regular).toMatchObject({type:"goTo",goTo:"/4"});
+    expect(count("payment_orders")).toBe(0);
     await Promise.all(jobs);
     await approve((await reviewVariants()).find(v=>v.amount===59)!);
     await callback("buyer-four");
@@ -226,7 +225,7 @@ describe("protected exact Google public sales audio",()=>{
     expect(ready.variants.filter((v:any)=>v.amount!==undefined).map((v:any)=>v.amount)).toEqual([59,25,119,199,690,1490]);
     expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls).toHaveLength(7);
     await callback("before-review");
-    expect(googleLink(await callback("before-review",{isaacBuyerPackage:"4"}))).toBeUndefined();
+    expect(await callback("before-review",{isaacBuyerPackage:"4"})).toMatchObject({type:"goTo",goTo:"/4"});
     for(const v of ready.variants)await approve(v);
     await callback("prewarmed");const actual=await callback("prewarmed",{isaacBuyerPackage:"4"});
     expect(googleLink(actual)).toBeTruthy();
@@ -255,13 +254,30 @@ describe("protected exact Google public sales audio",()=>{
     expect(await callback("drift",{[newQuote.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
     expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls).toHaveLength(7);
   });
+  it("changed terms without reviewed warning cancels only a still-selected order and cannot issue a card",async()=>{
+    enableStartIntro(db.sql);env.ADMIN_BEARER_SECRET="synthetic-owner-secret";
+    await worker.fetch(new Request("https://example.test/v1/admin/buyer-quote-audio",{method:"POST",headers:{Authorization:"Bearer synthetic-owner-secret"}}),env,ctx);
+    await Promise.all(jobs);
+    for(const v of await reviewVariants())if(v.id!=="reconfirm")await approve(v);
+    await callback("blocked-drift");
+    const initial=await callback("blocked-drift",{isaacBuyerPackage:"1"});
+    expect(googleLink(initial)).toBeTruthy();
+    for(let i=0;i<50;i++){
+      const c="blocked-drift-cap-"+i;
+      db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)").run(c,"2026-12-03","2026-12-03");
+      db.sql.prepare("INSERT INTO start_intro_quotes VALUES (?, ?, 1, 'paid', ?)").run("bd-"+i,c,"2026-12-03");
+    }
+    expect(await callback("blocked-drift",{[initial.name]:"1"})).toMatchObject({type:"goTo",goTo:"/4"});
+    expect(db.sql.prepare("SELECT state,amount_agorot FROM payment_orders WHERE call_id='blocked-drift'").get()).toEqual({state:"cancelled",amount_agorot:5900});
+    expect(await callback("blocked-drift",{[initial.name]:"1"})).not.toMatchObject({type:"creditCard"});
+    expect(count("sales_receipts")).toBe(0);
+  });
   it("renamed/private catalog package never enters the public quote render cache",async()=>{
     enableStartIntro(db.sql);
     await b.save("packages",{...await b.record("packages","school-pace"),name:"שם פרטי לא מאושר"},"school-pace");
     await callback("private");
     const quote=await callback("private",{isaacBuyerPackage:"2"});
-    expect(quote.files[0].text).toContain("שם פרטי לא מאושר");
-    expect(googleLink(quote)).toBeUndefined();
+    expect(quote).toMatchObject({type:"goTo",goTo:"/4"});
     await Promise.all(jobs);
     expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls).toHaveLength(0);
     expect(count("payment_orders")).toBe(0);
@@ -271,14 +287,13 @@ describe("protected exact Google public sales audio",()=>{
     await callback("plan-before");
     const before=await callback("plan-before",{isaacBuyerPackage:"3"});
     await Promise.all(jobs);
-    expect(before.files[0].text).toContain("199 שקלים");
+    expect(before).toMatchObject({type:"goTo",goTo:"/4"});
     await b.save("packages",{...await b.record("packages","school-fluent"),price_ils:209},"school-fluent");
     await callback("plan-after");
     const after=await callback("plan-after",{isaacBuyerPackage:"3"});
-    expect(after.files[0].text).toContain("209 שקלים");
-    expect(googleLink(after)).toBeUndefined();
+    expect(after).toMatchObject({type:"goTo",goTo:"/4"});
     await Promise.all(jobs);
-    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls.map(c=>c[2])).toEqual([buyerQuoteSpeech(before.files[0].text),buyerQuoteSpeech(after.files[0].text)]);
+    expect(vi.mocked(preview.renderBuyerQuoteGemini).mock.calls.map(c=>c[2])).toEqual([expect.stringContaining("מאה תשעים ותשעה שקלים"),expect.stringContaining("מאתיים ותשעה שקלים")]);
   });
 
   it("explicit private operations queue warms only the currently approved exact manifest",async()=>{
