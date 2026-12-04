@@ -32,17 +32,17 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
   const root=extensionPath(base,"/3"), alternate=extensionPath(base,"/3/8");
   const nativeTarget=nativeMenuPath===root?alternate:root;
   const enterPath=(target:string)=>({type:"goTo",goTo:target,removeParams:clear});
+  const order=await store.orderForCall(p.PBXcallId);
   // The unadvertised alternate is usable only for the same caller and call
   // after an explicit native reentry transition. A stale path callback cannot
   // select a package or reissue a payment module.
-  if(nativeMenuPath&&p.PBXcallStatus!=="HANGUP"){
+  if(nativeMenuPath&&p.PBXcallStatus!=="HANGUP"&&!(order?.customer_id===customerId&&p.isaacPayStatus)){
     if(state?.menuPath&&state.menuPath!==nativeMenuPath)return enterPath(state.menuPath===alternate?alternate:root);
     if(nativeMenuPath===alternate&&state?.menuPath!==alternate)return enterPath(root);
   }
   const clean=(params:Record<string,string>)=>Object.fromEntries(Object.entries(params).filter(([k])=>!clear.includes(k)));
   const toService=async()=>{await b.saveContext(key,{buyer_sales:null});return {type:"goTo",goTo:extensionPath(base,"/4"),removeParams:clear};};
   const pay=(params:Record<string,string>)=>paymentResponse(store,env,base,params,customerId,SCHOOL_SALES_PACKAGE_IDS,undefined,true);
-  const order=await store.orderForCall(p.PBXcallId);
   const quoteResponse=(q:Quote)=>{
     const result=menu(q.key,q.text,"0,1",[...clear,q.key]);
     if(q.changed)result.files.unshift({text:BUYER_REQUOTE_COPY});

@@ -509,8 +509,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     else {await b.saveContext(callId,{service_menu_offered:{customer:customerId,expires:Date.now()+120000}});result=menu("isaacServiceMode",SERVICE_MODE_COPY,"0,1,2");}
   } else if (route === "offer-hanukkah" || route === "offer-month") {
     result = await dedicatedOfferResponse(b, env, s.projectPath, p, customerId, route === "offer-month" ? "month" : "hanukkah");
-  } else if (buyerAlternate&&!buyerNative) result=p.PBXcallStatus==="HANGUP"?{type:"hangup"}:{type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:REMOVE};
-  else if (route === "sales" || directOffer || completedOfferExit) {
+  } else if (route === "sales" || directOffer || completedOfferExit) {
     const context = await b.loadContext("payments:" + callId);
     let ids: string[] = context.package_ids;
     if (!ids) {
@@ -522,7 +521,14 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     }
     const store = new PaymentStore(b);
     const ordinary = (params: Record<string,string>) => paymentResponse(store, env, s.projectPath, params, customerId, ids);
-    result = await salesOfferResponse(b, env, s.projectPath, p, customerId)
+    if(buyerAlternate&&!buyerNative){
+      // Emergency navigation rollback must not drop callbacks or hangup
+      // accounting for a previously issued, caller-bound payment module.
+      const order=await store.orderForCall(callId);
+      result=p.PBXcallStatus==="HANGUP"||(order?.customer_id===customerId&&p.isaacPayStatus)
+        ? await paymentResponse(store,env,s.projectPath,p,customerId,ids,undefined,true)
+        : {type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:REMOVE};
+    }else result = await salesOfferResponse(b, env, s.projectPath, p, customerId)
       ?? (route === "sales" && path === extensionPath(s.projectPath,"/33") && p.PBXcallStatus !== "HANGUP" &&
           await startIntroEnabled(b.db).catch(()=>true) && !await store.orderForCall(callId)
         ? {type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:["isaacOffer","isaacOfferUnavailable","isaacPayConfirm","isaacPayExit"]}

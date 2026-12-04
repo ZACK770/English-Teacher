@@ -1,3 +1,4 @@
+import { SubscriptionStore } from "../src/subscriptions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -546,6 +547,43 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(await j.key("0","sales","/3/8")).toMatchObject({goTo:"/3"});
    expect(await j.send()).toMatchObject({name:"isaacBuyerPackage"});
    expect(countTable("payment_orders")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("never cancels an active synthetic standing subscription on initial native cancel entry carrying stale key",async()=>{
+   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   const id="s".repeat(32),now=new Date().toISOString(),pkg=(await b.record("packages","school-fluent"))!;
+   await new SubscriptionStore(env.DB).create("c1","school-fluent",now,undefined,{id,priceAgorot:pkg.price_ils*100,monthlyMinutes:pkg.minutes,termMonths:null});
+   db.sql.prepare("INSERT INTO payment_orders(id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at,subscription_id,entitlement_id) VALUES (?,?,?,?,?,?,0,'paid',?,?,?,?)").run(id,"synthetic-old","c1","school-fluent",JSON.stringify(pkg),pkg.price_ils*100,now,now,id,id);
+   db.sql.prepare("INSERT INTO standing_orders(id,customer_id,package_id,snapshot,monthly_agorot,first_order_id,state,keva_id,entitlement_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'active','12345',?,?,?)").run(id,"c1","school-fluent",JSON.stringify(pkg),pkg.price_ils*100,id,id,now,now);
+   const j=journey("native-active-cancel","0500000001",true);
+   await j.send();await j.key("7");await j.send("sales","/3/8");await j.key("2","sales","/3/8");
+   const first=await j.send("sales","/3",{isaacCancelSubscription:"1"});
+   expect(first).toMatchObject({name:"isaacCancelSubscription",enabledKeys:"0,1"});
+   expect(db.sql.prepare("SELECT status FROM subscriptions WHERE id=?").get(id)?.status).toBe("active");
+   expect(db.sql.prepare("SELECT state FROM standing_orders WHERE id=?").get(id)?.state).toBe("active");
+   expect(fetch).not.toHaveBeenCalled();expect(countTable("payment_orders")).toBe(1);
+ });
+ it("preserves authentic issued-payment status across a late native path change, without retrying capture",async()=>{
+   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   const j=journey("buyer-native-late-status","0500000001",true);
+   await j.send();await j.key("1");await j.key("0");await j.send("sales","/3/8");await j.key("3","sales","/3/8");
+   expect(await j.key("1","sales","/3/8")).toMatchObject({type:"creditCard",sum:199});
+   const initial=await store.orderForCall("buyer-native-late-status");expect(initial?.state).toBe("issued");
+   expect(await j.send("sales","/3",{isaacPayStatus:"ERROR"})).not.toMatchObject({goTo:"/3/8"});
+   expect((await store.orderForCall("buyer-native-late-status"))?.state).toBe("failed");
+   expect(countTable("payment_orders")).toBe(1);expect(countTable("sales_receipts")).toBe(0);expect(fetch).not.toHaveBeenCalled();
+ });
+ it("records native-alias hangup and late failure during emergency gate rollback without starting a new payment",async()=>{
+   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   const j=journey("buyer-native-rollback","0500000001",true);
+   await j.send();await j.key("1");await j.key("0");await j.send("sales","/3/8");await j.key("3","sales","/3/8");
+   expect(await j.key("1","sales","/3/8")).toMatchObject({type:"creditCard"});
+   const issued=await store.orderForCall("buyer-native-rollback");expect(issued?.state).toBe("issued");
+   env.BUYER_NATIVE_REENTRY="off";
+   expect(await j.send("sales","/3/8",{PBXcallStatus:"HANGUP"})).toEqual({type:"hangup"});
+   expect(db.sql.prepare("SELECT count(*) n FROM console_audit WHERE action='payment:pbx_no_result' AND entity_id=?").get(issued!.id)?.n).toBe(1);
+   await j.send("sales","/3/8",{isaacPayStatus:"ERROR"});
+   expect((await store.orderForCall("buyer-native-rollback"))?.state).toBe("issued");
+   expect(countTable("payment_orders")).toBe(1);expect(countTable("sales_receipts")).toBe(0);expect(fetch).not.toHaveBeenCalled();
  });
  it("refuses direct unbound alternate entry, and disabled native reentry returns canonical public menu",async()=>{
    enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
