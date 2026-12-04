@@ -327,7 +327,7 @@ async function callbackForm(request: Request): Promise<URLSearchParams> {
   return form;
 }
 
-export async function handleCallback(request: Request, env: Env, s: Settings, route: string, ctx?: ExecutionContext): Promise<IVRResponse> {
+export async function handleCallback(request: Request, env: Env, s: Settings, route: string, ctx?: ExecutionContext, googleAudio?:typeof import("./speakcall-google-ivr").googleOnlyIvr): Promise<IVRResponse> {
   const query = new URL(request.url).searchParams;
   const legacy = query.getAll("key");
   const legacyAuth = legacy.length === 1 && secureEqual(legacy[0], s.callbackSecret);
@@ -351,40 +351,47 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
   const path = "/" + (p.PBXextensionPath ?? "").replace(/^\/+|\/+$/g, "");
   if (!withinBase(system.base, path)) throw new HttpError(403, "Outside project extension");
   const publicBaseUrl = s.publicBaseUrl || new URL(request.url).origin;
-  if (!visiblePhone(p.PBXphone ?? "")) {
-    return p.PBXcallStatus === "HANGUP" || p.hiddenCallerEnd
-      ? { type: "hangup" }
-      : withRecordedAudio({ ...menu("hiddenCallerEnd", HIDDEN_CALLER_MESSAGE, "0"), times: 1, timeout: 1, errorReturn: "END" }, s.publicBaseUrl);
-  }
+  const configuredPublicBase=s.publicBaseUrl;
   s = { ...s, systemPhone: system.phone, projectPath: system.base, publicBaseUrl };
-  // Native owner menu and children require their provider whitelist. This
-  // additional authenticated API guard prevents accidental future API routes
-  // in that subtree from exposing private functions; never infer owner from a key.
-  if (system.phone === SPEAKCALL_PHONE && isOwnerPrivatePath(system.base,path) && !isCh14Owner(p.PBXphone))
-    return p.PBXcallStatus === "HANGUP" ? {type:"hangup"} : {type:"goTo",goTo:extensionPath(system.base),removeParams:REMOVE};
-  try {
-    if (route === "options" && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
-      if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
-      if (env.PORTAL_EMAIL && p.isaacOptions === "7") {
-        if (query.has(TEST_RESET_CODE) || form.getAll(TEST_RESET_CODE).length > 1 ||
-            (p[TEST_RESET_CODE] !== undefined && request.method !== "POST")) throw new HttpError(400, "Invalid callback");
-        return await testCallerResetResponse(p, env, callId);
+  const response=await dispatch();
+  return googleAudio && system.phone===SPEAKCALL_PHONE
+    ? googleAudio(response,env,s,path,!!visiblePhone(p.PBXphone??""))
+    : response;
+  async function dispatch():Promise<IVRResponse> {
+    if (!visiblePhone(p.PBXphone ?? "")) {
+      return p.PBXcallStatus === "HANGUP" || p.hiddenCallerEnd
+        ? { type: "hangup" }
+        : withRecordedAudio({ ...menu("hiddenCallerEnd", HIDDEN_CALLER_MESSAGE, "0"), times: 1, timeout: 1, errorReturn: "END" }, configuredPublicBase);
+    }
+    // Native owner menu and children require their provider whitelist. This
+    // additional authenticated API guard prevents accidental future API routes
+    // in that subtree from exposing private functions; never infer owner from a key.
+    if (s.systemPhone === SPEAKCALL_PHONE && isOwnerPrivatePath(s.projectPath,path) && !isCh14Owner(p.PBXphone))
+      return p.PBXcallStatus === "HANGUP" ? {type:"hangup"} : {type:"goTo",goTo:extensionPath(s.projectPath),removeParams:REMOVE};
+    try {
+      if (route === "options" && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
+        if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+        if (env.PORTAL_EMAIL && p.isaacOptions === "7") {
+          if (query.has(TEST_RESET_CODE) || form.getAll(TEST_RESET_CODE).length > 1 ||
+              (p[TEST_RESET_CODE] !== undefined && request.method !== "POST")) throw new HttpError(400, "Invalid callback");
+          return await testCallerResetResponse(p, env, callId);
+        }
       }
+      return await authenticatedCallback(p, env.PUBLIC_BASE_URL ? env : { ...env, PUBLIC_BASE_URL: publicBaseUrl }, s, route, callId, path, clock, request.method, ctx, callbackKeyProfile(query, form));
+    } catch (error) {
+      if (error instanceof HttpError && error.status < 500) throw error;
+      console.warn("Technoline IVR callback failed");
+      if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+      if (route === "service" && path === extensionPath(s.projectPath, "/4/2")) return {type:"goTo",goTo:extensionPath(s.projectPath,"/4/1"),removeParams:REMOVE};
+      if (route === "service" || path === extensionPath(s.projectPath, "/4")) {
+        if (p.isaacServiceMode === "0") return { type:"goTo", goTo:extensionPath(s.projectPath), removeParams:REMOVE };
+        // The provider can record the message even if the application's database
+        // is unavailable. Never re-enter /4 recursively or open a fresh recording
+        // after receiving the provider's completed recording.
+        return ivrResponse("service", p, IVRCopySchema.parse({}), s.projectPath);
+      }
+      return { type: "goTo", goTo: extensionPath(s.projectPath, "/4"), removeParams: REMOVE };
     }
-    return await authenticatedCallback(p, env.PUBLIC_BASE_URL ? env : { ...env, PUBLIC_BASE_URL: publicBaseUrl }, s, route, callId, path, clock, request.method, ctx, callbackKeyProfile(query, form));
-  } catch (error) {
-    if (error instanceof HttpError && error.status < 500) throw error;
-    console.warn("Technoline IVR callback failed");
-    if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
-    if (route === "service" && path === extensionPath(s.projectPath, "/4/2")) return {type:"goTo",goTo:extensionPath(s.projectPath,"/4/1"),removeParams:REMOVE};
-    if (route === "service" || path === extensionPath(s.projectPath, "/4")) {
-      if (p.isaacServiceMode === "0") return { type:"goTo", goTo:extensionPath(s.projectPath), removeParams:REMOVE };
-      // The provider can record the message even if the application's database
-      // is unavailable. Never re-enter /4 recursively or open a fresh recording
-      // after receiving the provider's completed recording.
-      return ivrResponse("service", p, IVRCopySchema.parse({}), s.projectPath);
-    }
-    return { type: "goTo", goTo: extensionPath(s.projectPath, "/4"), removeParams: REMOVE };
   }
 }
 
@@ -398,7 +405,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
       const text = lessonSummaryAudioText(pending.points, pending.learnerTurns);
       // The provider hangup is the end of the entire phone call, unlike the
       // WebSocket closing on transfer. The dialer atomically deduplicates replays.
-      await callWithLessonSummary(env, phone, callId, () => new BasicTranslator(env,s).speak(text,"he-IL","Standard-B",false));
+      await callWithLessonSummary(env, phone, callId, () => new BasicTranslator(env,s).speak(text,"he-IL","Chirp3-HD-Charon",false));
       await env.DB.prepare("DELETE FROM console_settings WHERE id=?").bind("summary-after-help:" + callId).run();
     };
     const delivered = deliver().catch(() => console.warn("Deferred lesson summary was not confirmed"));
@@ -611,7 +618,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     result.files[0] = { text: fixedThanks };
   }
   let slot = ({ main: "welcome", options: "options", school: "school", translator: "translator", languages: "languages", sales: "sales", quota: "quota", mode: "school_mode", service: "service" } as Record<string, string>)[route];
-  if (slot && route !== "sales" && route !== "main" && route !== "options" && !personalLearning && result.files?.length) {
+  if (s.systemPhone!==SPEAKCALL_PHONE && slot && route !== "sales" && route !== "main" && route !== "options" && !personalLearning && result.files?.length) {
     if (route === "service" && result.name === "isaacThanks") slot = "thanks";
     const audio = await narrationForSlot(b, slot, result.files[0].text ?? "");
     if (audio && s.publicBaseUrl) result.files[0] = { fileLink: s.publicBaseUrl.replace(/\/$/, "") + `/v1/technoline/narrations/${audio.id}/${audio.hash}.wav` };

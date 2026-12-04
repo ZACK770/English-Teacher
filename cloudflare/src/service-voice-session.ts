@@ -46,7 +46,7 @@ export class ServiceVoiceSession {
   private async speak(synth:BasicTranslator,text:string){
     this.busy=true;
     try{
-      const pcm=await approvedServiceVoiceRecording(text,this.env).catch(()=>null) ?? await synth.speak(text,"he-IL","Standard-B");
+      const pcm=await approvedServiceVoiceRecording(text,this.env).catch(()=>null) ?? await synth.speak(text,"he-IL","Chirp3-HD-Charon",false);
       this.abort.signal.throwIfAborted();
       for(let offset=0;offset<pcm.length;offset+=FRAME_BYTES){
         const frame=new Uint8Array(FRAME_BYTES);frame.set(pcm.subarray(offset,offset+FRAME_BYTES));

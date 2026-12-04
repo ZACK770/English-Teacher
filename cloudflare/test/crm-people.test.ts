@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { URL as FileURL } from "node:url";
-import { type Env } from "../src/env";
+import {settings, type Env} from "../src/env";
+import {handleCallback} from "../src/pbx";
+import {withRuntimeSettings} from "../src/runtime-settings";
 import { deriveStatus, INACTIVE_DAYS, SHORT_SESSION_SECONDS } from "../src/crm-people";
 import worker from "../src/index";
 import { BusinessStore } from "../src/business";
@@ -68,11 +70,11 @@ describe("test caller full reset from IVR and CRM", () => {
       callback_key: "pbx-body-secret", PBXcallId: "self-reset-call", PBXphone: caller,
       PBXnum: "0765673575", PBXextensionPath: "/2", ...extra,
     });
-    const res = await worker.fetch(new Request("https://speakcall.app/v1/technoline/ivr/" + route, {
-      method: "POST", body,
-    }), env);
-    expect(res.status).toBe(200);
-    return await res.json() as any;
+    // This suite asserts the CRM operation and its exact logical receipt.
+    // The production HTTP adapter's WAV-only rendering is tested separately.
+    return handleCallback(new Request("https://speakcall.app/v1/technoline/ivr/" + route, {
+      method:"POST",body,
+    }),await withRuntimeSettings(env),settings(env),route);
   };
   const requestCode = { isaacOptions: "7", testResetConfirm: "1" };
   const latestCode = () => send.mock.calls.at(-1)![0].text.match(/\b\d{8}\b/)[0] as string;

@@ -1,3 +1,4 @@
+import {googleOnlyIvr, incomingGoogleDownload, purgeExpiredIncomingGoogle} from "./speakcall-google-ivr";
 import { buyerQuoteAudioAdmin, processBuyerQuoteAudioWarmQueue } from "./buyer-quote-audio-admin";
 import { salesGoogleAudioDownload } from "./sales-menu-audio";
 import { menuNarrationPreview, processMenuPreviewQueue } from "./ivr-menu-preview";
@@ -77,8 +78,10 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
     return stub.fetch(new Request(request, { headers }));
   }
   if (path.startsWith("/v1/technoline/ivr/")) {
-    return Response.json(await handleCallback(request, await withRuntimeSettings(env), s, path.slice("/v1/technoline/ivr/".length), ctx));
+    return Response.json(await handleCallback(request, await withRuntimeSettings(env), s, path.slice("/v1/technoline/ivr/".length), ctx, googleOnlyIvr));
   }
+  const incomingAudio=path.match(/^\/v1\/technoline\/incoming-google\/(scg-\d{10}-[a-f0-9]{32})\/([a-f0-9]{64})\.wav$/);
+  if(incomingAudio && ["GET","HEAD"].includes(request.method))return incomingGoogleDownload(request,env,incomingAudio[1],incomingAudio[2]);
   const generalSalesAudio=path.match(/^\/v1\/technoline\/sales-audio\/(sales-google-[a-f0-9]{64})\/([a-f0-9]{64})\/(\d{1,12})\/([a-f0-9]{64})\.wav$/);
   if(generalSalesAudio&&["GET","HEAD"].includes(request.method))return salesGoogleAudioDownload(request,env,generalSalesAudio[1],generalSalesAudio[2],generalSalesAudio[3],generalSalesAudio[4]);
   const narration = path.match(/^\/v1\/technoline\/narrations\/([^/]+)\/([a-f0-9]{64})\.wav$/);
@@ -263,6 +266,7 @@ export default {
     }
     if (controller.cron !== "*/10 * * * *") return;
     ctx.waitUntil(new SubscriptionStore(env.DB, env).tick().catch(() => undefined));
+    ctx.waitUntil(purgeExpiredIncomingGoogle(env).catch(() => console.warn("Expired incoming audio cleanup failed")));
     ctx.waitUntil(processMenuPreviewQueue(env).catch(() => console.warn("Menu narration preview job failed")));
     ctx.waitUntil(processBuyerQuoteAudioWarmQueue(env).catch(() => console.warn("Buyer quote audio warm job failed")));
     ctx.waitUntil(syncCrm(env).catch(() => undefined));
