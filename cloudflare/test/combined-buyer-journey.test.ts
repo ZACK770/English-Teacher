@@ -489,6 +489,72 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(await j.send("options","/0/1")).toMatchObject({goTo:"/"});
    assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
+ it("returns quote-zero through a fresh native main instead of reusing the lost chained DTMF field",async()=>{
+   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   const j=journey("buyer-native","0765673575",true);
+   expect(await j.send()).toMatchObject({name:"isaacBuyerPackage"});
+   const first=await j.key("1");expect(audioText(first)).toContain("25");expect(countTable("payment_orders")).toBe(0);
+   const back=await j.key("0");expect(back).toMatchObject({type:"goTo",goTo:"/3/8"});expect(back.removeParams).toContain(first.name);
+   // A first new native entry may contain an old chain field; do not
+   // treat it as a new offered package selection.
+   const fresh=await j.send("sales","/3/8",{isaacBuyerPackage:"5"});
+   expect(fresh).toMatchObject({name:"isaacBuyerPackage"});expect(countTable("payment_orders")).toBe(0);
+   const pro=await j.key("3","sales","/3/8");expect(pro.name).toMatch(/^isaacBuyerQuote/);expect(pro.name).not.toBe(first.name);
+   expect(audioText(pro)).toContain("199");expect(countTable("payment_orders")).toBe(0);
+   expect(await j.key("0","sales","/3/8")).toMatchObject({type:"goTo",goTo:"/3"});
+   const root=await j.send();expect(root.name).toBe("isaacBuyerPackage");
+   expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);
+   assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("requires a new exact quote key after switching packages and only issues the selected simulated payment module",async()=>{
+   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   const j=journey("buyer-native-consent","0500000001",true);
+   await j.send();const old=await j.key("1");await j.key("0");await j.send("sales","/3/8");
+   const pro=await j.key("3","sales","/3/8");
+   expect(await j.send("sales","/3/8",{[old.name]:"1"})).toMatchObject({name:pro.name});
+   expect(countTable("payment_orders")).toBe(0);
+   const stale=await j.send("sales","/3",{[pro.name]:"1"});expect(stale).toMatchObject({goTo:"/3/8"});
+   expect(countTable("payment_orders")).toBe(0);
+   const module=await j.send("sales","/3/8",{[pro.name]:"1"});
+   expect(module).toMatchObject({type:"creditCard",sum:199});
+   expect(countTable("payment_orders")).toBe(1);expect(countTable("sales_receipts")).toBe(0);expect(fetch).not.toHaveBeenCalled();
+ });
+ it("uses fresh native FAQ, answer and return modules, admitting voice only after explicit first-offer key",async()=>{
+   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
+   const j=journey("buyer-native-faq","0500000001",true);
+   await j.send();expect(await j.key("6")).toMatchObject({goTo:"/3/8"});
+   const first=await j.send("sales","/3/8",{isaacBuyerFaq:"4"});
+   expect(first).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4"});assertNoActions();
+   expect(await j.key("1","sales","/3/8")).toMatchObject({goTo:"/3"});
+   const info=await j.send();expect(info.name).toBe("isaacBuyerFaqBack");
+   expect(await j.key("0")).toMatchObject({goTo:"/3/8"});
+   expect(await j.send("sales","/3/8")).toMatchObject({name:"isaacBuyerFaq"});
+   expect(await j.key("4","sales","/3/8")).toMatchObject({goTo:"/7"});
+   expect(countTable("payment_orders")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("uses fresh native accounting and cancellation-menu entry, with no action on stale initial cancel key",async()=>{
+   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   const j=journey("buyer-native-accounting","0500000001",true);
+   await j.send();expect(await j.key("7")).toMatchObject({goTo:"/3/8"});
+   expect(await j.send("sales","/3/8",{isaacBuyerAccounting:"2"})).toMatchObject({name:"isaacBuyerAccounting"});
+   expect(await j.key("2","sales","/3/8")).toMatchObject({goTo:"/3"});
+   const cancel=await j.send("sales","/3",{isaacCancelSubscription:"1"});
+   expect(cancel).toMatchObject({name:"isaacCancelSubscription",enabledKeys:"0"});
+   expect(await j.key("0")).toMatchObject({goTo:"/3/8"});
+   expect(await j.send("sales","/3/8")).toMatchObject({name:"isaacBuyerAccounting"});
+   expect(await j.key("0","sales","/3/8")).toMatchObject({goTo:"/3"});
+   expect(await j.send()).toMatchObject({name:"isaacBuyerPackage"});
+   expect(countTable("payment_orders")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
+ it("refuses direct unbound alternate entry, and disabled native reentry returns canonical public menu",async()=>{
+   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   const direct=journey("direct-alternate","0765673575",true);
+   expect(await direct.send("sales","/3/8",{isaacBuyerPackage:"1"})).toMatchObject({goTo:"/3"});
+   env.BUYER_NATIVE_REENTRY="off";
+   expect(await direct.send("sales","/3/8",{isaacBuyerPackage:"1"})).toMatchObject({goTo:"/3"});
+   expect(countTable("payment_orders")).toBe(0);expect(fetch).not.toHaveBeenCalled();
+ });
  it("denies nonowner private alias before identifying or saving a customer",async()=>{
    enableNewJourney();
    const c0=Number(db.sql.prepare("SELECT COUNT(*) n FROM customers").get()?.n);

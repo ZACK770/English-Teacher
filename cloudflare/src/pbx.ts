@@ -453,6 +453,9 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   const nativeStep=nativeEnabled?nativeCandidate:undefined;
   const privateNativeChild=!!nativeCandidate&&nativeCandidate!=="root"&&!nativeEnabled;
   const personalLearning=!!nativeCandidate&&(nativeCandidate==="root"||nativeEnabled);
+  const buyerAlternate=route==="sales"&&s.systemPhone===SPEAKCALL_PHONE&&path===extensionPath(s.projectPath,"/3/8");
+  const buyerNative=env.BUYER_NATIVE_REENTRY==="on"&&s.systemPhone===SPEAKCALL_PHONE;
+  const publicSalesPath=route==="sales"&&(path===extensionPath(s.projectPath,"/3")||buyerAlternate&&buyerNative);
   const modeKey = personalLearning || privateNativeChild ? undefined : ({ basic: "isaacBasicMode", advanced: "isaacAdvancedMode", mode: "isaacMode" } as Record<string, string>)[route];
   const phoneTeachers=new Set(modeKey && p.PBXcallStatus!=="HANGUP"
     ? (await progress.listBots()).filter(bot=>bot.enabled&&bot.phone_enabled&&bot.role==="teacher").map(bot=>bot.id):[]);
@@ -506,7 +509,8 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     else {await b.saveContext(callId,{service_menu_offered:{customer:customerId,expires:Date.now()+120000}});result=menu("isaacServiceMode",SERVICE_MODE_COPY,"0,1,2");}
   } else if (route === "offer-hanukkah" || route === "offer-month") {
     result = await dedicatedOfferResponse(b, env, s.projectPath, p, customerId, route === "offer-month" ? "month" : "hanukkah");
-  } else if (route === "sales" || directOffer || completedOfferExit) {
+  } else if (buyerAlternate&&!buyerNative) result=p.PBXcallStatus==="HANGUP"?{type:"hangup"}:{type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:REMOVE};
+  else if (route === "sales" || directOffer || completedOfferExit) {
     const context = await b.loadContext("payments:" + callId);
     let ids: string[] = context.package_ids;
     if (!ids) {
@@ -522,12 +526,12 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
       ?? (route === "sales" && path === extensionPath(s.projectPath,"/33") && p.PBXcallStatus !== "HANGUP" &&
           await startIntroEnabled(b.db).catch(()=>true) && !await store.orderForCall(callId)
         ? {type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:["isaacOffer","isaacOfferUnavailable","isaacPayConfirm","isaacPayExit"]}
-        : route === "sales" && path === extensionPath(s.projectPath, "/3")
-        ? (context.buyer_sales || await startIntroEnabled(b.db))
+        : publicSalesPath
+        ? (buyerAlternate || context.buyer_sales || await startIntroEnabled(b.db))
           ? await buyerSalesResponse(store,env,s.projectPath,p,customerId,async()=>{
             const intro=await startIntroAvailability(b.db,customerId).catch(()=>({available:false,remaining:0}));
             return schoolFaqCatalog(await b.list("packages").catch(()=>[]),paymentsConfigured(env),intro.available);
-          },serviceVoiceAvailable(env)?()=>voice("sales"):undefined).then(selectableMenuResult)
+          },serviceVoiceAvailable(env)?()=>voice("sales"):undefined,buyerNative?path:undefined).then(selectableMenuResult)
           : await salesFaqResponse(b, s.projectPath, p, customerId, async () => {
           const intro = await startIntroAvailability(b.db, customerId).catch(() => ({available:false,remaining:0}));
           return schoolFaqCatalog(await b.list("packages").catch(() => []), paymentsConfigured(env), intro.available);
@@ -579,7 +583,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     await b.saveContext(callId, { qa_phone_trial_caller: qaPhone });
   }
   const inboundServiceAudio = !offerContext.offer_call && (
-    route === "service" || route === "sales" && path === extensionPath(s.projectPath, "/3") ||
+    route === "service" || publicSalesPath ||
     ["main", "options", "quota", "teachers", "mode", "basic", "advanced", "languages", "translator", "start-translation"].includes(route)
   );
   const fixedThanks = "ההודעה נשמרה, תודה. לחזרה הקישו אפס. לסיום הקישו אחת.";
@@ -622,11 +626,11 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   }
   if (personalRoot || personalLearning) result = selectableMenuResult(result);
   const scopedMenu = s.systemPhone === SPEAKCALL_PHONE && ((route === "options" && path === extensionPath(s.projectPath,"/2")) || personalLearning ||
-    (route === "quota" && path === extensionPath(s.projectPath,"/88")) || (route === "sales" && path === extensionPath(s.projectPath,"/3")) ||
+    (route === "quota" && path === extensionPath(s.projectPath,"/88")) || publicSalesPath ||
     (route === "service" && path === extensionPath(s.projectPath,"/4")));
   if (scopedMenu) result = await boundMissingMenuKey(b,customerId,callId,path,s.projectPath,p,result,REMOVE);
   withRecordedAudio(result, s.publicBaseUrl, inboundServiceAudio);
-  if(route==="sales"&&path===extensionPath(s.projectPath,"/3")&&!offerContext.offer_call&&!p.isaacPayConfirm&&!p.isaacPayStatus&&p.PBXcallStatus!=="HANGUP"){
+  if(publicSalesPath&&!offerContext.offer_call&&!p.isaacPayConfirm&&!p.isaacPayStatus&&p.PBXcallStatus!=="HANGUP"){
     result=await withPublicSalesGoogleAudio(result,env,s,ctx);
   }
   const inputs = Object.fromEntries(Object.entries(p).filter(([key]) => key.startsWith("isaac") || key === "FILEID_isaacMessage").map(([key, value]) => [key, value.slice(0, 200)]));

@@ -28,6 +28,8 @@ PHONE_YIDDISH_PAUSED = "on"
 # Public first-input routes /2/2/1–3 verified at provider and canary-tested in isolation.
 # This flag does not change the separate identity guard for private /0.
 PERSONAL_PREF_NATIVE_STEPS = "on"
+# Fresh native API extension after explicit buyer preview back; /3/8 verified.
+BUYER_NATIVE_REENTRY = "on"
 SALES_OFFER_MODE = "on"
 # Outbound sales calls require approved owner test and explicit release; default paused.
 SALES_OFFER_OUTBOUND_MODE = "off"

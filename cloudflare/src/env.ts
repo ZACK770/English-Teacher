@@ -41,6 +41,7 @@ export interface Env {
   PHONE_PROMOTIONS?: "on" | "off";
   PHONE_YIDDISH_PAUSED?: "on" | "off";
   PERSONAL_PREF_NATIVE_STEPS?: "off" | "owner-qa" | "on";
+  BUYER_NATIVE_REENTRY?: "off" | "on";
   PHONE_YIDDISH_NOTICE?: "on" | "off";
   CONTENT_SAFETY_MODE?: "off" | "on";
   CONTENT_SAFETY_LISTS?: string;
