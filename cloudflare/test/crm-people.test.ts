@@ -1,3 +1,4 @@
+import { BasicTranslator } from "../src/basic";
 import { seedApprovedBuyerAudio } from "./buyer-audio-fixture";
 import { enableStartIntro } from "./start-intro-fixture";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
@@ -64,6 +65,7 @@ describe("test caller full reset from IVR and CRM", () => {
   let target: string;
   let send: ReturnType<typeof vi.fn>;
   let provider: MockInstance<typeof fetch>;
+  let fixedSpeech: MockInstance<BasicTranslator["speak"]>;
   const call = async (extra: Record<string, string> = {}, caller = "+972527180504", route = "options") => {
     const body = new URLSearchParams({
       callback_key: "pbx-body-secret", PBXcallId: "self-reset-call", PBXphone: caller,
@@ -73,7 +75,25 @@ describe("test caller full reset from IVR and CRM", () => {
       method: "POST", body,
     }), env);
     expect(res.status).toBe(200);
-    return await res.json() as any;
+    const result=await res.json() as any;
+    // This fixture still exercises the authenticated HTTP boundary. Decode
+    // only the synthetic, exact-text-hash Google recording for business-copy
+    // assertions; require an actual fileLink, never a raw static fallback.
+    const decode=async (item:any):Promise<any>=>{
+      if(Array.isArray(item))return Promise.all(item.map(decode));
+      if(!Array.isArray(item.files))return item;
+      return {...item,files:await Promise.all(item.files.map(async(file:any)=>{
+        const found=String(file.fileLink??"").match(/\/fixed-google\/([a-f0-9]{64})\/([a-f0-9]{64})\.wav$/);
+        if(!found)return file;
+        expect(file.text).toBeUndefined();
+        for(const [text,lang,voice] of fixedSpeech.mock.calls){
+          expect(lang).toBe("he-IL");expect(voice).toBe("Chirp3-HD-Charon");
+          if(await sha256Hex(JSON.stringify(["he-IL-Chirp3-HD-Charon",text]))===found[1])return {...file,text};
+        }
+        throw new Error("Synthetic fixed link has no exact Google source");
+      }))};
+    };
+    return decode(result);
   };
   const requestCode = { isaacOptions: "7", testResetConfirm: "1" };
   const latestCode = () => send.mock.calls.at(-1)![0].text.match(/\b\d{8}\b/)[0] as string;
@@ -93,6 +113,7 @@ describe("test caller full reset from IVR and CRM", () => {
     VALUES (?,?,?,?,?,5900,0,?,?,?)`).run(id, id + "-call", target, "school-step", '{"billing":"one_time"}', state, at, at);
   beforeEach(async () => {
     send = vi.fn().mockResolvedValue(undefined);
+    fixedSpeech=vi.spyOn(BasicTranslator.prototype,"speak").mockResolvedValue(new Uint8Array(640).fill(7));
     provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
       const body = new URLSearchParams(String(init?.body));
       if (body.get("Action") === "GetKevaId") return Response.json({ KevaId: body.get("KevaId"), KevaStatus: "1", KevaPhone: phone });
