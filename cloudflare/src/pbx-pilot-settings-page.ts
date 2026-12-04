@@ -52,7 +52,7 @@ fieldset{border:1px solid #e2e8ec;border-radius:12px;margin:16px 0;padding:14px}
 <section id="english-settings-panel" hidden>
 <h2>טיוטת תמהיל הקול</h2>
 <p class="status">אותה טיוטה משמשת לדגימה, לשיחת המיקרופון ולשמירה לחיוג הבא ל־888.</p>
-<p class="status">מנוע תמלול: Soniox · מנוע שיחה: OpenRouter. שיחות המורה בשלוחות 1 ו־888 משתמשות בתמהיל Cascade. הפורטל מנוהל בנפרד.</p>
+<p class="status">מנוע תמלול: Soniox · מנוע שיחה: <span id="english-model-provider">OpenRouter</span>. שיחות המורה בשלוחות 1 ו־888 משתמשות בתמהיל Cascade. הפורטל מנוהל בנפרד.</p>
 <label for="model">מודל המורה</label><select id="model" disabled></select>
 <div class="line"><button type="button" class="secondary" id="preset-budget" disabled>חסכוני · WaveNet</button><button type="button" class="secondary" id="preset-balanced" disabled>מאוזן · Soniox</button><button type="button" class="secondary" id="preset-premium" disabled>פרימיום · Inworld TTS-2</button><button type="button" class="secondary" id="preset-chirp" disabled>Chirp 3 HD · דו־לשוני</button></div>
 <p class="muted">בחירת תמהיל ממלאת את הטופס בלבד. שמור ואז חייג 888.</p>
@@ -330,7 +330,7 @@ function phoneVoices(selected) {
 function mixText(mix) {
   const tuning = mix.tuning ?? tuningDefaults;
   return [
-    'Soniox + OpenRouter + ' + (mix.speech === 'google' ? 'Google' : mix.speech==='soniox' ? 'Soniox TTS' : 'Inworld '+(mix.inworldModel||'inworld-tts-2-flash')+' / '+(mix.speechLanguage||'auto')),
+    'Soniox + ' + (catalog?.directText?'Google Gemini Direct':'OpenRouter') + ' + ' + (mix.speech === 'google' ? 'Google' : mix.speech==='soniox' ? 'Soniox TTS' : 'Inworld '+(mix.inworldModel||'inworld-tts-2-flash')+' / '+(mix.speechLanguage||'auto')),
     mix.model + ' / ' + mix.voice, 'מהירות ' + (mix.speech === 'google' && isChirpVoice(mix.voice) ? 'ברירת הספק' : mix.speed),
     'טמפרטורה ' + (mix.temperature ?? 'מהתבנית / ספק'),
     'רמזי שפה ' + (mix.languages?.length ? mix.languages.join(', ') : 'מהתבנית / עברית ואנגלית'),
@@ -432,6 +432,7 @@ function updatePreview() {
   const isInworld = !isModel && $('speech').value === 'inworld';
   for (const id of ['preview-language','preview-language-label','preview-tts-model','preview-tts-model-label']) $(id).hidden = !isInworld;
   $('key').value = '';
+  $('key').disabled = isModel && !!catalog?.directText;
   $('key').placeholder = isModel || $('speech').value !== 'google' ? 'אופציונלי · חיבור הספק המוגדר בשרת' : 'מפתח Google לדגימה, אם לא הוגדר בשרת';
   $('prompt').hidden = $('prompt-label').hidden = !isModel;
 }
@@ -582,7 +583,7 @@ async function refresh() {
       if (event.event_name === 'pilot_usage') write('tokens', details.input + ' / ' + details.output);
       if (event.event_name === 'pilot_usage' || event.event_name === 'cascade_usage') {
         write('cost', money(details.total));
-        write('cost-detail', 'מודל מדווח ' + money(details.llm_reported_usd) +
+        write('cost-detail', (typeof details.llm_estimated_usd==='number'?'מודל משוער ' + money(details.llm_estimated_usd):'מודל מדווח ' + money(details.llm_reported_usd)) +
           ' · תמלול משוער ' + money(details.stt_estimated_usd) + ' · הקראה משוערת ' + money(details.tts_estimated_usd));
       }
       append('events', Math.round(event.since_call_start_ms) + ' ms · ' +
@@ -686,10 +687,10 @@ function applyPreset(model,speech,voice,ttsModel='inworld-tts-2-flash',language=
   $('phone-inworld-model').value=ttsModel;$('phone-inworld-language').value=language;$('preview-tts-model').value=ttsModel;$('preview-language').value=language;
   updatePreview();showSchoolDraft();write('settings-status','התמהיל מוכן. לחץ שמור כדי לבדוק בחיוג הבא ל־888.');
 }
-$('preset-budget').onclick=()=>applyPreset('google/gemini-3.1-flash-lite','google','wave-mix-B-D');
-$('preset-balanced').onclick=()=>applyPreset('google/gemini-3.1-flash-lite','soniox','Adrian');
-$('preset-premium').onclick=()=>applyPreset('google/gemini-3-flash-preview','inworld','Amos','inworld-tts-2','mixed');
-$('preset-chirp').onclick=()=>applyPreset('google/gemini-3-flash-preview','google','chirp-mix-charon');
+$('preset-budget').onclick=()=>applyPreset(catalog?.directText?'google/gemini-2.5-flash-lite':'google/gemini-3.1-flash-lite','google','wave-mix-B-D');
+$('preset-balanced').onclick=()=>applyPreset(catalog?.directText?'google/gemini-2.5-flash-lite':'google/gemini-3.1-flash-lite','soniox','Adrian');
+$('preset-premium').onclick=()=>applyPreset(catalog?.directText?'google/gemini-2.5-flash-lite':'google/gemini-3-flash-preview','inworld','Amos','inworld-tts-2','mixed');
+$('preset-chirp').onclick=()=>applyPreset(catalog?.directText?'google/gemini-2.5-flash-lite':'google/gemini-3-flash-preview','google','chirp-mix-charon');
 $('save').onclick = () => save(false);
 $('rollback').onclick = () => save(true);
 $('calls').onchange = refresh;
@@ -764,6 +765,7 @@ $('stt-compare').onclick=async()=>{const button=$('stt-compare');const result=$(
     const settings = await api('settings');
     authorized = true;
     catalog = await api('catalog');
+    if(catalog.directText) write('english-model-provider','Google Gemini ישיר · 2.5 Flash-Lite');
     applySettings(settings);
     await loadChannels();
     updatePreview();

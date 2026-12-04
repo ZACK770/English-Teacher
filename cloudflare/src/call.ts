@@ -10,7 +10,7 @@ import { knownQACall, qaAuthorized, qaMix, QA_MAX_MS, registerQACall, reserveQA 
 import { googlePilotVoices, googleVoiceModel, isGoogleChirpVoice, synthesizeGoogleStandard } from "./pbx-pilot-google";
 import type { SchoolVoiceTiers, SchoolVoiceTier, SchoolVoiceSettingsEnvelope } from "./school-voice-tiers";
 import { fallbackVoicesInput, type FallbackVoice } from "./tts-fallback";
-import { pilotDirectEnabled } from "./pilot-direct-text";
+import { pilotDirectEnabled, PILOT_DIRECT_MODEL } from "./pilot-direct-text";
 import { cascadeForMix, managerMode, pilotActive, pilotCallEnv, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix, type VoiceMix } from "./voice-mix";
 
 type PilotVersions = { active: PilotMix; previous?: PilotMix };
@@ -56,7 +56,7 @@ export class CallSession {
         }
         return Response.json(config, { headers: settingsHeaders });
       }
-      const active = pilotActive(versions.active);
+      const active = pilotActive(this.directTextMix(versions.active));
       const headers = settingsHeaders;
       if (new URL(request.url).searchParams.get("export") === "1") {
         const endpointMs = active.endpointMs ?? (await new ProgressStore(this.env.DB)
@@ -69,7 +69,7 @@ export class CallSession {
           audio: { transport: "Technoline WebSocket", encoding: "PCM16", channels: 1, sample_rate_hz: 8000 },
           pipeline: {
             transcription: { provider: "Soniox" },
-            model: { provider: "OpenRouter", id: active.model },
+            model: { provider: pilotDirectEnabled(this.env) ? "Google Gemini Direct" : "OpenRouter", id: active.model },
             speech: active.speech === "google"
               ? { provider: "Google Cloud Text-to-Speech", model: googleVoiceModel(active.voice), voice: active.voice }
               : active.speech==="soniox"?{provider:"Soniox",model:"tts-rt-v2",voice:active.voice}
@@ -120,7 +120,7 @@ export class CallSession {
           if (tier !== "interest" && tier !== "paid") return Response.json({error:"בחר קהל לתמהיל."},{status:400,headers:settingsHeaders});
           if (current.enabled) return Response.json({error:"כבה את החלוקה לפני עריכת תמהיל, כדי לא לשנות שיחות חיות ללא אישור."},{status:409,headers:settingsHeaders});
           const saved = await transaction.get<PilotVersions>(PILOT_SETTINGS_KEY);
-          const active = resolveVoiceMix(saved?.active ?? defaults);
+          const active = resolveVoiceMix(this.directTextMix(saved?.active ?? defaults));
           const expected = voiceMixInput.safeParse(body?.expectedMix);
           if (!expected.success || JSON.stringify(resolveVoiceMix(expected.data)) !== JSON.stringify(active))
             return Response.json({error:"שמור ובדוק קודם את תמהיל 888."},{status:409,headers:settingsHeaders});
@@ -132,7 +132,7 @@ export class CallSession {
           const expected = (body?.expectedTiers ?? {}) as Partial<SchoolVoiceTiers>;
           const unchanged = (tier:SchoolVoiceTier) => {
             const parsed = voiceMixInput.safeParse(expected[tier]);
-            return parsed.success && !!current[tier] && JSON.stringify(resolveVoiceMix(parsed.data))===JSON.stringify(resolveVoiceMix(current[tier]!));
+            return parsed.success && !!current[tier] && JSON.stringify(resolveVoiceMix(parsed.data))===JSON.stringify(resolveVoiceMix(this.directTextMix(current[tier]!)));
           };
           if (!unchanged("interest") || !unchanged("paid") || !current.interest || !current.paid ||
             !cascadeForMix(this.env,current.interest,googleKey) || !cascadeForMix(this.env,current.paid,googleKey) ||
@@ -153,7 +153,7 @@ export class CallSession {
         let target: VoiceMix;
         if (mode === "cascade") {
           const saved = await transaction.get<PilotVersions>(PILOT_SETTINGS_KEY);
-          target = resolveVoiceMix(saved?.active ?? defaults);
+          target = resolveVoiceMix(this.directTextMix(saved?.active ?? defaults));
           const expected = voiceMixInput.safeParse(body.expectedMix);
           if (!expected.success || JSON.stringify(resolveVoiceMix(expected.data)) !== JSON.stringify(target)) {
             return Response.json({ error: "טענו את התמהיל השמור ובדקו אותו לפני החלה." }, { status: 409, headers: settingsHeaders });
@@ -211,14 +211,14 @@ export class CallSession {
         semantic: managerMode(body.semantic) ?? previous.semantic,
       } : saved?.previous;
       if (!selected) return Response.json({ error: "No previous settings" }, { status: 409 });
-      const active = pilotActive({ ...selected, fallbackVoices: saved?.active.fallbackVoices });
+      const active = pilotActive(this.directTextMix({ ...selected, fallbackVoices: saved?.active.fallbackVoices }));
       const googleKey = key || ((await transaction.get<string>(GOOGLE_KEY)) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY);
       const googleConfigured = Boolean(googleKey);
       const problem = voiceMixProblem(active, this.env.PBX_PILOT_INWORLD_KEY, googleKey);
       if (problem) return Response.json({ error: problem }, { status: 400, headers: settingsHeaders });
       if (key) await transaction.put(GOOGLE_KEY, key);
       const activeEffective = this.effectiveMix(active, googleKey);
-      if (JSON.stringify(active) === JSON.stringify(pilotActive(previous))) {
+      if (JSON.stringify(active) === JSON.stringify(pilotActive(this.directTextMix(previous)))) {
         return Response.json({ ...saved, active, activeEffective, googleConfigured }, { headers: settingsHeaders });
       }
       const versions = { active, previous };
@@ -230,18 +230,23 @@ export class CallSession {
   private async productionStatus(storage: Pick<DurableObjectStorage, "get">, mix?: VoiceMix | null) {
     const previous = await storage.get<{ mix: VoiceMix | null }>(SCHOOL_PREVIOUS);
     const googleKey = mix?.speech === "google" ? await storage.get<string>(GOOGLE_KEY) ?? this.env.PBX_PILOT_GOOGLE_TTS_KEY : undefined;
-    const production = mix ? resolveVoiceMix(mix) : null;
+    const production = mix ? resolveVoiceMix(this.directTextMix(mix)) : null;
+    const tiers = await storage.get<SchoolVoiceTiers>(SCHOOL_TIERS) ?? {enabled:false};
     return {
       production,
       productionEffective: production && this.effectiveMix(production, googleKey),
       productionCanRollback: !!previous?.mix,
       productionFallbackVoices: await storage.get<FallbackVoice[] | null>(SCHOOL_FALLBACKS) ?? null,
-      productionTiers: await storage.get<SchoolVoiceTiers>(SCHOOL_TIERS) ?? {enabled:false},
+      productionTiers: {...tiers,...(tiers.interest?{interest:this.directTextMix(tiers.interest)}:{}),...(tiers.paid?{paid:this.directTextMix(tiers.paid)}:{})},
     };
   }
 
+  private directTextMix<T extends VoiceMix>(mix:T):T {
+    return pilotDirectEnabled(this.env) ? {...mix,model:PILOT_DIRECT_MODEL} : mix;
+  }
+
   private effectiveMix(mix: VoiceMix, googleKey?: string) {
-    return cascadeForMix(this.env, mix, googleKey) ? resolveVoiceMix(mix) : null;
+    return cascadeForMix(this.env, mix, googleKey) ? resolveVoiceMix(this.directTextMix(mix)) : null;
   }
 
   private async googleKey() {
@@ -326,7 +331,7 @@ export class CallSession {
       starting = true;
       this.ctx.waitUntil((async () => {
         const supplied = typeof event.data === "string" && event.data.length <= 4096 ? JSON.parse(event.data) : null;
-        const draft = machine ? qaMix(supplied) : supplied;
+        const draft = machine ? qaMix(supplied,pilotDirectEnabled(this.env)) : supplied;
         if (!draft) return reject("invalid_voice_mix");
         const parsed = voiceMixInput.safeParse(draft);
         if (!parsed.success) return reject("invalid_voice_mix");

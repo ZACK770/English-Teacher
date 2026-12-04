@@ -4,6 +4,7 @@ import { googlePilotVoices, isGoogleChirpVoice, estimateGoogleSpeechUsd, synthes
 import { b64encode, wav } from "./audio";
 import { sonioxVoices, synthesizeSonioxMixed } from "./tts-fallback";
 import { inworldSpeechText } from "./speech-language";
+import { pilotDirectEnabled, pilotDirectReply, PILOT_DIRECT_MODEL } from "./pilot-direct-text";
 import { voiceMixInput } from "./voice-mix";
 
 const previewTuning = voiceMixInput.pick({ speed: true, temperature: true, languages: true,
@@ -25,7 +26,8 @@ const voices = {
 };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
-async function catalog() {
+async function catalog(env:Env) {
+  if (pilotDirectEnabled(env)) return json({models:models.filter(model => model.id === PILOT_DIRECT_MODEL), voices, directText:true});
   try {
     const response = await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(4500) });
     if (!response.ok) throw new Error();
@@ -87,6 +89,25 @@ async function preview(request: Request, env: Env, googleKey: () => Promise<stri
   const { speed, temperature } = parsed.data;
   const signal = AbortSignal.timeout(12_000);
   if (body.mode === "yiddish" && isYiddishVoice(body.voice)) return yiddishPreview({...env,YIDDISH_TOOLS_API_KEY:key||env.YIDDISH_TOOLS_API_KEY}, body.text, body.voice);
+  if (body.mode === "model" && pilotDirectEnabled(env)) {
+    if (body.model !== PILOT_DIRECT_MODEL || key) return json({error:"בדיקת המודל משתמשת רק ב־Gemini 2.5 Flash-Lite ובחיבור הישיר בשרת."},400);
+    const start = Date.now();
+    const response = await pilotDirectReply(env,{max_tokens:240,temperature:temperature ?? undefined,messages:[
+      {role:"system",content:typeof body.prompt==="string"?body.prompt.slice(0,4000):"You are an English tutor. Give a short correction and ask the learner to try again."},
+      {role:"user",content:body.text},
+    ]},signal);
+    const raw = await response.text();
+    let text = "", usage: Record<string,unknown> | undefined;
+    for (const line of raw.split("\n")) {
+      if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+      const event=JSON.parse(line.slice(6));
+      if(event.error || event.choices?.[0]?.delta?.tool_calls?.length) return json({error:"לא התקבלה תשובה תקינה מהמודל."},502);
+      text += event.choices?.[0]?.delta?.content ?? "";
+      if (event.usage) usage=event.usage;
+    }
+    return raw.includes("data: [DONE]") && text.trim()
+      ? json({text,usage,ms:Date.now()-start}) : json({error:"לא התקבלה תשובה תקינה מהמודל."},502);
+  }
   if (body.mode === "model" && models.some(model => model.id === body.model)) {
     const credential = key || env.PBX_PILOT_OPENROUTER_KEY;
     if (!credential) return json({ error: "הדבק מפתח OpenRouter קיים בשדה מפתח ספק, או השאר ריק כשהוא מוגדר בשרת." }, 400);
@@ -150,7 +171,7 @@ export async function pilotLab(request: Request, env: Env, section: string,
   googleKey = async () => env.PBX_PILOT_GOOGLE_TTS_KEY): Promise<Response> {
   const query = new URL(request.url).searchParams;
   try {
-    if (section === "catalog" && request.method === "GET") return catalog();
+    if (section === "catalog" && request.method === "GET") return catalog(env);
     if (section === "calls" && request.method === "GET") {
       return await calls(env.DB, query.get("id"), Number(query.get("after")) || 0, Number(query.get("afterTurn")) || 0);
     }

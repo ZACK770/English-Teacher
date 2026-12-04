@@ -32,11 +32,11 @@ export const QA_PRESETS = {
   chirp: {model:"google/gemini-3-flash-preview", speech:"google", voice:"chirp-mix-charon"},
 } satisfies Record<string,PilotMix>;
 
-export function qaMix(draft: unknown): PilotMix | null {
+export function qaMix(draft: unknown, direct = false): PilotMix | null {
   if (!draft || typeof draft !== "object" || Array.isArray(draft) ||
       Object.keys(draft).length !== 1 || !("preset" in draft) || typeof draft.preset !== "string" ||
       !Object.hasOwn(QA_PRESETS,draft.preset)) return null;
-  return {...QA_PRESETS[draft.preset as keyof typeof QA_PRESETS],
+  return {...QA_PRESETS[draft.preset as keyof typeof QA_PRESETS], ...(direct?{model:"google/gemini-2.5-flash-lite"}:{}),
     capture:true, coach:"active", semantic:"off", languages:["he","en"]};
 }
 

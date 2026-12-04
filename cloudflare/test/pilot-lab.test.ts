@@ -68,6 +68,25 @@ describe("pilot voice lab", () => {
     expect((await preview.json() as any).text).toBe("Coffee or water?");
   });
 
+  it("lists only native Lite and runs owner model preview without Router or caller key", async () => {
+    const provider=vi.fn(async(request:Request)=>{
+      expect(await request.json()).toMatchObject({model:"gemini-2.5-flash-lite"});
+      return new Response('data: {"choices":[{"delta":{"content":"Coffee or water?"}}]}\n\ndata: [DONE]\n');
+    });
+    const network=vi.fn(async()=>{throw new Error("unexpected direct network")});
+    vi.stubGlobal("fetch",network);
+    const env={...environment(),SPEAKCALL_DIRECT_TEXT:"on",DIRECT_GEMINI_TEXT:{fetch:provider}} as unknown as Env;
+    const catalog=await pilot.fetch(new Request(base+"/catalog",{headers:{Cookie:cookie}}),env);
+    expect(await catalog.json()).toMatchObject({directText:true,models:[{id:"google/gemini-2.5-flash-lite"}]});
+    const session=new CallSession({} as DurableObjectState,{...env,PBX_PILOT_ADMIN_TOKEN:"test-admin"});
+    const preview=(model:string,key="")=>session.fetch(new Request(base+"/preview",{method:"POST",headers:{Authorization:"Bearer test-admin"},body:JSON.stringify({mode:"model",model,key,text:"Hello"})}));
+    expect((await preview("google/gemini-3-flash-preview")).status).toBe(400);
+    expect((await preview("google/gemini-2.5-flash-lite","foreign-key")).status).toBe(400);
+    expect(await (await preview("google/gemini-2.5-flash-lite")).json()).toMatchObject({text:"Coffee or water?"});
+    expect(provider).toHaveBeenCalledOnce();
+    expect(network).not.toHaveBeenCalled();
+  });
+
   it("retains the selectable curated models during a catalog outage", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
     const response = await pilot.fetch(new Request(base + "/catalog", { headers: { Cookie: cookie } }), environment());
