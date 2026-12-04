@@ -48,3 +48,25 @@ it("never substitutes classic speech for a missing fixed recording, or edits a v
   expect(await googleOnlyIvr(quote,{} as Env,config,"/3",true)).toEqual(quote);
   expect(noGoogle).toHaveBeenCalledTimes(1);
 });
+
+it("publishes only allowlisted fixed vendor messages after the positive QA proof",async()=>{
+  const {verifiedVendorMessages,verifiedFixedDownload}=await import("../src/verified-fixed-google");
+  const bytes=new Uint8Array([82,73,70,70,1,0,0,0]);
+  const digest=createHash("sha256").update(bytes).digest("hex");
+  const proof={text_sha256:"497016744827a85bfc3befeabfeeca7812b31cdaad74c37734b85772d21f9cf2",audio_sha256:digest,cache_id:"ivr-preview-"+"a".repeat(64),model:"gemini-3.8-flash-tts",voice:"Charon"};
+  const rows=[{id:"vendor-s3003",body:JSON.stringify(proof)},{id:"vendor-s9999",body:JSON.stringify(proof)},{id:"vendor-s3004",body:JSON.stringify(proof)}];
+  const env={DB:{prepare:()=>({bind:()=>({all:async()=>({results:rows})})})}} as unknown as Env;
+  const original={type:"creditCard",sum:59,sumChangeable:"no",confirm:"yes",name:"isaacPayStatus"};
+  const result=await verifiedVendorMessages(original,env,"https://line.example");
+  expect(result).toMatchObject(original);
+  expect(Object.keys(result.systemMessages)).toEqual(["S3003"]);
+  expect(result.systemMessages.S3003[0].fileLink).toBe("https://line.example/v1/technoline/verified-google/vendor-s3003/"+digest+".wav");
+  vi.spyOn(BusinessStore.prototype,"record").mockResolvedValue(proof);
+  const read=vi.spyOn(BusinessStore.prototype,"getAudio").mockResolvedValue({narration_id:proof.cache_id,text_hash:"",wav:bytes});
+  const request=new Request(result.systemMessages.S3003[0].fileLink);
+  expect(new Uint8Array(await (await verifiedFixedDownload(request,env,"vendor-s3003",digest)).arrayBuffer())).toEqual(bytes);
+  read.mockResolvedValue({narration_id:proof.cache_id,text_hash:"",wav:new Uint8Array([0])});
+  await expect(verifiedFixedDownload(request,env,"vendor-s3003",digest)).rejects.toThrow();
+  rows.length=0;
+  expect(await verifiedVendorMessages(original,env,"https://line.example")).toBe(original);
+});
