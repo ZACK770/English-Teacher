@@ -907,7 +907,7 @@ it("blocks browser, PBX, and text calls at the shared budget without connecting 
   const play = vi.spyOn(phoneTutor as any, "playFinalNotice").mockResolvedValue(undefined);
   await phoneTutor.run(JSON.stringify({ ...start, token: "test-channel", callId: "phone-budget", caller: "0500000002" }), "student", false);
   expect(browser.send).toHaveBeenCalledWith(JSON.stringify({ type: "hangup", reason: "gemini_budget_reached" }));
-  expect(play).toHaveBeenCalledExactlyOnceWith("overload");
+  expect(play).toHaveBeenCalledExactlyOnceWith("overload",false);
   expect(phone.send).toHaveBeenLastCalledWith(JSON.stringify({type:"transfer_extension",target:"/99/4"}));
   expect(db.sql.prepare("SELECT call_id FROM usage_allocations WHERE call_id IN ('web-budget','phone-budget')").all()).toEqual([]);
   expect((await request("/v1/bots/student/turn", tokenA, { text: "Hello" })).status).toBe(429);
@@ -1046,7 +1046,7 @@ it.each(["setup", "connected"])("plays the correct notice and exits at the %s ha
   vi.spyOn(tutor as any, "pacedOutput").mockResolvedValue(undefined);
   vi.spyOn(tutor as any, "watchdog").mockResolvedValue(undefined);
   await tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "isaac-channel", callId: "hard-limit", caller: "0500000002" }), "isaac-basic", false);
-  expect(play).toHaveBeenCalledExactlyOnceWith(stage === "setup" ? "fault" : "renew");
+  expect(play).toHaveBeenCalledExactlyOnceWith(stage === "setup" ? "fault" : "renew",false);
   expect(socket.send).toHaveBeenLastCalledWith(transferCommand("/88"));
 });
 
