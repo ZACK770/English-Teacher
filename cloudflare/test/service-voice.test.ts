@@ -151,6 +151,27 @@ describe("spoken FAQ and durable service intake",()=>{
   const save=vi.fn(async()=>({id:"case",state:"open" as const,callbackQueued:false}));const c=new ServiceVoiceConversation(faq,save,phone,"service");
   for(const phrase of ["I don't want to cancel my subscription","Can I cancel my subscription?","אני לא מבקש לבטל את המנוי","אם אני רוצה לבטל את המנוי מה עושים","אני רוצה לבטל את המנוי של אבא שלי","I don't want a callback","לא צריך שיחה חוזרת","אפשר שיחה חוזרת?"]){await c.respond(phrase);expect(save,phrase).not.toHaveBeenCalled();}
  });
+ it.each(["פנייה","פניה"])("persists a spoken %s immediately and keeps the separate no-callback instruction",async noun=>{
+   const callId="intake-test",details="אני רוצה להשאיר "+noun+" לשירות. זאת פנייה לבדיקת הקו בלבד. אין צורך לחזור אליי.";
+   await b.identifyCall(phone,callId,"ivr");
+   const customerId=(await b.customerForPhone(phone))!;
+   const c=new ServiceVoiceConversation(faq,input=>recordServiceIntake(env.DB,{...input,customerId,callId}),phone,"service");
+   const reply=await c.respond(details);
+   expect(reply.text).toContain("בקשת השירות נקלטה");
+   expect(reply.text).toContain("לא נרשמה בקשת חזרה");
+   const rows=db.sql.prepare("SELECT body FROM console_records WHERE kind='crm-care'").all().map(r=>JSON.parse(String(r.body)));
+   expect(rows).toHaveLength(1);expect(rows[0]).toMatchObject({service_kind:"service",details});
+   expect(count("callback_requests")).toBe(0);
+ });
+ it("opens only affirmative service requests, including natural ASR synonyms",async()=>{
+   const save=vi.fn(async()=>({id:"case",state:"open" as const,callbackQueued:false}));
+   for(const words of ["איך משאירים פנייה לשירות?", "האם אפשר לפתוח בקשת שירות?", "אני לא רוצה להשאיר פנייה לשירות", "אני רוצה להשאיר פנייה לשירות?", "אם אני רוצה לפתוח פניה לשירות מה עושים", "אני לא צריך עזרה", "אני רוצה לפתוח פניה אם יש צורך"]){
+     await new ServiceVoiceConversation(faq,save,phone,"service").respond(words);expect(save,words).not.toHaveBeenCalled();
+   }
+   for(const words of ["אני מבקשת לפתוח פניה לשירות","אני רוצה להשאיר פנייה לשירות","אני מעוניינת לשלוח פנייה לשירות"]){
+     await new ServiceVoiceConversation(faq,save,phone,"service").respond(words);expect(save).toHaveBeenLastCalledWith({kind:"service",details:words});
+   }
+ });
  it("withdraws only an explicit same-call retraction and reports the actual durable result",async()=>{
    const save=vi.fn(async()=>({id:"case",state:"open" as const,callbackQueued:false}));
    const withdraw=vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);

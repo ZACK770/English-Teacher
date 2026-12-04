@@ -14,7 +14,8 @@ const negative=/^(?:לא|לא תודה|אין צורך|לא רוצה|בלי סי
 const callback=/(?:תחזרו אלי|תחזרו אליי|שיחזרו אלי|שיחזרו אליי|שיתקשרו אלי|שיתקשרו אליי|תתקשרו אלי|תתקשרו אליי|רוצה שיחזרו|רוצה שיחה חוזרת|מבקש(?:ת)? שיחה חוזרת|(?:please |i want you to )?call me back|i want (?:a |the )?callback)/;
 const nonAction=/(?:^| )(?:לא|אינני|בלי|אם|איך|האם|אפשר|מה יקרה|מתי|למה|האם אפשר|איך אפשר)(?: |$)|\b(?:don t|dont|do not|not|if|can i|could i|how|what|whether|is it possible)\b/;
 const thirdParty=/(?:מנוי|מינוי) (?:של (?:אבא|אמא|חבר|אח|אשתי|בעלי|בן|בת|מישהו)|שלו|שלה|שלהם)|\b(?:his|her|their|someone else s|my father s|my mother s) subscription\b/;
-const noCallback=/אל תחזרו|אל תתקשרו|לא לחזור|לא צריך שיחה חוזרת|לא רוצה שיחזרו|לא רוצה שיחה חוזרת|\b(?:don t|dont|do not) (?:want (?:a )?callback|call me back)\b/;
+const explicitServiceRequest=/^(?:שלום )?(?:אני )?(?:רוצה|מבקש(?:ת)?|מעוניי?נ(?:ת)?) (?:להשאיר|לפתוח|לשלוח) (?:פניי?ה|בקשת שירות)(?: |$)/;
+const noCallback=/אין צורך (?:לחזור|להתקשר|בשיחה חוזרת)|בלי (?:לחזור|להתקשר) אלי|אל תחזרו|אל תתקשרו|לא לחזור|לא צריך שיחה חוזרת|לא רוצה שיחזרו|לא רוצה שיחה חוזרת|\b(?:don t|dont|do not) (?:want (?:a )?callback|call me back)\b/;
 const unknown="אין לי תשובה מאומתת לשאלה הזאת. אפשר לשאול על מחיר, דקות, חידוש ותשלום, או לומר שאני רוצה להשאיר בקשת שירות.";
 
 export class ServiceVoiceConversation {
@@ -29,7 +30,10 @@ export class ServiceVoiceConversation {
   private async open(kind:Kind,details?:string):Promise<ServiceTurn>{
     const r=await this.save({kind,...(details?{details}:{})});
     this.intakeKind=kind;
-    if(r.state==="closed")return{text:"הבקשה הזאת כבר נסגרה לטיפול. אם יש צורך חדש אפשר לפנות לשירות הלקוחות."};
+    if(r.state==="closed"){
+      this.awaiting=null;
+      return{text:"הבקשה הזאת כבר נסגרה לטיפול. אם יש צורך חדש אפשר לפנות לשירות הלקוחות."};
+    }
     this.awaiting="reason";
     return {text:kind==="cancel_request"?"בקשת הביטול נקלטה לטיפול. המנוי עדיין לא בוטל. אם תרצו, אפשר לספר לי את הסיבה, או לומר לא."
       :kind==="complaint"?"התלונה נקלטה לטיפול. אפשר לספר לי בקצרה מה קרה, או לומר שאין צורך."
@@ -41,7 +45,10 @@ export class ServiceVoiceConversation {
     if(/^(?:חזרה(?: לתפריט(?: החבילות| השירות)?)?|לתפריט(?: החבילות| השירות)?|סיימתי|זה הכל|תודה רבה שלום|return to menu|goodbye)$/.test(text)) return {text:"תודה, חוזרים לתפריט.",returnTo:/חבילות/.test(text)?"sales":this.source};
     const cancel=/(?:רוצה|מבקש(?:ת)?|מעוניי?נ(?:ת|ים)?) לבטל (?:את )?(?:המנוי|מנוי|המינוי)|(?:תבטלו|בטלו) (?:לי )?(?:את )?המנוי|\bcancel my subscription\b/.test(text)&&!nonAction.test(text)&&!thirdParty.test(text);
     const complaint=/(?:יש לי תלונה|רוצה להתלונן|מבקש(?:ת)? להתלונן|לא מרוצה|בעיה בשירות|יש תקלה|יש לי בעיה|השירות לא עובד|הקו לא עובד|אין לי גישה)/.test(text);
-    const service=/(?:רוצה (?:להשאיר )?בקשת שירות|צריך(?:ה)? (?:עזרה|נציג)|בקשת שירות|נציג אנושי)/.test(text);
+    const firstClause=raw.trim().split(/[.!;]/,1)[0];
+    const request=explicitServiceRequest.test(text) && !firstClause.includes("?") &&
+      !nonAction.test(norm(firstClause).replace(noCallback,"")) && !thirdParty.test(text);
+    const service=request || !firstClause.includes("?") && !nonAction.test(text) && /(?:רוצה (?:להשאיר )?בקשת שירות|צריך(?:ה)? (?:עזרה|נציג)|בקשת שירות|נציג אנושי)/.test(text);
     if (cancel && this.cancellationWithdrawn) return {text:"כבר משכתם את בקשת הביטול מהשיחה הזאת. לבקשה חדשה יש לפנות שוב לשירות הלקוחות."};
     if(cancel&&this.intakeKind!=="cancel_request")return this.open("cancel_request");
     const retract = /^(?:אני )?(?:כבר )?(?:לא רוצה לבטל(?: את המנוי)?|לא מבקש(?:ת)? לבטל(?: את המנוי)?|חזרתי בי מבקשת הביטול|אל תבטלו(?: לי)?(?: את המנוי)?|i don t want to cancel(?: my subscription)?)$/.test(text);
@@ -54,13 +61,17 @@ export class ServiceVoiceConversation {
       return {text:"נרשם שחזרתם בכם מבקשת הביטול מהשיחה הזאת. מצב המנוי אצל הסולק דורש בדיקה נפרדת."};
     }
     if(noCallback.test(text)){
+      // Declining a return call and requesting a service case are independent.
+      // Save the caller's details before acknowledging either on the phone.
+      const opened=request ? await this.open("service", raw.slice(0,600)) : undefined;
+      const receipt=opened ? (this.awaiting==="reason" ? "בקשת השירות נקלטה לטיפול. " : opened.text+" ") : "";
       this.awaiting=null;
       if(this.callbackConfirmed){
         const withdrawn=await this.withdrawCallback?.().catch(()=>false);
-        if(withdrawn){this.callbackConfirmed=false;return{text:"בקשת החזרה בוטלה עבור צוות השירות. לא תבוצע שיחה אוטומטית."};}
-        return{text:"בקשת חזרה כבר נרשמה, ולא הצלחתי לאמת שבוטלה. אפשר לפנות לשירות הלקוחות לעדכון."};
+        if(withdrawn){this.callbackConfirmed=false;return{text:receipt+"בקשת החזרה בוטלה עבור צוות השירות. לא תבוצע שיחה אוטומטית."};}
+        return{text:receipt+"בקשת חזרה כבר נרשמה, ולא הצלחתי לאמת שבוטלה. אפשר לפנות לשירות הלקוחות לעדכון."};
       }
-      return{text:"לא נרשמה בקשת חזרה חדשה."};
+      return{text:receipt+"לא נרשמה בקשת חזרה חדשה."};
     }
     if(this.awaiting==="alternate_phone"){
       if(negative.test(text)){this.awaiting=null;return{text:"לא נרשמה בקשת חזרה."};}
@@ -94,7 +105,7 @@ export class ServiceVoiceConversation {
       }
     }
     if(complaint)return this.open("complaint",raw.slice(0,600));
-    if(service)return this.open("service");
+    if(service)return this.open("service",request?raw.slice(0,600):undefined);
     const named=PLAN_NAMES.find(([pattern])=>pattern.test(text)); if(named)this.plan=named[1];
     const faq=await this.load();
     const follow=/^(?:ו?מה (?:המחיר|העלות|מקבלים)|ו?כמה (?:זה עולה|עולה|דקות|זמן|משלמים)|ו?מה (?:אחרי|לאחר) חודש|ו?איך (?:משלמים|מבטלים)|ו?זה מתחדש|ו?אחרי החודש הראשון|חודש הבא)/.test(text);
