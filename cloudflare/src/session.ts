@@ -908,6 +908,15 @@ export class TutorSession {
       }
       if (event.type === "cascade_rate_limited") {
         await this.latency("cascade_openrouter_429", { attempt: event.attempt, upstream_reported: event.upstreamReported }).catch(() => {});
+      } else if (event.type === "cascade_llm_diagnostic") {
+        await this.latency("cascade_llm_diagnostic", {
+          attempt: event.attempt, kind: event.kind, http_status: event.httpStatus,
+          provider_code: event.providerCode, step: event.step, learning_continuation: event.learningContinuation,
+        }).catch(() => {});
+      } else if (event.type === "cascade_learning_continuation") {
+        await this.latency("cascade_learning_continuation", {
+          tool: "report_learning_batch", format: "plain_spoken",
+        }).catch(() => {});
       } else if (event.type === "cascade_llm_unavailable") {
         if (this.safetyMuted) { this.endForContent("content_blocked"); return; }
         this.failureStarted ??= event.since;
