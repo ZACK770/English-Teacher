@@ -1,3 +1,4 @@
+import { seedApprovedBuyerAudio } from "./buyer-audio-fixture";
 import { enableStartIntro } from "./start-intro-fixture";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
@@ -137,6 +138,7 @@ describe("test caller full reset from IVR and CRM", () => {
     const fresh = await call({ PBXcallId: "next-call", PBXextensionPath: "/2" });
     expect(fresh.name).toBe("isaacOptions");
     expect(await new BusinessStore(env.DB).record("customers", target)).toMatchObject({ phone, name: "לקוח מהטלפון" });
+    await seedApprovedBuyerAudio(env);
     const sales = { PBXcallId: "next-sales-call", PBXextensionPath: "/3" };
     expect(await call(sales, phone, "sales")).toMatchObject({ name: "isaacBuyerPackage" });
     const quote = await call({ ...sales, isaacBuyerPackage: "1" }, phone, "sales");
