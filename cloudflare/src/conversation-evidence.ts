@@ -1,3 +1,4 @@
+import {directAssessmentJson,type DirectAssessmentReply} from "./direct-assessment";
 import type { LearningTarget } from "./learning";
 import { restrictedSchoolTopic } from "./school-scope";
 
@@ -98,28 +99,44 @@ const SYSTEM = [
   "Reject mere quotation, repetition, a translation question, a proper name or title of a film/book/institution, unclear/noisy ASR, a guessed interpretation, a different sense, or a word supplied by the tutor in this exchange. In particular a bare mention, title or keyword is never evidence of its ordinary lexical meaning; each approved word must contribute meaning to the coherent utterance. Prioritize avoiding false positives over coverage. Do not judge pronunciation from text. If uncertain omit it. Do not infer mastery; this is one independent observation only.",
   'Return only JSON {"approved":[candidate integer IDs]} with high-confidence approvals, no explanation, grades, text or extra keys.'
 ].join(" ");
+function assessmentGroups(candidates: readonly EvidenceCandidate[]) {
+  const groups=new Map<number,{tutor:string;learner:string;candidates:{id:number;word:string;meaning:string}[]}>();
+  for(const c of candidates) {
+    const group=groups.get(c.turn)??{tutor:redact(c.tutor).slice(-500),learner:redact(c.learner).slice(0,600),candidates:[]};
+    group.candidates.push({id:c.id,word:c.target.text,meaning:c.target.meaning_he});groups.set(c.turn,group);
+  }
+  return [...groups.values()];
+}
+function validatedEvidence(candidates:readonly EvidenceCandidate[],parsed:unknown):LearningTarget[]|null {
+  if(!parsed||typeof parsed!=="object"||Array.isArray(parsed)||Object.keys(parsed).join(",")!=="approved")return null;
+  const ids=(parsed as {approved:unknown}).approved;
+  if(!Array.isArray(ids)||ids.length>candidates.length||ids.some(id=>!Number.isInteger(id)||!candidates.some(c=>c.id===id))||new Set(ids).size!==ids.length)return null;
+  const approved=new Set<number>(ids);
+  return candidates.filter(c=>approved.has(c.id)).map(c=>c.target);
+}
+export async function assessConversationEvidenceDirect(candidates: readonly EvidenceCandidate[],reply:DirectAssessmentReply,timeoutMs=6500) {
+  if(!candidates.length)return null;
+  const result=await directAssessmentJson(reply,SYSTEM,assessmentGroups(candidates),450,timeoutMs);
+  if(!result)return null;
+  const {value,...usage}=result,approved=validatedEvidence(candidates,value);
+  return {approved:approved??[],valid:approved!==null,...usage};
+}
+/** Retained for explicitly chosen non-Gemini legacy models only. Never route
+ * a Gemini identifier back through OpenRouter. */
 export async function assessConversationEvidence(candidates: readonly EvidenceCandidate[], model: string, key: string, request: typeof fetch = fetch, timeoutMs=6500): Promise<{ approved: LearningTarget[]; cost:number|null } | null> {
-  if(!key || !candidates.length) return null;
+  if(!key || !candidates.length || /^(?:google\/)?(?:models\/)?gemini-/i.test(model)) return null;
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),timeoutMs);
   try {
-    const groups=new Map<number,{tutor:string;learner:string;candidates:{id:number;word:string;meaning:string}[]}>();
-    for(const c of candidates) {
-      const group=groups.get(c.turn)??{tutor:redact(c.tutor).slice(-500),learner:redact(c.learner).slice(0,600),candidates:[]};
-      group.candidates.push({id:c.id,word:c.target.text,meaning:c.target.meaning_he});groups.set(c.turn,group);
-    }
-    const r=await request("https://openrouter.ai/api/v1/chat/completions",{
+    const groups=assessmentGroups(candidates);    const r=await request("https://openrouter.ai/api/v1/chat/completions",{
       method:"POST",signal:controller.signal,headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
-      body:JSON.stringify({model,messages:[{role:"system",content:SYSTEM},{role:"user",content:JSON.stringify([...groups.values()])}],max_tokens:450,temperature:0,response_format:{type:"json_object"},provider:{sort:"latency"}}),
+      body:JSON.stringify({model,messages:[{role:"system",content:SYSTEM},{role:"user",content:JSON.stringify(groups)}],max_tokens:450,temperature:0,response_format:{type:"json_object"},provider:{sort:"latency"}}),
     });
     if(!r.ok || controller.signal.aborted) return null;
     const data=await r.json<{choices?:{message?:{content?:string}}[];usage?:{cost?:number}}>();
     const content=data.choices?.[0]?.message?.content;
     if(!content || content.length>1000) return null;
-    const parsed=JSON.parse(content);
-    if(!parsed || Object.keys(parsed).join(",")!=="approved" || !Array.isArray(parsed.approved) || parsed.approved.length>candidates.length ||
-      parsed.approved.some((id:unknown)=>!Number.isInteger(id)||!candidates.some(c=>c.id===id)) || new Set(parsed.approved).size!==parsed.approved.length) return null;
-    const ids=new Set<number>(parsed.approved);
-    return {approved:candidates.filter(c=>ids.has(c.id)).map(c=>c.target),cost:typeof data.usage?.cost==="number"?data.usage.cost:null};
+    const approved=validatedEvidence(candidates,JSON.parse(content));
+    return approved===null?null:{approved,cost:typeof data.usage?.cost==="number"?data.usage.cost:null};
   } catch { return null; } finally { clearTimeout(timer); }
 }

@@ -1,3 +1,4 @@
+import { budgetedDirectGeminiReply, SCHOOL_DIRECT_MODEL, SCHOOL_DIRECT_BACKUP_MODEL, type DirectGeminiCredential } from "./gemini-direct-fallback";
 import { persistNextPreparation, type NextLessonPreparation } from "./next-lesson-prep";
 import { saveRecapLexicalEvidence } from "./lesson-recap-evidence";
 import { RECAP_EMAIL_GUIDANCE, RECAP_OFFER, directRecapEmailRequest, recapOfferConsent, recapRefusal, isRecapOffer, queueRecapEmail, flushRecapEmail } from "./lesson-recap-email";
@@ -7,7 +8,7 @@ import { TrialPlanInvite, priorTrialConversations, claimTrialInvite } from "./tr
 import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
 import { explicitLearnerStop } from "./lesson-speech-guard";
 import { loadPilotTeacherControls } from "./pilot-teacher-controls";
-import { verifyInferredFluency } from "./english-delivery";
+import { verifyInferredFluencyDirect } from "./english-delivery";
 import { resolveTurnTuning } from "./turn-tuning";
 import { AD_EMAIL_GUIDANCE, hasEligibleSummaryCallResponse, isEmailConfirmation, matchesEmailReadBack, normalizeSalesEmail, PHONE_NUMBER_GUIDANCE, recordSalesTool, revokesSummaryCall, SALES_TOOL_NAMES, type SalesToolResult, SUMMARY_CALLBACK_GUIDANCE } from "./ad-entry";
 import { AsyncQueue, sleep } from "./async";
@@ -41,7 +42,7 @@ import { OFFER_GUIDANCE, offerGift, salesOfferTestPhone, SALES_EXTENSION_PATH } 
 import { parseStartFrame, transferCommand } from "./technoline";
 import { ownedLessonRecap, applyLearnerControls, goalFromLearnerSpeech, MaterialSchema, materialsKind, phoneTeacherFor, saveIntake, saveLearnerName } from "./learner";
 import { LearningStore, materialTargets, validateLearningBatch, vocabularyCatalog } from "./learning";
-import { ConversationEvidence, conversationCandidates, assessConversationEvidence } from "./conversation-evidence";
+import { ConversationEvidence, conversationCandidates, assessConversationEvidenceDirect } from "./conversation-evidence";
 import { isProVocabularySelection } from "./pro-access";
 import { allowedSchoolTarget, restrictedSchoolTopic } from "./school-scope";
 import { masteredKnowledge, reviewDue } from "./phone-curriculum";
@@ -78,6 +79,8 @@ export class TutorSession {
   private pilotTurnEndedAt: number | null = null;
   private ai: GeminiLive | CascadeLive | null = null;
   private cascadeConfig: CascadeConfig | null = null;
+  private directGeminiCredential: DirectGeminiCredential | null = null;
+  private directGeminiAdCall = false;
   private pilotTranscriptChunk = "";
   private reconnecting: Promise<void> | null = null;
   private reconnectAttempts = 0;
@@ -411,6 +414,7 @@ export class TutorSession {
       const callContext = await this.b.loadContext(this.callId);
       this.offerCall = !!callContext.offer_call && !this.portal;
       const adCall = callContext.entry === "ad";
+      this.directGeminiAdCall = adCall;
       const schoolVoiceRequired = !cascadePilot && shared && !this.portal && bot.role === "teacher" &&
         callContext.primary_teacher_entry && callContext.quick_entry === "school";
       let schoolVoiceSource = "settings_binding_missing";
@@ -428,7 +432,7 @@ export class TutorSession {
           return config;
         }).catch(() => { schoolVoiceSource = "settings_unavailable"; return null; });
         if (selected) {
-          this.cascadeConfig = { ...selected, speed: Number(this.env.SCHOOL_TEACHER_SPEED) || SCHOOL_TEACHER_SPEED };
+          this.cascadeConfig = { ...selected, model: "google/" + SCHOOL_DIRECT_MODEL, speed: Number(this.env.SCHOOL_TEACHER_SPEED) || SCHOOL_TEACHER_SPEED };
           this.schoolCascade = true;
 
         }
@@ -506,7 +510,7 @@ export class TutorSession {
         const requested = await schoolVoiceTierForCall(allowance.mode,{ad:adCall,offer:this.offerCall,qa:qaPhoneTrial},()=>this.b.hasPaidSchoolReservation(this.callId));
         const selected = requested ? schoolTiers[requested] : null;
         if (selected && requested) {
-          this.cascadeConfig = selected;
+          this.cascadeConfig = { ...selected, model: "google/" + SCHOOL_DIRECT_MODEL };
           this.schoolCascade = true;
           voiceTier = requested;
           // The exposed pilot voice catalogue is male. Keep the spoken persona
@@ -566,6 +570,11 @@ export class TutorSession {
       }
       const history = await this.progress.lessonContext(this.customerId) + (callContext.quick_entry === "school" && callContext.mode === "free" ? "" : await this.b.lessonContext(this.customerId, profileId)) + "\n" + await runtimeContext(this.b, this.callId, !!sceneOpening, trial, this.schoolFaq).then(v=>this.controls?.recap_email !== undefined ? v.replace(AD_EMAIL_GUIDANCE,"") : v);
       const paid = allowance.mode === "paid" && await hasPaidReceipt(this.env, this.callId);
+      // Capture the actual tier while the reservation is un-settled. Post-call
+      // assessment must not reclassify a paid learner after settlement.
+      if (this.schoolCascade && allowance.mode !== "basic") {
+        this.directGeminiCredential = await geminiKeyForCall(this.env, this.callId, adCall).catch(() => null);
+      }
       this.artifact = await compilePrompt(this.controls, history, profileId, this.s, { customerId: this.customerId, practiceReminders: this.practiceReminders, masteryDomain: this.masteryDomain, directVoiceTest: !!this.directVoiceTest });
       if (!this.cascadeConfig || allowance.mode === "basic") releaseBudget = await acquireGeminiBudget(this.env, () => this.basicGeminiCost || this.meter.usage(this.s).estimated_cost_usd, reason => this.stopForBudget(reason), { paid });
       else if (this.env.CASCADE_BUDGET_MODE === "on") releaseBudget = await acquireCascadeBudget(this.env, () => this.meter.cascadeCosts().total, reason => this.stopForBudget(reason));
@@ -730,11 +739,17 @@ export class TutorSession {
       // blocked or non-school calls. The next call can begin at the observed level.
       if (this.schoolCascade && !this.offerCall && !this.safetyMuted && this.controls?.lesson?.phone_curriculum && this.controls.store_transcripts &&
           this.ai instanceof CascadeLive && this.ai.observedFluent() && this.customerId && !this.customerId.startsWith("anonymous-")) {
-        const verified = this.ai.fluentByDeclaration() || (!!this.cascadeConfig && await verifyInferredFluency(this.conversationEvidence.snapshot(),this.cascadeConfig.model,this.cascadeConfig.openrouterKey));
+        const declared = this.ai.fluentByDeclaration();
+        const assessment = !declared && this.directGeminiCredential?.key
+          ? await verifyInferredFluencyDirect(this.conversationEvidence.snapshot(), this.directAssessmentReply) : null;
+        const verified = declared || assessment?.verified === true;
         if (verified) {
           await this.b.saveContext("english-delivery:" + this.customerId, { level: "fluent", observed_at: new Date().toISOString() }).catch(() => {});
         }
-        await this.progress.logDiagnostic(this.profileId, this.callId, "english_delivery_observed", { level:"fluent", verified }).catch(() => {});
+        await this.progress.logDiagnostic(this.profileId, this.callId, "english_delivery_observed", {
+          level: "fluent", verified, available: declared || assessment?.valid === true,
+          cost_usd: assessment?.cost ?? null, cost_basis: assessment?.cost_basis ?? null,
+        }).catch(() => {});
       }
       if (!cascadePilot && !this.offerCall && !this.safetyMuted && this.controls?.lesson && this.meteredAt!==null &&
           !this.customerId.startsWith("anonymous-")) {
@@ -1133,12 +1148,22 @@ export class TutorSession {
       (!masteredKnowledge(known.get(t.id)) || reviewDue({...known.get(t.id),last_exposed:undefined},Date.now())));
     const candidates = conversationCandidates(turns,eligible,new Set(plan.vocabulary.map(t=>t.id)));
     if (!candidates.length) return;
-    const result = await assessConversationEvidence(candidates,config.model,config.openrouterKey);
-    const saved = result ? await store.recordConversationEvidence(this.customerId,this.callId,result.approved,eligible) : 0;
+    const result = this.directGeminiCredential?.key
+      ? await assessConversationEvidenceDirect(candidates, this.directAssessmentReply) : null;
+    const saved = result?.valid ? await store.recordConversationEvidence(this.customerId,this.callId,result.approved,eligible) : 0;
     await this.progress.logDiagnostic(this.profileId,this.callId,"learning_conversation_evidence",{
-      candidates:candidates.length, approved:result?.approved.length??0, saved, available:!!result, cost_usd:result?.cost??null,
+      candidates:candidates.length, approved:result?.approved.length??0, saved, available:result?.valid===true,
+      cost_usd:result?.cost??null, cost_basis:result?.cost_basis??null,
     }).catch(()=>{});
   }
+
+  private directAssessmentReply = (input: Record<string, unknown>, signal: AbortSignal): Promise<Response> => {
+    // Post-call signal belongs to the bounded assessment, not the ended phone
+    // session. The key tier was captured during the real reservation.
+    if (!this.directGeminiCredential?.key) return Promise.reject(new Error("gemini_direct_unconfigured"));
+    return budgetedDirectGeminiReply(this.env, this.callId, this.directGeminiAdCall, SCHOOL_DIRECT_MODEL,
+      input, signal, fetch, this.directGeminiCredential);
+  };
 
   private lessonCoachMode(configured = coachMode(this.env.LESSON_COACH_MODE)) {
     return configured ?? (this.schoolCascade && this.controls?.phone_lesson ? SCHOOL_TEACHER_COACH_MODE : LEGACY_SCHOOL_TEACHER_COACH_MODE);
@@ -1162,6 +1187,12 @@ export class TutorSession {
       ? { model, mode: mode === "active" ? semanticMode : "shadow" as const } : undefined;
     const ai = this.env.AI;
     const fallback = this.env.PBX_CASCADE_PILOT === "1" ? undefined : {
+      directReply: this.schoolCascade && !this.portal && !this.pilotBrowser ? async (input: Record<string, unknown>, signal: AbortSignal, backup: boolean) => {
+        const model = backup ? SCHOOL_DIRECT_BACKUP_MODEL : SCHOOL_DIRECT_MODEL;
+        await this.latency("cascade_direct_gemini", { model, tier: this.directGeminiCredential?.tier ?? null, backup }).catch(() => {});
+        if (!this.directGeminiCredential?.key) throw new Error("gemini_direct_unconfigured");
+        return budgetedDirectGeminiReply(this.env, this.callId, this.directGeminiAdCall, model, input, signal, fetch, this.directGeminiCredential);
+      } : undefined,
       reply: !this.portal && !this.pilotBrowser ? (input: Record<string, unknown>, signal: AbortSignal) => {
         if (!ai) throw new Error("workers_ai_unavailable");
         return workersAiReply(ai, input, signal);

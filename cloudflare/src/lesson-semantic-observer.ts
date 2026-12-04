@@ -61,6 +61,49 @@ export async function assessSemantic(
   }
 }
 
+/** Same redaction/validator and 700ms abstention contract, but the approved
+ * primary-school direct provider owns key selection and budget. */
+export async function assessSemanticDirect(input: SemanticInput,
+  reply: (input: Record<string, unknown>, signal: AbortSignal) => Promise<Response>, signal: AbortSignal,
+  timeoutMs = 700): Promise<SemanticResult | null> {
+  if (signal.aborted) return null;
+  const local = new AbortController();
+  const combined = AbortSignal.any([signal, local.signal]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>(resolve => {
+    timer = setTimeout(() => { local.abort(); resolve(null); }, timeoutMs);
+  });
+  try {
+    const result = (async () => {
+      const response = await reply({
+        messages: [{ role: "system", content: SYSTEM }, { role: "user", content: JSON.stringify({
+          tutor: redact(input.tutor).slice(-700), learner: redact(input.learner).slice(0, 400),
+          target: input.target ? redact(input.target).slice(0, 120) : undefined,
+          meaning: input.meaning ? redact(input.meaning).slice(0, 120) : undefined, mode: input.mode,
+        }) }], max_tokens: 90, temperature: 0, response_format: { type: "json_object" },
+      }, combined);
+      if (!response.ok || combined.aborted) return null;
+      const body = await response.text();
+      if (body.length > 8192 || !body.includes("data: [DONE]")) return null;
+      let text = "";
+      for (const line of body.split("\n")) {
+        if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+        const event = JSON.parse(line.slice(6));
+        const delta = event.choices?.[0]?.delta;
+        if (event.error || delta?.tool_calls?.length) return null;
+        if (typeof delta?.content === "string") text += delta.content;
+      }
+      if (!text || text.length > 300 || combined.aborted) return null;
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+          Object.keys(parsed).sort().join(",") !== "confidence,outcome" || !outcomes.has(parsed.outcome) ||
+          !["high", "low"].includes(parsed.confidence)) return null;
+      return parsed as SemanticResult;
+    })().catch(() => null);
+    return await Promise.race([result, deadline]);
+  } finally { clearTimeout(timer); }
+}
+
 export function semanticDirective(result: SemanticResult | null, input: SemanticInput): string | undefined {
   if (result?.confidence !== "high") return;
   const action = result.outcome === "correct" ? "The independent assessment sees a relevant meaningful response. Respond to its actual meaning and give a related next challenge; do not claim vocabulary mastery."

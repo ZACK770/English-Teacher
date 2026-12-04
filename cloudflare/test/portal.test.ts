@@ -2674,8 +2674,8 @@ describe("real learner portal", () => {
     await running;
     expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
     expect(cascade).toHaveBeenCalledTimes(primary && (config === "saved" || config==="tiered") ? 1 : 0);
-    if (primary && config === "saved") expect(cascade.mock.contexts[0]).toMatchObject({ config: { ...publishedMix, speed: 1.3 } });
-    if(selectedTier)expect(cascade.mock.contexts[0]).toMatchObject({config:{voice:selectedTier==="paid"?"chirp-mix-orus":selectedTier==="interest"?"Adrian":"Amos",speed:selectedTier==="default"?1.3:1}});
+    if (primary && config === "saved") expect(cascade.mock.contexts[0]).toMatchObject({ config: { ...publishedMix, model: "google/gemini-2.5-flash-lite", speed: 1.3 } });
+    if(selectedTier)expect(cascade.mock.contexts[0]).toMatchObject({config:{model:"google/gemini-2.5-flash-lite",voice:selectedTier==="paid"?"chirp-mix-orus":selectedTier==="interest"?"Adrian":"Amos",speed:selectedTier==="default"?1.3:1}});
     if(config==="tiered")expect(reservationProof).toHaveBeenCalledTimes(reservation==="paid"&&!context.offer_call&&!context.entry?1:0);
     expect(gemini).toHaveBeenCalledTimes(primary ? 0 : 1);
     expect(basicListen).toHaveBeenCalledTimes(basic ? 1 : 0);
