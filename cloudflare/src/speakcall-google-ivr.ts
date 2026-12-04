@@ -1,3 +1,5 @@
+import {HIDDEN_CALLER_MESSAGE} from "./phone";
+import {contentDenialMessage} from "./content-safety";
 import {verifiedVendorMessages,verifiedFixedBytes} from "./verified-fixed-google";
 import type {PhoneNotice} from "./phone-notice";
 import {concat, wav} from "./audio";
@@ -58,6 +60,17 @@ const legacyNotices:Record<string,PhoneNotice>={
 export async function fixedTerminalWav(notice:PhoneNotice,env:Env,s:Settings) {
   const reviewed=await verifiedFixedBytes(env,"worker-"+notice).catch(()=>null);
   return reviewed??(await fixedRecording(noticeCopy[notice],env,s)).file;
+}
+export async function fixedDenialWav(text:string,env:Env,s:Settings){
+  if(text===HIDDEN_CALLER_MESSAGE && env.ASSETS){
+    const response=await env.ASSETS.fetch(new Request("https://assets.invalid/brand/phone/"+hiddenGoogleFile));
+    if(response.ok){
+      const bytes=new Uint8Array(await response.arrayBuffer());
+      if(await sha256Hex(bytes)==="757a088ff8df3d7cc7f9ca1c2120f1bdc14134c2a89941c50d81121d73130b51")return bytes;
+    }
+  }
+  if(text!==HIDDEN_CALLER_MESSAGE && text!==contentDenialMessage("content_blocked") && text!==contentDenialMessage("content_suspended"))return null;
+  return (await fixedRecording(text,env,s)).file;
 }
 async function fixedFile(text:string,env:Env,s:Settings,origin:string){
   const {textHash,hash,id}=await fixedRecording(text,env,s);

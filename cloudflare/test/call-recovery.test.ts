@@ -272,11 +272,13 @@ it("rejects a hidden router stream with speech and hangup before Gemini, identit
   tutor.s.routerChannels = ["router"];
   const connect = vi.spyOn(GeminiLive.prototype, "connect");
   const speak = vi.spyOn(BasicTranslator.prototype, "speak").mockResolvedValue(new Uint8Array(320));
+  const denial=vi.spyOn(staticGoogle,"fixedDenialWav").mockResolvedValue(wav(new Uint8Array(320),8000));
   const running = tutor.run(JSON.stringify({ type: "start", token: "router", callId: "hidden", caller: "", format: "pcm16;rate=8000;ch=1" }), null, true);
   await vi.runAllTimersAsync();
   await running;
   expect(connect).not.toHaveBeenCalled();
-  expect(speak).toHaveBeenCalledWith(HIDDEN_CALLER_MESSAGE, "he-IL");
+  expect(speak).not.toHaveBeenCalled();
+  expect(denial.mock.calls[0][0]).toBe(HIDDEN_CALLER_MESSAGE);
   expect(pbx.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "hangup" }));
   expect(pbx.close).toHaveBeenCalledWith(1000, "session ended");
 });
