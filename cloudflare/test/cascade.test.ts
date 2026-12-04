@@ -83,6 +83,107 @@ function collectRateLimits(engine: CascadeLive) {
 }
 
 describe("isolated Technoline cascade", () => {
+  it.each([true,false])("answers a real school spelling request after the sole learning-batch bookkeeping tool (%s)",async(saved)=>{
+    const llm:any[]=[],speech:string[]=[];
+    const request=(async(url:string,init:RequestInit)=>{
+      const body=JSON.parse(String(init.body));
+      if(url.startsWith("https://openrouter")){
+        llm.push(body);
+        if(llm.length===1)return sse({choices:[{delta:{content:"רגע. "}}]},{choices:[{delta:{tool_calls:[{index:0,id:"learn-once",function:{name:"report_learning_batch",arguments:'{"vocabulary":[]}'}}]}}]});
+        // The test models an upstream route that rejects bookkeeping tool envelopes.
+        if(body.tools||body.messages.some((m:any)=>m.role==="tool"||m.tool_calls))return new Response("tool continuation rejected",{status:400});
+        return sse({choices:[{delta:{content:"כותבים bicycle: B, I, C, Y, C, L, E."}}]});
+      }
+      speech.push(body.text);
+      return new Response(JSON.stringify({result:{audioContent:"AQACAA=="}})+"\n");
+    }) as typeof fetch;
+    const engine=new CascadeLive(config,{setup:{tools:[{functionDeclarations:[{name:"report_learning_batch"},{name:"record_lesson_summary"}]}]}},request,undefined,undefined,undefined,undefined,{level:"beginner"});
+    try{
+      const run=(engine as any).answer("איך מאייתים bicycle?",new AbortController().signal);
+      let toolCount=0;const events:any[]=[];
+      for(;;){const e=await engine.next();events.push(e);if(e.type==="tool_call"){toolCount++;engine.submitToolResult(e.calls[0],saved);}if(e.type==="turn_complete"||e.type==="cascade_llm_unavailable"||e.type==="closed")break;}
+      await run;
+      expect(toolCount).toBe(1);
+      expect(llm).toHaveLength(2);
+      expect(llm[1].model).toBe(config.model);
+      expect(llm[1].messages.some((m:any)=>m.content==="איך מאייתים bicycle?")).toBe(true);
+      expect(llm[1].messages[0].content).toContain("APPLICATION CONTINUATION");
+      expect(llm[1].tools).toBeUndefined();
+      expect(speech.join(" ")).toContain("B, I, C, Y, C, L, E");
+      expect(events).toContainEqual({type:"cascade_learning_continuation"});
+      expect(events.at(-1)?.type).toBe("turn_complete");
+    }finally{engine.close();}
+  });
+  it("logs safe HTTP/status codes separately for both attempts after learning bookkeeping and never retries the tool",async()=>{
+    const llm:any[]=[];const reply=vi.fn(async()=>{throw Object.assign(new Error("private diagnostic body"),{status:502,code:700123});});
+    const request=(async(url:string,init:RequestInit)=>{
+      if(!url.startsWith("https://openrouter"))throw Error("unexpected speech");
+      const body=JSON.parse(String(init.body));llm.push(body);
+      if(llm.length===1)return sse({choices:[{delta:{tool_calls:[{index:0,id:"learn-once",function:{name:"report_learning_batch",arguments:'{}'}}]}}]});
+      return new Response("private upstream body",{status:400});
+    }) as typeof fetch;
+    const engine=new CascadeLive(config,{setup:{tools:[{functionDeclarations:[{name:"report_learning_batch"}]}]}},request,undefined,undefined,undefined,{reply,report:vi.fn()},{level:"beginner"});
+    try{
+      const run=(engine as any).answer("איך מאייתים bicycle?",new AbortController().signal);const observed:any[]=[];let toolCount=0;
+      for(;;){const e=await engine.next();observed.push(e);if(e.type==="tool_call"){toolCount++;engine.submitToolResult(e.calls[0],true);}if(e.type==="cascade_llm_unavailable"||e.type==="closed")break;}
+      await run;
+      expect(toolCount).toBe(1);
+      expect(observed.filter(e=>e.type==="cascade_llm_diagnostic")).toEqual([
+        {type:"cascade_llm_diagnostic",attempt:"primary",kind:"openrouter_400",httpStatus:400,step:1,learningContinuation:true},
+        {type:"cascade_llm_diagnostic",attempt:"fallback",kind:"provider_request_failed",httpStatus:502,providerCode:700123,step:1,learningContinuation:true},
+      ]);
+      expect(JSON.stringify(observed)).not.toContain("private upstream");
+      expect(JSON.stringify(observed)).not.toContain("private diagnostic");
+      expect(reply).toHaveBeenCalledOnce();
+    }finally{engine.close();}
+  });
+  it("keeps the existing overload notice when a school continuation and alternate model both yield no speech without a fallback adapter", async () => {
+    let requestCount = 0;
+    const request = (async () => {
+      if (requestCount++ === 0) return sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: "learn-once", function: { name: "report_learning_batch", arguments: "{}" } }] } }] });
+      return sse({ choices: [{ delta: { content: "" } }] });
+    }) as typeof fetch;
+    const engine = new CascadeLive(config, { setup: { tools: [{ functionDeclarations: [{ name: "report_learning_batch" }] }] } }, request, undefined, undefined, undefined, undefined, { level: "beginner" });
+    try {
+      const run = (engine as any).answer("איך מאייתים bicycle?", new AbortController().signal);
+      const events: any[] = [];
+      let toolCount = 0;
+      for (;;) {
+        const event = await engine.next();
+        events.push(event);
+        if (event.type === "tool_call") { toolCount++; engine.submitToolResult(event.calls[0], true); }
+        if (event.type === "turn_complete" || event.type === "cascade_llm_unavailable" || event.type === "closed") break;
+      }
+      await run;
+      expect(toolCount).toBe(1);
+      expect(requestCount).toBe(3);
+      expect(events.some(event => event.type === "cascade_llm_unavailable")).toBe(false);
+      expect(events.some(event => event.type === "cascade_unavailable")).toBe(true);
+      expect(events.some(event => event.type === "audio" && event.notice)).toBe(true);
+      expect(events.at(-1)?.type).toBe("turn_complete");
+    } finally { engine.close(); }
+  });
+  it("recovers a tool-only empty spoken continuation with one existing fallback instead of silence",async()=>{
+    const inputs:any[]=[];let n=0;
+    const request=(async(url:string,init:RequestInit)=>{
+      if(!url.startsWith("https://openrouter"))return new Response(JSON.stringify({result:{audioContent:"AQACAA=="}})+"\n");
+      const body=JSON.parse(String(init.body));inputs.push(body);
+      if(n++===0)return sse({choices:[{delta:{tool_calls:[{index:0,id:"learn-once",function:{name:"report_learning_batch",arguments:'{}'}}]}}]});
+      return sse({choices:[{delta:{content:""}}]});
+    }) as typeof fetch;
+    const reply=vi.fn(async(_input:any)=>sse({choices:[{delta:{content:"Bicycle. B, I, C, Y, C, L, E."}}]}));
+    const engine=new CascadeLive(config,{setup:{tools:[{functionDeclarations:[{name:"report_learning_batch"}]}]}},request,undefined,undefined,undefined,{reply,report:vi.fn()},{level:"beginner"});
+    try{
+      const run=(engine as any).answer("איך מאייתים bicycle?",new AbortController().signal);const events:any[]=[];let calls=0;
+      for(;;){const e=await engine.next();events.push(e);if(e.type==="tool_call"){calls++;engine.submitToolResult(e.calls[0],true);}if(e.type==="turn_complete"||e.type==="cascade_llm_unavailable"||e.type==="closed")break;}
+      await run;
+      expect(calls).toBe(1);expect(reply).toHaveBeenCalledOnce();
+      expect(reply.mock.calls[0][0].tools).toBeUndefined();
+      expect(events).toContainEqual({type:"cascade_llm_diagnostic",attempt:"primary",kind:"empty_spoken_continuation",step:1,learningContinuation:true});
+      expect(events.some(e=>e.type==="audio")).toBe(true);expect(events.at(-1).type).toBe("turn_complete");
+    }finally{engine.close();}
+  });
+
   it("applies learner-requested topic guidance to the actual 888 model input and preserves all original targets",async()=>{
     const plan:LessonPlan={level:"beginner",conversation_mode:"guided",correction_policy:"after_answer",learning_load:"light",closing_activity:"roleplay",
       topic:"everyday",phone_curriculum:true,grammar:[],vocabulary:[{id:"everyday.water",text:"water",meaning_he:"מים",domain:"everyday",level:"beginner"}]};

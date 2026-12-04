@@ -19,6 +19,8 @@ export type GeminiEvent =
   | { type: "cascade_rate_limited"; attempt: "primary" | "fallback"; upstreamReported: boolean }
   | { type: "cascade_unavailable"; since: number }
   | { type: "cascade_llm_unavailable"; since: number }
+  | { type: "cascade_llm_diagnostic"; attempt: "primary" | "fallback"; kind: string; httpStatus?: number; providerCode?: string|number; step: number; learningContinuation: boolean }
+  | { type: "cascade_learning_continuation" }
   | { type: "closed"; reason?: string };
 
 export interface ToolCall {
