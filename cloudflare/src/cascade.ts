@@ -775,7 +775,7 @@ export class CascadeLive {
             throw streamFailure;
           }
           if (event.usage) this.events.push({ type: "usage", usage: {
-            cascade_llm_usd: event.usage.cost ?? 0, cascade_input_tokens: event.usage.prompt_tokens,
+            cascade_llm_usd: event.usage.cost ?? 0, cascade_llm_cost_basis: event.usage.cost_basis, cascade_input_tokens: event.usage.prompt_tokens,
             cascade_output_tokens: event.usage.completion_tokens,
           } });
           const delta = event.choices?.[0]?.delta;
