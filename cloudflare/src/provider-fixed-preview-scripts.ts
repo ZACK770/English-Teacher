@@ -22,4 +22,8 @@ export const providerFixedPreviewScripts = {
   "vendor-s1001": "שגיאה בביצוע הפעולה", // S1001
   "vendor-s1005": "נא להקיש מספר תקין", // S1005
   "worker-quota-unknown": "לא ניתן לאמת כרגע את מצב הגישה. לתמיכה הקישו ארבע. לתפריט הראשי הקישו אפס.", // WORKER_QUOTA_UNKNOWN
+  "worker-fault": "מצטערים, אירעה תקלה טכנית. אנא נסו שוב מאוחר יותר.", // fixed WSS
+  "worker-overload": "הקו עמוס כרגע. אנא נסו שוב בעוד זמן קצר.", // fixed WSS
+  "worker-ended": "השיחה הסתיימה. תודה ולהתראות.", // fixed WSS
+  "worker-renew": "כדי להמשיך ללמוד, אפשר לחדש את המנוי.", // fixed WSS
 } as const;
