@@ -1,8 +1,8 @@
 import { boundMissingMenuKey, callbackKeyProfile } from "./ivr-missing-key";
-import { buyerSalesResponse } from "./buyer-sales";
+import { buyerSalesResponse, finalizeBuyerQuoteAudio } from "./buyer-sales";
 import { PRIMARY_MAIN_PROMPT, PERSONAL_OPTIONS_PROMPT, PERSONAL_LEARNING_PARAMS } from "./personal-phone-copy";
 import { personalLearningResponse, type NativePersonalStep } from "./personal-phone-preferences";
-import { withPublicSalesGoogleAudio,salesAudioLogResult,carryPublicSalesMenu } from "./sales-menu-audio";
+import { withPublicSalesGoogleAudio,salesAudioLogResult,carryPublicSalesMenu,buyerQuoteName } from "./sales-menu-audio";
 import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
 import { salesFaqResponse } from "./ivr-sales-faq";
 import { startIntroAvailability, startIntroEnabled } from "./start-intro";
@@ -537,7 +537,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
           ? await buyerSalesResponse(store,env,s.projectPath,p,customerId,async()=>{
             const intro=await startIntroAvailability(b.db,customerId).catch(()=>({available:false,remaining:0}));
             return schoolFaqCatalog(await b.list("packages").catch(()=>[]),paymentsConfigured(env),intro.available);
-          },serviceVoiceAvailable(env)?()=>voice("sales"):undefined,buyerNative?path:undefined).then(selectableMenuResult)
+          },serviceVoiceAvailable(env)?()=>voice("sales"):undefined,buyerNative?path:undefined,s.systemPhone===SPEAKCALL_PHONE).then(selectableMenuResult)
           : await salesFaqResponse(b, s.projectPath, p, customerId, async () => {
           const intro = await startIntroAvailability(b.db, customerId).catch(() => ({available:false,remaining:0}));
           return schoolFaqCatalog(await b.list("packages").catch(() => []), paymentsConfigured(env), intro.available);
@@ -636,9 +636,10 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     (route === "service" && path === extensionPath(s.projectPath,"/4")));
   if (scopedMenu) result = await boundMissingMenuKey(b,customerId,callId,path,s.projectPath,p,result,REMOVE);
   withRecordedAudio(result, s.publicBaseUrl, inboundServiceAudio);
-  if(publicSalesPath&&!offerContext.offer_call&&!p.isaacPayConfirm&&!p.isaacPayStatus&&p.PBXcallStatus!=="HANGUP"){
+  if(publicSalesPath&&!offerContext.offer_call&&(!p.isaacPayConfirm&&!p.isaacPayStatus||buyerQuoteName.test(result.name))&&p.PBXcallStatus!=="HANGUP"){
     result=await withPublicSalesGoogleAudio(result,env,s,ctx);
   }
+  if(publicSalesPath&&s.systemPhone===SPEAKCALL_PHONE)result=await finalizeBuyerQuoteAudio(result,b,s.projectPath,p,customerId);
   const inputs = Object.fromEntries(Object.entries(p).filter(([key]) => key.startsWith("isaac") || key === "FILEID_isaacMessage").map(([key, value]) => [key, value.slice(0, 200)]));
   await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, extension: path, input: inputs, output: salesAudioLogResult(result), finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: method, ...(scopedMenu ? { request_key_profile: requestKeys } : {}) }, randomHex(16))
     .catch(() => console.warn("Technoline IVR event could not be saved"));

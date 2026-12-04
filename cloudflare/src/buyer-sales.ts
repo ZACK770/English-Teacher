@@ -1,5 +1,6 @@
-import { markPublicSalesMenu, publicPackageForSalesAudio } from "./sales-menu-audio";
-import { type Env, extensionPath, paymentsConfigured, randomHex } from "./env";
+import { buyerQuoteName, markPublicSalesMenu, publicPackageForSalesAudio, verifiedBuyerQuoteAudioTexts } from "./sales-menu-audio";
+import { buyerQuoteSpeech } from "./buyer-quote-speech";
+import { type Env, extensionPath, paymentsConfigured, randomHex, nowIso } from "./env";
 import { PackageSchema } from "./business";
 import { type SchoolFaq, schoolFaqMonthlyDetails } from "./school-faq";
 import { buyerQuoteText, canPurchaseByPhone, PaymentStore, paymentResponse, SCHOOL_SALES_PACKAGE_IDS } from "./payments";
@@ -16,13 +17,13 @@ const FAQ_VOICE="לשאלה בקול הקישו ארבע.";
 const FAQ_BACK_COPY="לחזרה הקישו אפס.";
 export const BUYER_REQUOTE_COPY="המחיר או התנאים השתנו. אנא אשרו מחדש.";
 const menu=(name:string,text:string,keys:string,removeParams:string[]=CLEAR)=>({type:"simpleMenu",name,enabledKeys:keys,times:2,timeout:10,errorReturn:"ERROR",post:true,files:[{text}],removeParams});
-type Quote={key:string;packageId:string;text:string;publicAudio?:boolean;changed?:boolean};
+type Quote={key:string;packageId:string;text:string;publicAudio?:boolean;changed?:boolean;audioVerified?:boolean};
 type InfoKind="plans"|"payments"|"cancellation";
 type ReentryNext="menu"|"accounting"|"faq"|"faq-info"|"cancel";
 type State={customer:string;stage:"menu"|"native-reentry"|"accounting"|"cancel"|"faq"|"faq-info"|"preview"|"committing"|"actual";keys:string[];voice?:boolean;quote?:Quote;reentryPath?:string;menuPath?:string;reentryNext?:ReentryNext;infoKind?:InfoKind};
 
 export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,p:Record<string,string>,customerId:string,
-  loadFaq:()=>Promise<SchoolFaq>,voice?:()=>Promise<Record<string,any>|null>,nativeMenuPath?:string):Promise<Record<string,any>> {
+  loadFaq:()=>Promise<SchoolFaq>,voice?:()=>Promise<Record<string,any>|null>,nativeMenuPath?:string,strictGoogleAudio=false):Promise<Record<string,any>> {
   const b=store.business,key="payments:"+p.PBXcallId;
   const stored=(await b.loadContext(key)).buyer_sales as State|undefined;
   const state=stored?.customer===customerId?stored:undefined;
@@ -69,6 +70,7 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
         return {...r,removeParams:clear};
       }
       if(choice==="1"&&q.text===text){
+        if(strictGoogleAudio&&!q.audioVerified)return showQuote(selected.package_id,text,true,!!q.changed,!!q.publicAudio);
         const r=await pay({...clean(p),isaacPayConfirm:"1"});
         return {...r,removeParams:clear};
       }
@@ -80,7 +82,7 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
   // Previously issued/selected orders remain authoritative, including old
   // callback names at cutover. New orders can only confirm the exact quote.
   if(order||p.PBXcallStatus==="HANGUP") {
-    if(order?.state==="selected"&&p.PBXcallStatus!=="HANGUP"&&JSON.parse(order.snapshot).buyer_flow===true)return handleSelected(order);
+    if(order?.state==="selected"&&p.PBXcallStatus!=="HANGUP"&&(JSON.parse(order.snapshot).buyer_flow===true||strictGoogleAudio&&SCHOOL_SALES_PACKAGE_IDS.includes(order.package_id)))return handleSelected(order);
     const result=await pay(p);
     return result.type==="goTo"?{...result,removeParams:[...new Set([...(Array.isArray(result.removeParams)?result.removeParams:[]),...clear])]}:result;
   }
@@ -121,7 +123,11 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
     return publicAudio?markPublicSalesMenu(result):result;
   };
   const renderInfo=async(kind:InfoKind)=>{
-    if(kind==="plans")return info(schoolFaqMonthlyDetails({...await loadFaq(),startIntroAvailable:false}),true,kind);
+    if(kind==="plans"){
+      const text=schoolFaqMonthlyDetails({...await loadFaq(),startIntroAvailable:false});
+      const spoken=strictGoogleAudio?buyerQuoteSpeech(text.replace(/(\d),(?=\d{3}\b)/g,"$1").replaceAll(' ש"ח'," שקלים")):text;
+      return spoken?info(spoken,true,kind):toService();
+    }
     if(kind==="payments")return info("מנוי חודשי מתחדש אוטומטית בכל חודש באשראי, וניתן לבטל בכל עת. מסלול שמשולם מראש אינו מנוי חודשי מתחדש. בעת ההצטרפות יושמעו המחיר המדויק והתנאים לאישורכם לפני תשלום מאובטח.",false,kind);
     return info("לבירור ולביטול מנוי, חזרו לתפריט החבילות, הקישו שבע ואז שתיים. שמיעת המידע אינה מבטלת מנוי או מבצעת תשלום.",false,kind);
   };
@@ -148,6 +154,7 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
   if(state.stage==="preview"&&state.quote){
     const q=state.quote,choice=p[q.key];
     if(!["0","ERROR","1"].includes(choice))return quoteResponse(q);
+    if(choice==="1"&&strictGoogleAudio&&!q.audioVerified)return showQuote(q.packageId,q.text,false,!!q.changed,!!q.publicAudio);
     const next=choice==="1"?"committing":"menu";
     const claimed=await b.db.prepare(`UPDATE console_settings SET body=json_set(body,'$.buyer_sales.stage',?)
       WHERE id=? AND json_extract(body,'$.buyer_sales.customer')=? AND json_extract(body,'$.buyer_sales.stage')='preview'
@@ -213,4 +220,33 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
     return showQuote(id,buyerQuoteText(pkg,availability.available?START_INTRO_PRICE:pkg.price_ils),false,false,publicPackageForSalesAudio({...pkg,id}));
   }
   return main();
+}
+
+/** At the authenticated provider boundary, before general Google rendering.
+ * Only the exact approved bytes from the public quote cache may arm consent.
+ * An unavailable/unreviewed quote (including any changed-terms prefix) never
+ * presents a confirmation key. Never mutate an already-issued transaction. */
+export async function finalizeBuyerQuoteAudio(result:Record<string,any>,b: import("./business").BusinessStore,base:string,p:Record<string,string>,customerId:string):Promise<Record<string,any>> {
+  if(result.type!=="simpleMenu"||!buyerQuoteName.test(result.name))return result;
+  const key="payments:"+p.PBXcallId;
+  const qstate=(await b.loadContext(key)).buyer_sales as State|undefined;
+  const q=qstate?.quote;
+  const safe={type:"goTo",goTo:extensionPath(base,"/4"),removeParams:[...new Set([...CLEAR,result.name])]};
+  if(!q||qstate.customer!==customerId||q.key!==result.name||!["preview","actual"].includes(qstate.stage))return safe;
+  const exact=(q.changed?[BUYER_REQUOTE_COPY,q.text]:[q.text]);
+  const binding=`id=? AND json_extract(body,'$.buyer_sales.customer')=? AND json_extract(body,'$.buyer_sales.quote.key')=?
+    AND json_extract(body,'$.buyer_sales.quote.text')=? AND json_extract(body,'$.buyer_sales.stage') IN ('preview','actual')`;
+  const args=["ivr:"+key,customerId,q.key,q.text];
+  if(result.enabledKeys==="0,1"&&verifiedBuyerQuoteAudioTexts(result.files,exact)){
+    const armed=await b.db.prepare(`UPDATE console_settings SET body=json_set(body,'$.buyer_sales.quote.audioVerified',json('true')) WHERE ${binding}`).bind(...args).run();
+    return armed.meta.changes===1?result:safe;
+  }
+  // Both updates execute together. Cancellation is explicitly restricted to
+  // this quote's still-selected phone order, never an issued/settled order.
+  await b.db.batch([
+    b.db.prepare(`UPDATE payment_orders SET state='cancelled',updated_at=? WHERE call_id=? AND customer_id=? AND package_id=? AND channel='phone' AND state='selected'
+      AND EXISTS(SELECT 1 FROM console_settings WHERE ${binding})`).bind(nowIso(),p.PBXcallId,customerId,q.packageId,...args),
+    b.db.prepare(`UPDATE console_settings SET body=json_set(body,'$.buyer_sales',null) WHERE ${binding}`).bind(...args)
+  ]);
+  return safe;
 }
