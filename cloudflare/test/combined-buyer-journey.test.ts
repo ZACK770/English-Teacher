@@ -476,6 +476,19 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(await j.send("mode","/2/2/2",{isaacLearningTopic:"1"})).toMatchObject({goTo:"/2/2"});
    expect((await b.loadContext("preferences:c1")).topic).toBeUndefined();expect(fetch).not.toHaveBeenCalled();
  });
+ it("enables native learning steps on the public system DID without granting private owner access",async()=>{
+   enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="on";
+   await new ProgressStore(env.DB).createBot({id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true},controlsFromSettings(false));
+   // SIP QA may present the shared public DID. It must follow ordinary public
+   // learning, never be treated as owner authorization for the /0 subtree.
+   const j=journey("public-did","0765673575",true);
+   expect(await j.send("mode","/2/2")).toMatchObject({name:"isaacLearningPref"});
+   expect(await j.key("1","mode","/2/2")).toMatchObject({goTo:"/2/2/1"});
+   expect(await j.send("mode","/2/2/1")).toMatchObject({name:"isaacLearningLevel"});
+   expect(await j.key("1","mode","/2/2/1")).toMatchObject({goTo:"/2/2"});
+   expect(await j.send("options","/0/1")).toMatchObject({goTo:"/"});
+   assertNoActions();expect(fetch).not.toHaveBeenCalled();
+ });
  it("denies nonowner private alias before identifying or saving a customer",async()=>{
    enableNewJourney();
    const c0=Number(db.sql.prepare("SELECT COUNT(*) n FROM customers").get()?.n);
