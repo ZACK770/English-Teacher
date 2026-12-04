@@ -36,6 +36,7 @@ import { syncCrm } from "../src/crm";
 import { FRAME_BYTES, FRAME_MS, wav, wavToPcm } from "../src/audio";
 import { callWithLessonSummary, cleanupCallbackQuota, dispatchCallbacks } from "../src/callbacks";
 import { noticePcm } from "../src/phone-notice";
+import * as staticGoogle from "../src/speakcall-google-ivr";
 
 it("defaults new teachers to a male voice without overriding an explicit female choice", () => {
   const teacher = { name: "מורה", base_bot: "student" };
@@ -1050,6 +1051,7 @@ it.each(["setup", "connected"])("plays the correct notice and exits at the %s ha
 });
 
 it.each([240, 10.788])("keeps the hard cut at a %s-second allowance if Gemini never ends", async seconds => {
+  vi.spyOn(staticGoogle,"fixedTerminalWav").mockResolvedValue(wav(noticePcm("renew"),8000));
   vi.useFakeTimers();
   const controls = { ...controlsFromSettings(false), store_transcripts: false };
   await progress.createBot({ id: "isaac-basic", label: "Teacher", role: "teacher", description: "", audience: "general", channel_id: "isaac-channel", phone_enabled: true, web_enabled: true, enabled: true }, controls);
@@ -2621,6 +2623,7 @@ describe("real learner portal", () => {
     { lead: "paid campaign exception", context:{entry:"ad"},primary:true,config:"tiered",paying:true,reservation:"paid",selectedTier:"interest" },
   ])("selects voice for a $lead call (primary=$primary, config=$config, basic=$basic)", async ({ context, primary, config, basic, option, paying, reservation, selectedTier }) => {
     const fault = primary && config !== "saved" && config!=="tiered" && !basic;
+    vi.spyOn(staticGoogle,"fixedTerminalWav").mockResolvedValue(wav(noticePcm("fault"),8000));
     vi.useFakeTimers();
     const callId = "school-voice";
     env.TLIVR_ROUTER_CHANNEL = "router-channel";
