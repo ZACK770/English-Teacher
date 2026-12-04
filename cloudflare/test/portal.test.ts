@@ -2498,7 +2498,7 @@ describe("real learner portal", () => {
     await expect(call("0765673575", "/5", "taxi-call")).rejects.toMatchObject({ status: 403 });
     await expect(call("0700000000", "/", "foreign-call")).rejects.toMatchObject({ status: 400 });
   });
-  it("plays the Pirsumfon welcome, moves to the main menu and keeps the first-lesson sales flow across calls", async () => {
+  it("routes Pirsumfon directly to the verified main greeting and keeps the first-lesson sales flow across calls", async () => {
     const pbxEnv = {
       ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_BODY_SECRET: "body-test",
       TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", TLIVR_SYSTEM_API_KEY: "system-test",
@@ -2517,10 +2517,7 @@ describe("real learner portal", () => {
       }), pbxEnv, ctx).then(r => r.json());
     try {
       const welcome = await dial("pirsumfon-1");
-      expect(welcome).toEqual([
-        { type: "simpleMessage", files: [{ fileId: "1485697" }] },
-        { type: "goTo", goTo: "/" },
-      ]);
+      expect(welcome).toEqual({ type: "goTo", goTo: "/" });
       expect(await dial("pirsumfon-1")).toEqual(welcome);
       expect(await dial("pirsumfon-1", "ad", "50", "0501112233", { PBXcallStatus: "HANGUP" })).toEqual({ type: "hangup" });
       expect(await dial("outside", "ad", "51")).toMatchObject({ type: "goTo", goTo: "/7" });
