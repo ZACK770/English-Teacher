@@ -5,8 +5,10 @@ import { estimateGoogleSpeechUsd } from "./pbx-pilot-google";
 import { BusinessStore } from "./business";
 import { HttpError, sha256Hex, settings as loadSettings, type Env, type Settings } from "./env";
 import { acquireGeminiBudget } from "./gemini-budget";
+import { providerFixedPreviewScripts } from "./provider-fixed-preview-scripts";
 
 export const menuPreviewScripts = {
+  ...providerFixedPreviewScripts,
   "approved-root": "ברוכים הבאים לספיקול. לשיעור אנגלית הקישו אחת. לאזור האישי הקישו שתיים. להצטרפות ורכישת מנוי הקישו שלוש. לשירות לקוחות הקישו ארבע.",
   "approved-service": "להשארת הודעה, הקישו 1. לבירורים ולהשארת פנייה באמצעות נציג שירות וירטואלי, הקישו 2. לתפריט הראשי, הקישו 0.",
   "approved-voicemail": "השאירו הודעה לאחר הצליל. לסיום הקישו סולמית.",
