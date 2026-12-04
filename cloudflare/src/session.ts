@@ -16,12 +16,12 @@ import { concat, downsample24kTo8k, FRAME_BYTES, FRAME_MS, meanSquare, SILENCE_F
 import { BasicTranslator } from "./basic";
 import { type ContentDenial, ContentSafetyError, ContentSafetyStore, ContentTurn, confirmCriticalIncident, contentDenialMessage, contentPolicy, pilotContentPolicy } from "./content-safety";
 import { type Allowance, BusinessStore } from "./business";
-import { callWithLessonSummary, canCallWithLessonSummary, lessonSummaryAudioText, normalizePhone } from "./callbacks";
+import { callWithLessonSummary, canCallWithLessonSummary, lessonSummaryAudioText, normalizePhone, SPEAKCALL_PHONE } from "./callbacks";
 import { adultControls, controlsFromSettings, type TutorControls } from "./controls";
 import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConfigured, randomHex, SCHOOL_TEACHER_SPEED, secureEqual, sha256Hex, withinBase } from "./env";
 import { GeminiLive, type ToolCall } from "./gemini";
-import { googleVoiceModel, googlePilotVoices } from "./pbx-pilot-google";
-import { isSchoolVoiceEnvelope, schoolVoiceTierForCall, type SchoolVoiceSettingsEnvelope } from "./school-voice-tiers";
+import { googleVoiceModel, googlePilotVoices, googleHebrewNoticeVoice, estimateGoogleSpeechUsd } from "./pbx-pilot-google";
+import { googleSchoolSpeech, isSchoolVoiceEnvelope, schoolVoiceTierForCall, type SchoolVoiceSettingsEnvelope } from "./school-voice-tiers";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "./cascade";
 import { googleFallbackSpeech, whisperTurn, workersAiReply } from "./cascade-fallback";
 import { coachMode, TranscriptCoach } from "./lesson-coach";
@@ -410,6 +410,7 @@ export class TutorSession {
       const adCall = callContext.entry === "ad";
       const schoolVoiceRequired = !cascadePilot && shared && !this.portal && bot.role === "teacher" &&
         callContext.primary_teacher_entry && callContext.quick_entry === "school";
+      const googleSchoolOutput=schoolVoiceRequired&&this.s.systemPhone===SPEAKCALL_PHONE&&!this.offerCall;
       let schoolVoiceSource = "settings_binding_missing";
       let schoolTiers: SchoolVoiceSettingsEnvelope["tiers"] | undefined;
       if (schoolVoiceRequired) {
@@ -425,7 +426,7 @@ export class TutorSession {
           return config;
         }).catch(() => { schoolVoiceSource = "settings_unavailable"; return null; });
         if (selected) {
-          this.cascadeConfig = { ...selected, speed: Number(this.env.SCHOOL_TEACHER_SPEED) || SCHOOL_TEACHER_SPEED };
+          this.cascadeConfig = { ...(googleSchoolOutput?googleSchoolSpeech(selected):selected), speed: Number(this.env.SCHOOL_TEACHER_SPEED) || SCHOOL_TEACHER_SPEED };
           this.schoolCascade = true;
 
         }
@@ -503,12 +504,13 @@ export class TutorSession {
         const requested = await schoolVoiceTierForCall(allowance.mode,{ad:adCall,offer:this.offerCall,qa:qaPhoneTrial},()=>this.b.hasPaidSchoolReservation(this.callId));
         const selected = requested ? schoolTiers[requested] : null;
         if (selected && requested) {
-          this.cascadeConfig = selected;
+          this.cascadeConfig = googleSchoolOutput?googleSchoolSpeech(selected):selected;
           this.schoolCascade = true;
           voiceTier = requested;
           // The exposed pilot voice catalogue is male. Keep the spoken persona
           // in sync with the selected voice without recomputing the lesson.
-          const maleVoice = selected.speech === "google" ? googlePilotVoices.some(v=>v.id===selected.voice) : ["Amos","Adrian"].includes(selected.voice);
+          const effective=this.cascadeConfig;
+          const maleVoice = effective.speech === "google" ? googlePilotVoices.some(v=>v.id===effective.voice) : ["Amos","Adrian"].includes(effective.voice);
           if (maleVoice && this.controls.teacher_female) this.controls = {...this.controls,teacher_female:false,
             learner_instructions:this.controls.learner_instructions?.replace("refer to yourself in feminine Hebrew forms.","refer to yourself in masculine Hebrew forms.")};
         }
@@ -516,7 +518,7 @@ export class TutorSession {
       if (schoolVoiceRequired && this.cascadeConfig) {
         const selected = this.cascadeConfig;
         await this.latency("school_voice_selected",{model:selected.model,voice:selected.voice,tier:voiceTier,
-          speech:selected.speech==="soniox"?"Soniox":selected.googleKey ? "Google "+googleVoiceModel(selected.voice) : "Inworld"});
+          speech:selected.speech==="soniox"?"Soniox":selected.googleOnlySpeech||selected.googleKey ? "Google "+googleVoiceModel(selected.voice) : "Inworld"});
       }
       if (schoolVoiceRequired && !this.cascadeConfig && allowance.mode !== "basic") {
         this.reason = "call_failed";
@@ -1213,12 +1215,23 @@ export class TutorSession {
     await this.progress.logDiagnostic(this.profileId, this.callId, this.reason, { attempts: this.reconnectAttempts }).catch(() => {});
   }
 
+  private async synthesizeSessionNotice(config:CascadeConfig,text:string,signal=AbortSignal.timeout(7000)) {
+    try { return await synthesizeCascadeNotice(config,text); }
+    catch(error){
+      if(!config.googleOnlySpeech)throw error;
+      // If the existing Google API-key route is unavailable, use only the
+      // independent Google Cloud path. Never send notice text to non-Google.
+      const voice=googleHebrewNoticeVoice(config.voice);
+      return {pcm24k:await googleFallbackSpeech(this.env,text,signal,config.speed,voice),cost:estimateGoogleSpeechUsd(voice,text)};
+    }
+  }
+
   private async speakFinalMessage(text: string) {
     try {
       let pcm: Uint8Array;
       if (this.cascadeConfig) {
         try {
-          const notice = await synthesizeCascadeNotice(this.cascadeConfig, text);
+          const notice = await this.synthesizeSessionNotice(this.cascadeConfig, text);
           [pcm] = downsample24kTo8k(notice.pcm24k);
           this.meter.recordUsage({ cascade_tts_usd: notice.cost });
         } catch {
@@ -1273,7 +1286,7 @@ export class TutorSession {
     if(!queue||!config||!ai||signal.aborted)return null;
     // Only fixed prompts (or masked four-digit suffix) go to TTS. The captured
     // utterance is never sent to the conversational model or telemetry.
-    const notice=await synthesizeCascadeNotice(config,prompt);
+    const notice=await this.synthesizeSessionNotice(config,prompt,signal);
     this.meter.recordUsage({cascade_tts_usd:notice.cost});
     const [pcm]=downsample24kTo8k(notice.pcm24k,new Uint8Array(0));
     this.enqueue(pcm);

@@ -26,6 +26,8 @@ export type CascadeConfig = {
   googleKey?: string;
   fallbackGoogleKey?: string;
   fallbackVoices?: FallbackVoice[];
+  /** Primary SpeakCall school output only; never fall back to non-Google TTS. */
+  googleOnlySpeech?: boolean;
   interruption?: PilotInterruption;
   endpointMs?: number;
   tuning?: TurnTuning;
@@ -95,7 +97,7 @@ async function* lines(response: Response): AsyncGenerator<string> {
 /** A fixed notice spoken independently of the failed conversation model/STT. */
 export async function synthesizeCascadeNotice(config: CascadeConfig, text: string, request: typeof fetch = fetch): Promise<{ pcm24k: Uint8Array; cost: number }> {
   const signal = AbortSignal.timeout(7000);
-  if(config.speech==="soniox"){
+  if(config.speech==="soniox"&&!config.googleOnlySpeech){
     const pcm24k=await synthesizeSonioxMixed(request,config.sonioxKey,config.voice,text,signal,config.speed);
     return {pcm24k,cost:estimateSonioxSpeechUsd(pcm24k.byteLength)};
   }
@@ -104,6 +106,7 @@ export async function synthesizeCascadeNotice(config: CascadeConfig, text: strin
     const pcm24k = await synthesizeGoogleStandard(request, config.googleKey, voice, text, signal);
     return { pcm24k, cost: estimateGoogleSpeechUsd(voice, text) };
   }
+  if(config.googleOnlySpeech)throw new Error("google_notice_unavailable");
   const response = await request(SPEECH_URL, {
     method: "POST", signal, headers: { Authorization: "Basic " + config.inworldKey, "Content-Type": "application/json" },
     body: JSON.stringify({ text:inworldSpeechText(text,config.inworldModel??"inworld-tts-2-flash",config.speechLanguage), voiceId: config.voice, modelId: config.inworldModel??"inworld-tts-2-flash", ...(config.speechLanguage==="he"||config.speechLanguage==="en"?{language:config.speechLanguage}:{}), audioConfig: { audioEncoding: "PCM", sampleRateHertz: 24000 } }),
@@ -155,6 +158,7 @@ export class CascadeLive {
   private whisperPending = 0;
   private whisperQueue = Promise.resolve();
   private speechFallbackIndex: number | null = null;
+  private schoolGoogleRoute: string | null = null;
 
   private get adaptive() {
     return this.config.interruption === "adaptive" || this.config.interruption === "adaptive_clear";
@@ -860,6 +864,40 @@ export class CascadeLive {
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
       this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     };
+    if(this.config.googleOnlySpeech){
+      // Phone school policy is independent of the experimental voice mix.
+      // Only Google voices may speak, including application text and failures.
+      // Prefer the configured Google API route; independently try the existing
+      // Cloud service-account route when the API-key route is unavailable.
+      const voices=[this.config.voice,...(this.config.fallbackVoices??[]).filter(v=>v.provider==="google").map(v=>v.voice)];
+      const deadline=AbortSignal.any([signal,AbortSignal.timeout(12000)]);
+      const key=this.config.googleKey||this.config.fallbackGoogleKey;
+      const routes=[...new Set(voices)].flatMap(voice=>[
+        ...(key?[{id:voice+":api",voice,request:()=>synthesizeGoogleStandard(this.request,key,voice,text,AbortSignal.any([deadline,AbortSignal.timeout(6000)]),this.config.speed)}]:[]),
+        ...(this.fallback?.speak?[{id:voice+":cloud",voice,request:()=>this.fallback!.speak!(text,AbortSignal.any([deadline,AbortSignal.timeout(6000)]),voice)}]:[]),
+      ]);
+      // Keep the working voice/credential path within the same call after a
+      // failover instead of replaying the previous error every turn.
+      routes.sort((a,b)=>Number(b.id===this.schoolGoogleRoute)-Number(a.id===this.schoolGoogleRoute));
+      for(const route of routes){
+        if(signal.aborted)return;
+        if(deadline.aborted)throw new Error("google_tts_empty");
+        try{
+          const pcm24k=await route.request();
+          if(signal.aborted)return;
+          if(!pcm24k?.length||pcm24k.byteLength%2)throw new Error("google_tts_invalid_audio");
+          this.schoolGoogleRoute=route.id;
+          this.events.push({type:"usage",usage:{cascade_tts_usd:estimateGoogleSpeechUsd(route.voice,text)}});
+          emitAudio(pcm24k);return;
+        }catch{
+          if(signal.aborted)return;
+          this.fallback?.report("google","school_google_tts_failed");
+        }
+      }
+      // The session's existing failure path uses a fixed approved fault notice;
+      // never make an Inworld/Soniox TTS request for this lesson.
+      throw new Error("google_tts_empty");
+    }
     const configured = this.config.fallbackVoices;
     const voices = configured?.filter(v => (this.config.speech==="soniox"?v.provider!=="soniox"||v.voice!==this.config.voice:!this.config.googleKey||v.provider!=="google"||v.voice!==this.config.voice));
     const legacy = configured === undefined && !this.config.googleKey ? this.fallback?.speak : undefined;

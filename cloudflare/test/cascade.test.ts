@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { b64encode, wav } from "../src/audio";
-import { CascadeLive, type CascadeConfig } from "../src/cascade";
-import { workersAiReply } from "../src/cascade-fallback";
+import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "../src/cascade";
+import { googleFallbackSpeech, workersAiReply } from "../src/cascade-fallback";
+import * as googleCloud from "../src/google";
+import { googleSchoolSpeech } from "../src/school-voice-tiers";
 import { type Env, type Settings } from "../src/env";
 import { SessionMeter } from "../src/meter";
 import pilot from "../src/pbx-pilot-entry";
@@ -83,6 +85,64 @@ function collectRateLimits(engine: CascadeLive) {
 }
 
 describe("isolated Technoline cascade", () => {
+  it("uses actual bilingual Google request routes for all real school speech, preserving LLM/STT",async()=>{
+    const text="שלום Hello!";
+    const effective=googleSchoolSpeech({...config,voice:"Amos",speech:"inworld",fallbackGoogleKey:"synthetic-google"});
+    const {engine,requests}=fixture(false,false,undefined,0,undefined,sse({choices:[{delta:{content:text}}]}),undefined,effective);
+    try{
+      await engine.connect();engine.startGreeting(text);
+      const events=[];for(;;){const event=await engine.next();events.push(event);if(event.type==="turn_complete")break;}
+      expect(requests.find(r=>r.url.includes("openrouter"))?.body.model).toBe(config.model);
+      expect(requests.filter(r=>r.url.includes("texttospeech.googleapis.com")).map(r=>r.body.voice.name)).toEqual(["he-IL-Chirp3-HD-Charon","en-US-Chirp3-HD-Charon"]);
+      expect(requests.some(r=>r.url.includes("api.inworld.ai")||r.url.includes("tts-rt.soniox.com"))).toBe(false);
+      expect(events.some(e=>e.type==="audio")).toBe(true);
+    }finally{engine.close();}
+  });
+  it("fails closed to approved fault handling when Google fails; never emits non-Google speech even with a stale configured fallback",async()=>{
+    const request=vi.fn(async()=>new Response(null,{status:503})) as unknown as typeof fetch;
+    const speak=vi.fn(async(_text:string,_signal:AbortSignal,_voice?:string)=>{throw Error("google unavailable")});
+    const effective={...googleSchoolSpeech({...config,voice:"Amos",fallbackGoogleKey:"synthetic-google"}),fallbackVoices:[{provider:"soniox" as const,voice:"Adrian" as const},{provider:"google" as const,voice:"chirp-mix-orus"}]};
+    const engine=new CascadeLive(effective,{},request,undefined,undefined,undefined,{speak,report:vi.fn()});
+    try{
+      await expect((engine as any).speak("שלום Hello!",new AbortController().signal)).rejects.toThrow("google_tts_empty");
+      expect((request as any).mock.calls.every((x:any[])=>x[0].startsWith("https://texttospeech.googleapis.com/"))).toBe(true);
+      expect(speak.mock.calls.map(x=>x[2])).toEqual(["chirp-mix-charon","chirp-mix-orus"]);
+      const noKey=googleSchoolSpeech(config);
+      await expect(synthesizeCascadeNotice(noKey,"תקלה",request)).rejects.toThrow("google_notice_unavailable");
+    }finally{engine.close();}
+  });
+  it("speaks mixed Hebrew and English using OAuth Cloud TTS native Chirp voices in input order",async()=>{
+    const token=vi.spyOn(googleCloud,"googleToken").mockResolvedValue({token:"synthetic",project:"synthetic"});
+    const post=vi.spyOn(googleCloud,"postJson").mockImplementation(async(_url,body:any)=>({audioContent:b64encode(wav(body.voice.languageCode==="he-IL"?Uint8Array.of(1,0):Uint8Array.of(2,0),24000))}));
+    try{
+      expect(await googleFallbackSpeech({} as Env,"שלום Hello!",new AbortController().signal,1.3,"chirp-mix-charon")).toEqual(Uint8Array.of(1,0,2,0));
+      expect(post.mock.calls.map(x=>({voice:(x[1] as any).voice.name,rate:(x[1] as any).audioConfig.speakingRate}))).toEqual([{voice:"he-IL-Chirp3-HD-Charon",rate:undefined},{voice:"en-US-Chirp3-HD-Charon",rate:undefined}]);
+    }finally{token.mockRestore();post.mockRestore();}
+  });
+  it("keeps a working Google Cloud failover for subsequent turns instead of repeating failed API-key requests",async()=>{
+    const request=vi.fn(async()=>new Response(null,{status:503})) as unknown as typeof fetch;
+    const speak=vi.fn(async(_text:string,_signal:AbortSignal,_voice?:string)=>Uint8Array.of(1,0));
+    const engine=new CascadeLive(googleSchoolSpeech({...config,fallbackGoogleKey:"synthetic-google"}),{},request,undefined,undefined,undefined,{speak,report:vi.fn()});
+    try{
+      await (engine as any).speak("שלום",new AbortController().signal);
+      await (engine as any).speak("Hello",new AbortController().signal);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(speak.mock.calls.map(x=>x[2])).toEqual(["chirp-mix-charon","chirp-mix-charon"]);
+    }finally{engine.close();}
+  });
+  it("uses independent Google Cloud route if no provider key, preserving mixed choice",async()=>{
+    const request=vi.fn() as unknown as typeof fetch;
+    const speak=vi.fn(async(_text:string,_signal:AbortSignal,_voice?:string)=>Uint8Array.of(1,0,2,0));
+    const engine=new CascadeLive(googleSchoolSpeech(config),{},request,undefined,undefined,undefined,{speak,report:vi.fn()});
+    try{
+      await (engine as any).speak("שלום Hello!",new AbortController().signal,true);
+      expect(speak).toHaveBeenCalledWith("שלום Hello!",expect.any(AbortSignal),"chirp-mix-charon");
+      expect(request).not.toHaveBeenCalled();
+      expect(await engine.next()).toMatchObject({type:"usage"});
+      expect(await engine.next()).toMatchObject({type:"audio",notice:true});
+    }finally{engine.close();}
+  });
+
   it("applies learner-requested topic guidance to the actual 888 model input and preserves all original targets",async()=>{
     const plan:LessonPlan={level:"beginner",conversation_mode:"guided",correction_policy:"after_answer",learning_load:"light",closing_activity:"roleplay",
       topic:"everyday",phone_curriculum:true,grammar:[],vocabulary:[{id:"everyday.water",text:"water",meaning_he:"מים",domain:"everyday",level:"beginner"}]};

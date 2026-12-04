@@ -1,9 +1,16 @@
 import { describe,it,expect,vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { BusinessStore } from "../src/business";
-import { schoolVoiceTierForCall } from "../src/school-voice-tiers";
+import { googleSchoolSpeech, schoolVoiceTierForCall } from "../src/school-voice-tiers";
 
 describe("school voice tier entitlement",()=>{
+  it("enforces Google-only speech for each effective school mix without changing model, STT or input object",()=>{
+    const current={model:"google/gemini-3-flash-preview",voice:"Amos",speech:"inworld" as const,sonioxKey:"synthetic-stt",openrouterKey:"synthetic-model",inworldKey:"synthetic-tts",fallbackGoogleKey:"synthetic-google",speed:1.2,endpointMs:700,temperature:.4,fallbackVoices:[{provider:"soniox" as const,voice:"Adrian" as const}]};
+    const effective=googleSchoolSpeech(current);
+    expect(effective).toMatchObject({model:current.model,sonioxKey:current.sonioxKey,openrouterKey:current.openrouterKey,endpointMs:700,speed:1.2,temperature:.4,speech:"google",speechLanguage:"mixed",voice:"chirp-mix-charon",googleOnlySpeech:true,googleKey:"synthetic-google",inworldKey:"",fallbackVoices:[{provider:"google",voice:"chirp-mix-orus"}]});
+    expect(current).toMatchObject({speech:"inworld",voice:"Amos",inworldKey:"synthetic-tts",fallbackVoices:[{provider:"soniox"}]});
+    expect(googleSchoolSpeech({...current,speech:"google",voice:"chirp-mix-orus"})).toMatchObject({voice:"chirp-mix-orus",fallbackVoices:[{provider:"google",voice:"chirp-mix-charon"}]});
+  });
   it("requires active unheld real-money school reservation and allows prepaid zero-price later periods",async()=>{
     const db=new DatabaseSync(":memory:");
     try{

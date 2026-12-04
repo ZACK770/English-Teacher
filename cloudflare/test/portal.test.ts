@@ -2674,8 +2674,13 @@ describe("real learner portal", () => {
     await running;
     expect(voiceSettings).toHaveBeenCalledTimes(primary && config !== "missing" ? 1 : 0);
     expect(cascade).toHaveBeenCalledTimes(primary && (config === "saved" || config==="tiered") ? 1 : 0);
-    if (primary && config === "saved") expect(cascade.mock.contexts[0]).toMatchObject({ config: { ...publishedMix, speed: 1.3 } });
-    if(selectedTier)expect(cascade.mock.contexts[0]).toMatchObject({config:{voice:selectedTier==="paid"?"chirp-mix-orus":selectedTier==="interest"?"Adrian":"Amos",speed:selectedTier==="default"?1.3:1}});
+    if (primary && config === "saved"&&!context.offer_call) expect(cascade.mock.contexts[0]).toMatchObject({ config: { model:publishedMix.model,sonioxKey:publishedMix.sonioxKey,openrouterKey:publishedMix.openrouterKey,voice:"chirp-mix-charon",speech:"google",googleOnlySpeech:true,inworldKey:"",speed:1.3,endpointMs:700,temperature:0.4 } });
+    if(primary&&config==="saved"&&context.offer_call)expect(cascade.mock.contexts[0]).toMatchObject({config:{...publishedMix,speed:1.3}});
+    if(selectedTier){
+      const offer=!!context.offer_call;
+      expect(cascade.mock.contexts[0]).toMatchObject({config:{voice:selectedTier==="paid"?"chirp-mix-orus":offer?"Amos":"chirp-mix-charon",speed:selectedTier==="default"?1.3:1}});
+      if(!offer)expect(cascade.mock.contexts[0]).toMatchObject({config:{googleOnlySpeech:true,speech:"google",inworldKey:"",fallbackVoices:[{provider:"google"}]}});
+    }
     if(config==="tiered")expect(reservationProof).toHaveBeenCalledTimes(reservation==="paid"&&!context.offer_call&&!context.entry?1:0);
     expect(gemini).toHaveBeenCalledTimes(primary ? 0 : 1);
     expect(basicListen).toHaveBeenCalledTimes(basic ? 1 : 0);

@@ -40,6 +40,7 @@ const mixedVoices: Record<string, readonly [string, string]> = {
   "chirp-mix-charon": ["he-IL-Chirp3-HD-Charon", "en-US-Chirp3-HD-Charon"],
   "chirp-mix-orus": ["he-IL-Chirp3-HD-Orus", "en-US-Chirp3-HD-Orus"],
 };
+export const googleMixedVoicePair=(voice:string|undefined):readonly [string,string]|undefined=>voice&&Object.hasOwn(mixedVoices,voice)?mixedVoices[voice]:undefined;
 export const googleHebrewNoticeVoice = (voice: string) =>
   voice.startsWith("he-") || Object.hasOwn(mixedVoices, voice) ? voice
   : isGoogleChirpVoice(voice) ? "he-IL" + voice.slice(5) : "he-IL-Standard-B";

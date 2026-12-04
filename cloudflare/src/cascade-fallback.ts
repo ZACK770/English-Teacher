@@ -1,6 +1,9 @@
-import { b64decode, b64encode, wav, wavToPcm } from "./audio";
+import { b64decode, b64encode, concat, wav, wavToPcm } from "./audio";
 import type { Env } from "./env";
 import { googleToken, postJson } from "./google";
+import { googleMixedVoicePair, isGoogleChirpVoice } from "./pbx-pilot-google";
+import { decodeChirpWav } from "./chirp-wav";
+import { speechRuns } from "./speech-language";
 
 async function within<T>(signal: AbortSignal, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
@@ -40,15 +43,23 @@ export async function workersAiReply(ai: NonNullable<Env["AI"]>, input: Record<s
 
 export async function googleFallbackSpeech(env: Env, text: string, signal: AbortSignal, speed?: number, voice?: string) {
   const { token, project } = await within(signal, () => googleToken(env.GOOGLE_TTS_SERVICE_ACCOUNT_JSON, env.GOOGLE_TTS_PROJECT));
-  const languageCode = voice?.slice(0, 5) ?? (/\p{Script=Hebrew}/u.test(text) ? "he-IL" : "en-US");
-  const name = voice ?? (languageCode === "he-IL" ? "he-IL-Standard-B" : "en-US-Standard-J");
   const headers: Record<string, string> = { Authorization: "Bearer " + token };
   if (project) headers["x-goog-user-project"] = project;
-  const data = await postJson("https://texttospeech.googleapis.com/v1/text:synthesize", {
-    input: { text }, voice: { languageCode, name },
-    audioConfig: { audioEncoding: "LINEAR16", sampleRateHertz: 24000, speakingRate: speed },
-  }, headers, 5000, signal);
-  const pcm = wavToPcm(b64decode(data.audioContent ?? ""));
-  if (!pcm.length || pcm.length % 2) throw new Error("google_tts_invalid_audio");
-  return pcm;
+  const run=async(part:string,selected?:string)=>{
+    const languageCode = selected?.slice(0, 5) ?? (/\p{Script=Hebrew}/u.test(part) ? "he-IL" : "en-US");
+    const name = selected ?? (languageCode === "he-IL" ? "he-IL-Standard-B" : "en-US-Standard-J");
+    const data = await postJson("https://texttospeech.googleapis.com/v1/text:synthesize", {
+      input: { text:part }, voice: { languageCode, name },
+      audioConfig: { audioEncoding: "LINEAR16", sampleRateHertz: 24000, ...(!isGoogleChirpVoice(name)?{speakingRate:speed}:{}) },
+    }, headers, 5000, signal);
+    const audio=b64decode(data.audioContent??"");
+    const pcm=isGoogleChirpVoice(name)?decodeChirpWav(audio).pcm:wavToPcm(audio);
+    if(!pcm.length||pcm.length%2)throw new Error("google_tts_invalid_audio");
+    return pcm;
+  };
+  const mixed=googleMixedVoicePair(voice);
+  if(!mixed)return run(text,voice);
+  const [he,en]=mixed,runs=speechRuns(text),parts:Uint8Array[]=[];
+  for(let i=0;i<runs.length;i+=4)parts.push(...await Promise.all(runs.slice(i,i+4).map(r=>run(r.text,r.language==="he"?he:en))));
+  return concat(parts);
 }
