@@ -30,7 +30,10 @@ export class ServiceVoiceConversation {
   private async open(kind:Kind,details?:string):Promise<ServiceTurn>{
     const r=await this.save({kind,...(details?{details}:{})});
     this.intakeKind=kind;
-    if(r.state==="closed")return{text:"הבקשה הזאת כבר נסגרה לטיפול. אם יש צורך חדש אפשר לפנות לשירות הלקוחות."};
+    if(r.state==="closed"){
+      this.awaiting=null;
+      return{text:"הבקשה הזאת כבר נסגרה לטיפול. אם יש צורך חדש אפשר לפנות לשירות הלקוחות."};
+    }
     this.awaiting="reason";
     return {text:kind==="cancel_request"?"בקשת הביטול נקלטה לטיפול. המנוי עדיין לא בוטל. אם תרצו, אפשר לספר לי את הסיבה, או לומר לא."
       :kind==="complaint"?"התלונה נקלטה לטיפול. אפשר לספר לי בקצרה מה קרה, או לומר שאין צורך."
