@@ -1,3 +1,4 @@
+import { seedApprovedBuyerAudio } from "./buyer-audio-fixture";
 import { SubscriptionStore } from "../src/subscriptions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
@@ -117,12 +118,14 @@ import { parseStartFrame } from "../src/technoline";
 function countTable(name: "payment_orders"|"start_intro_quotes"|"subscriptions"|"standing_orders"|"sales_receipts"|"usage_allocations"|"callback_requests") {
  return Number(db.sql.prepare("SELECT COUNT(*) n FROM "+name).get()?.n);
 }
-function enableNewJourney() {
+let approvedSyntheticQuoteTexts=new Map<string,string>();
+async function enableNewJourney() {
   enableStartIntro(db.sql);
   Object.assign(env,{TLIVR_PROJECT_ENABLED:"true", TLIVR_CALLBACK_SECRET:"cb", TLIVR_SYSTEM_PHONE:"0765673575", TLIVR_PROJECT_PATH:"/", TLIVR_ROUTER_CHANNEL:"router-synthetic",
     SALES_MENU_MODE:"single",SALES_MENU_AUDIO_URL:"https://example.test/retired-owner-full.wav",SALES_MENU_AUDIO_VERSION:"retired",
     SALES_SINGLE_AUDIO_URL:"https://example.test/retired-owner-single.wav",SALES_SINGLE_AUDIO_VERSION:"retired",
-    SALES_OFFER_OUTBOUND_MODE:"off",PHONE_PROMOTIONS:"off"});
+    SALES_OFFER_OUTBOUND_MODE:"off",PHONE_PROMOTIONS:"off",SALES_GOOGLE_AUDIO_MODE:"on"});
+  approvedSyntheticQuoteTexts=await seedApprovedBuyerAudio(env);
 }
 function journey(callId="buyer",phone="0500000001",post=false) {
  let chain:Record<string,string>={};
@@ -154,7 +157,7 @@ function audioText(res:Record<string,any>){
       for(const [slug,r] of Object.entries(data) as [string,any][])if(r?.text&&r?.sha256)maps[(r.file??slug+"-"+r.sha256.slice(0,12)+".wav")]=r.text;
     } catch {}
   }
-  return JSON.stringify(res.files??[])+" "+(res.files??[]).map((f:any)=>f.text??maps[String(f.fileLink??"").split("/").at(-1)??""]??"").join(" ");
+  return JSON.stringify(res.files??[])+" "+(res.files??[]).map((f:any)=>f.text??maps[String(f.fileLink??"").split("/").at(-1)??""]??approvedSyntheticQuoteTexts.get(f.fileName??"")??"").join(" ");
 }
 function assertNoActions() {
  expect(countTable("usage_allocations")).toBe(0);
@@ -170,7 +173,7 @@ describe("independent combined /3 buyer and service journey", () => {
     ["4","school-foundations",690,150,false,6],
     ["5","school-mastery",1490,150,false,12],
   ] as const)("selects public digit %s for %s and exposes only an explicitly confirmed exact amount", async (key,packageId,amount,minutes,monthly,maxPayments)=>{
-    enableNewJourney();
+    await enableNewJourney();
     const j=journey("combined-plan-"+key);
     const menu=await j.send();
     expect(menu.type).toBe("simpleMenu");
@@ -216,7 +219,7 @@ describe("independent combined /3 buyer and service journey", () => {
     assertNoActions();
   });
   it("does not re-charge after the first charge is known but provider readback is unavailable; routes service without a new payment",async()=>{
-    enableNewJourney();
+    await enableNewJourney();
     Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic-only"});
     const j=journey("combined-unknown");
     await j.send();await j.key("1");const card=await j.key("1");
@@ -243,7 +246,7 @@ describe("independent combined /3 buyer and service journey", () => {
     assertNoActions();
   });
   it("does not permit an unattached/stale callback to create a purchase or claim a trial quota",async()=>{
-    enableNewJourney();
+    await enableNewJourney();
     const stale=journey("combined-stale");
     for(const bogus of ([{isaacPackage:"1"},{isaacSinglePackage:"1"},{isaacPayConfirm:"1"},{isaacPayStatus:"OK",CONFIRM_isaacPayStatus:"54321"}] as Record<string,string>[])){
       const res=await stale.send("sales","/3",bogus);
@@ -253,7 +256,7 @@ describe("independent combined /3 buyer and service journey", () => {
     expect(fetch).not.toHaveBeenCalled();expect(countTable("start_intro_quotes")).toBe(0);assertNoActions();
   });
   it("last intro slot is atomically quoted to at most one of two new callers, with explicit 59 quote to the other",async()=>{
-    enableNewJourney();
+    await enableNewJourney();
     for(let i=0;i<49;i++){
       const cid="cap-fixture-"+i;await b.save("customers",{name:"Synthetic cap fixture",phone:"050100"+String(i).padStart(4,"0")},cid);
       db.sql.prepare("INSERT INTO start_intro_quotes(order_id,customer_id,intro,state,created_at) VALUES (?,?,1,'paid','2026-11-22')").run("cap-order-"+i,cid);
@@ -288,7 +291,7 @@ describe("independent combined /3 buyer and service journey", () => {
 
 describe("independent buyer non-payment navigation and stale assets",()=>{
  it("uses only FAQ/accounting/back when payment integration is unavailable",async()=>{
-   enableNewJourney();env.NEDARIM_PHONE_ENABLED="false";
+   await enableNewJourney();env.NEDARIM_PHONE_ENABLED="false";
    const j=journey("no-provider");
    const m=await j.send();
    expect(new Set(m.enabledKeys.split(","))).toEqual(new Set(["0","6","7"]));
@@ -298,7 +301,7 @@ describe("independent buyer non-payment navigation and stale assets",()=>{
    expect(countTable("payment_orders")).toBe(0);expect(fetch).not.toHaveBeenCalled();assertNoActions();
  });
  it("keeps accounting/FAQ branch keys scoped and does not write a purchase",async()=>{
-   enableNewJourney();Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
+   await enableNewJourney();Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
    const j=journey("acct");await j.send();
    const account=await j.key("7");expect(account).toMatchObject({name:"isaacBuyerAccounting",enabledKeys:"0,1,2"});
    expect(await j.key("1")).toMatchObject({goTo:"/4"});
@@ -306,14 +309,14 @@ describe("independent buyer non-payment navigation and stale assets",()=>{
    const fq=journey("faq-journey");await fq.send();
    expect(await fq.key("6")).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4"});
    const info=await fq.key("1");expect(info.name).toBe("isaacBuyerFaqBack");
-   expect(audioText(info)).toContain("59");expect(audioText(info)).toContain("180");
+   expect(audioText(info)).toContain("חמישים ותשעה");expect(audioText(info)).toContain("מאה ושמונים");
    expect(await fq.key("0")).toMatchObject({name:"isaacBuyerFaq"});
    expect(await fq.key("4")).toMatchObject({goTo:"/7"});
    expect(await consumeServiceVoiceAdmission(env,parseStartFrame(JSON.stringify({type:"start",token:"router-synthetic",format:"pcm16;rate=8000;ch=1",callId:"faq-journey",caller:"0500000001"}),"router-synthetic"))).toMatchObject({kind:"accepted",admission:{source:"sales"}});
    expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);expect(fetch).not.toHaveBeenCalled();assertNoActions();
  });
  it("backs out from the preview without a reservation or provider action",async()=>{
-   enableNewJourney();const j=journey("quote-back");await j.send();const d=await j.key("1");
+   await enableNewJourney();const j=journey("quote-back");await j.send();const d=await j.key("1");
    expect(d.type).toBe("simpleMenu");expect(countTable("payment_orders")).toBe(0);
    expect(await j.key("0")).toMatchObject({name:"isaacBuyerPackage"});
    expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);expect(fetch).not.toHaveBeenCalled();assertNoActions();
@@ -321,7 +324,7 @@ describe("independent buyer non-payment navigation and stale assets",()=>{
 });
 
 it("accepts duplicate confirmation callbacks at most once for the chosen quote",async()=>{
-  enableNewJourney();const j=journey("double-yes");await j.send();
+  await enableNewJourney();const j=journey("double-yes");await j.send();
   const preview=await j.key("1");expect(preview.type).toBe("simpleMenu");
   const consent={ [preview.name]:"1" };
   const results=await Promise.all([j.send("sales","/3",consent),j.send("sales","/3",consent),j.send("sales","/3",consent)]);
@@ -332,7 +335,7 @@ it("accepts duplicate confirmation callbacks at most once for the chosen quote",
 
 describe("independent cross-branch help and audio guards",()=>{
  it("authentic fault -> central /4 -> record/voice/native voicemail fallback without new orders or reservations",async()=>{
-   enableNewJourney();Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
+   await enableNewJourney();Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
    const j=journey("actual-fault");
    const unavailable=vi.spyOn(BusinessStore.prototype,"setting").mockRejectedValue(new Error("synthetic DB outage"));
    expect(await j.send()).toMatchObject({type:"goTo",goTo:"/4"});
@@ -351,7 +354,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("forces current personal/main keys instead of misleading saved or reviewed audio",async()=>{
-   enableNewJourney();
+   await enableNewJourney();
    await b.putSetting("ivr-copy",{welcome:"ברוכים הבאים לספיקול. לכניסה לשיעור הקישו 1. לאזור האישי הקישו 2.",
      options:"לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0."});
    const j=journey("copy-guard");
@@ -366,7 +369,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);assertNoActions();
  });
  it("interprets actual provider DTMF clearing sequence for personal learning root, level and topic",async()=>{
-   enableNewJourney();
+   await enableNewJourney();
    await new ProgressStore(env.DB).createBot({ id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true },controlsFromSettings(false));
    const j=journey("provider-personal");
    const personal=await j.send("options","/2");
@@ -383,7 +386,7 @@ describe("independent cross-branch help and audio guards",()=>{
    assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("accepts actual provider quota key four and clears the quota field on transition to support",async()=>{
-   enableNewJourney();
+   await enableNewJourney();
    Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
    const j=journey("provider-quota");
    const offer=await j.send("quota","/88");
@@ -398,7 +401,7 @@ describe("independent cross-branch help and audio guards",()=>{
    assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("bounds blank callbacks after level or topic offer and routes to independent native voicemail when support input also fails",async()=>{
-   enableNewJourney();
+   await enableNewJourney();
    Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
    await new ProgressStore(env.DB).createBot({id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true},controlsFromSettings(false));
    for (const [selection,offerName] of [["1","isaacLearningLevel"],["2","isaacLearningTopic"]]) {
@@ -416,7 +419,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect((await b.loadContext("preferences:c1")).level).toBeUndefined();expect(fetch).not.toHaveBeenCalled();
  });
  it("never starts a payment on missing quote callback and returns support after a single re-prompt",async()=>{
-   enableNewJourney();
+   await enableNewJourney();
    const j=journey("missing-quote");await j.send();const quote=await j.key("1");expect(quote.name).toMatch(/^isaacBuyerQuote/);
    j.reset();
    expect(await j.send()).toMatchObject({name:quote.name});
@@ -424,7 +427,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(countTable("payment_orders")).toBe(0);expect(countTable("start_intro_quotes")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("logs only known parameter names, no raw hidden form keys/values or credentials for provider diagnosis",async()=>{
-   enableNewJourney();
+   await enableNewJourney();
    const query=new URLSearchParams({key:"cb",PBXnum:"0765673575",PBXextensionPath:"/2",unknownQuerySecret:"synthetic-secret"});
    const form=new URLSearchParams({PBXphone:"0500000001",PBXcallId:"profile-synthetic",PBXcallStatus:"CALL",isaacUnused:"secret-value",unknownBodySecret:"synthetic-other",callback_key:"never-log"});
    await handleCallback(new Request("https://example.test/v1/technoline/ivr/options?"+query,{method:"POST",body:form}),env,settings(env),"options");
@@ -433,7 +436,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(JSON.stringify(event?.request_key_profile)).not.toContain("secret");expect(JSON.stringify(event?.request_key_profile)).not.toContain("0500000001");
  });
  it("uses new first-module native POST steps for level and topic, with no stale first-arrival selection",async()=>{
-   enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="on";
+   await enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="on";
    await new ProgressStore(env.DB).createBot({id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true},controlsFromSettings(false));
    const j=journey("native-pref","0500000001",true);
    expect(await j.send("mode","/2/2")).toMatchObject({name:"isaacLearningPref",enabledKeys:"0,1,2,3"});
@@ -454,7 +457,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(await j.key("0","mode","/2/2")).toMatchObject({goTo:"/2"});assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("keeps paid topic pagination in different native steps and rechecks entitlements at selection",async()=>{
-   enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="on";
+   await enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="on";
    await new ProgressStore(env.DB).createBot({id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true},controlsFromSettings(false));
    db.sql.exec("INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at) VALUES ('native-paid','c1','school-pace','school','native-paid',119,0,200,'2999-01-01','2020-01-01')");
    const j=journey("native-paid","0500000001",true);await j.send("mode","/2/2");
@@ -470,7 +473,7 @@ describe("independent cross-branch help and audio guards",()=>{
    assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("declines direct native child or unauthorized gate, and preserves original bounded flow for ordinary callers",async()=>{
-   enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="owner-qa";
+   await enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="owner-qa";
    const j=journey("direct-gate","0500000001",true);
    expect(await j.send("mode","/2/2/1",{isaacLearningLevel:"3"})).toMatchObject({goTo:"/2/2"});
    env.PERSONAL_PREF_NATIVE_STEPS="on";j.reset();
@@ -478,7 +481,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect((await b.loadContext("preferences:c1")).topic).toBeUndefined();expect(fetch).not.toHaveBeenCalled();
  });
  it("enables native learning steps on the public system DID without granting private owner access",async()=>{
-   enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="on";
+   await enableNewJourney();env.PERSONAL_PREF_NATIVE_STEPS="on";
    await new ProgressStore(env.DB).createBot({id:"student",label:"Synthetic teacher",role:"teacher",description:"",audience:"general",channel_id:"test-channel",phone_enabled:true,web_enabled:true,enabled:true},controlsFromSettings(false));
    // SIP QA may present the shared public DID. It must follow ordinary public
    // learning, never be treated as owner authorization for the /0 subtree.
@@ -491,7 +494,7 @@ describe("independent cross-branch help and audio guards",()=>{
    assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("returns quote-zero through a fresh native main instead of reusing the lost chained DTMF field",async()=>{
-   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   await enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
    const j=journey("buyer-native","0765673575",true);
    expect(await j.send()).toMatchObject({name:"isaacBuyerPackage"});
    const first=await j.key("1");expect(audioText(first)).toContain("25");expect(countTable("payment_orders")).toBe(0);
@@ -508,7 +511,7 @@ describe("independent cross-branch help and audio guards",()=>{
    assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("requires a new exact quote key after switching packages and only issues the selected simulated payment module",async()=>{
-   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   await enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
    const j=journey("buyer-native-consent","0500000001",true);
    await j.send();const old=await j.key("1");await j.key("0");await j.send("sales","/3/8");
    const pro=await j.key("3","sales","/3/8");
@@ -521,7 +524,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(countTable("payment_orders")).toBe(1);expect(countTable("sales_receipts")).toBe(0);expect(fetch).not.toHaveBeenCalled();
  });
  it("uses fresh native FAQ, answer and return modules, admitting voice only after explicit first-offer key",async()=>{
-   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   await enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
    Object.assign(env,{AI:{run:vi.fn()} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic"});
    const j=journey("buyer-native-faq","0500000001",true);
    await j.send();expect(await j.key("6")).toMatchObject({goTo:"/3/8"});
@@ -535,7 +538,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(countTable("payment_orders")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("uses fresh native accounting and cancellation-menu entry, with no action on stale initial cancel key",async()=>{
-   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   await enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
    const j=journey("buyer-native-accounting","0500000001",true);
    await j.send();expect(await j.key("7")).toMatchObject({goTo:"/3/8"});
    expect(await j.send("sales","/3/8",{isaacBuyerAccounting:"2"})).toMatchObject({name:"isaacBuyerAccounting"});
@@ -549,7 +552,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(countTable("payment_orders")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("never cancels an active synthetic standing subscription on initial native cancel entry carrying stale key",async()=>{
-   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   await enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
    const id="s".repeat(32),now=new Date().toISOString(),pkg=(await b.record("packages","school-fluent"))!;
    await new SubscriptionStore(env.DB).create("c1","school-fluent",now,undefined,{id,priceAgorot:pkg.price_ils*100,monthlyMinutes:pkg.minutes,termMonths:null});
    db.sql.prepare("INSERT INTO payment_orders(id,call_id,customer_id,package_id,snapshot,amount_agorot,vat_rate,state,created_at,updated_at,subscription_id,entitlement_id) VALUES (?,?,?,?,?,?,0,'paid',?,?,?,?)").run(id,"synthetic-old","c1","school-fluent",JSON.stringify(pkg),pkg.price_ils*100,now,now,id,id);
@@ -563,7 +566,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(fetch).not.toHaveBeenCalled();expect(countTable("payment_orders")).toBe(1);
  });
  it("preserves authentic issued-payment status across a late native path change, without retrying capture",async()=>{
-   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   await enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
    const j=journey("buyer-native-late-status","0500000001",true);
    await j.send();await j.key("1");await j.key("0");await j.send("sales","/3/8");await j.key("3","sales","/3/8");
    expect(await j.key("1","sales","/3/8")).toMatchObject({type:"creditCard",sum:199});
@@ -573,7 +576,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(countTable("payment_orders")).toBe(1);expect(countTable("sales_receipts")).toBe(0);expect(fetch).not.toHaveBeenCalled();
  });
  it("records native-alias hangup and late failure during emergency gate rollback without starting a new payment",async()=>{
-   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   await enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
    const j=journey("buyer-native-rollback","0500000001",true);
    await j.send();await j.key("1");await j.key("0");await j.send("sales","/3/8");await j.key("3","sales","/3/8");
    expect(await j.key("1","sales","/3/8")).toMatchObject({type:"creditCard"});
@@ -586,7 +589,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(countTable("payment_orders")).toBe(1);expect(countTable("sales_receipts")).toBe(0);expect(fetch).not.toHaveBeenCalled();
  });
  it("refuses direct unbound alternate entry, and disabled native reentry returns canonical public menu",async()=>{
-   enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
+   await enableNewJourney();env.BUYER_NATIVE_REENTRY="on";
    const direct=journey("direct-alternate","0765673575",true);
    expect(await direct.send("sales","/3/8",{isaacBuyerPackage:"1"})).toMatchObject({goTo:"/3"});
    env.BUYER_NATIVE_REENTRY="off";
@@ -594,7 +597,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(countTable("payment_orders")).toBe(0);expect(fetch).not.toHaveBeenCalled();
  });
  it("denies nonowner private alias before identifying or saving a customer",async()=>{
-   enableNewJourney();
+   await enableNewJourney();
    const c0=Number(db.sql.prepare("SELECT COUNT(*) n FROM customers").get()?.n);
    const cc0=Number(db.sql.prepare("SELECT COUNT(*) n FROM call_customers").get()?.n);
    const j=journey("private-ordinary","0500000007");
