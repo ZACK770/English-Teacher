@@ -13,7 +13,7 @@ import { AsyncQueue, sleep } from "./async";
 import type { GeminiEvent, ToolCall } from "./gemini";
 import type { TranscriptCoach, CoachDecision } from "./lesson-coach";
 import type { LessonPlan } from "./learning";
-import { assessSemantic, semanticDirective, type SemanticInput } from "./lesson-semantic-observer";
+import { assessSemantic, assessSemanticDirect, semanticDirective, type SemanticInput } from "./lesson-semantic-observer";
 import { noticePcm } from "./phone-notice";
 import { restrictedSchoolTopic, schoolScopeQuestion, schoolScopeEndRequest } from "./school-scope";
 import { SCHOOL_SCOPE_FINAL } from "./content-rules";
@@ -50,8 +50,9 @@ type Setup = {
     };
   };
 };
-type GeneratedTool = { id: string; type: "function"; function: { name: string; arguments: string } };
+type GeneratedTool = { id: string; type: "function"; function: { name: string; arguments: string }; directGeminiPart?: Message; directGeminiModel?: string };
 type CascadeFallback = {
+  directReply?: (input: Record<string, unknown>, signal: AbortSignal, backup: boolean) => Promise<Response>;
   reply?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
   transcribe?: (pcm: Uint8Array, signal: AbortSignal) => Promise<string>;
   speak?: (text: string, signal: AbortSignal, voice?: string) => Promise<Uint8Array>;
@@ -81,7 +82,7 @@ function safeProviderCode(value: unknown): string | number | undefined {
 
 function llmFailureDetails(error: unknown) {
   const message = error instanceof Error ? error.message : "";
-  const kind = /^(?:openrouter_\d{3}|openrouter_stream|workers_ai_empty)$/.test(message)
+  const kind = /^(?:openrouter_\d{3}|openrouter_stream|workers_ai_empty|gemini_direct_http|gemini_direct_empty|gemini_direct_unconfigured|gemini_direct_budget_denied|gemini_guard_unavailable|gemini_budget_exceeded|gemini_concurrent_limit)$/.test(message)
     ? message : "provider_request_failed";
   const providerError = error as { status?: unknown; statusCode?: unknown; code?: unknown; providerCode?: unknown } | null;
   const statusFromMessage = Number(/^openrouter_(\d{3})$/.exec(kind)?.[1]);
@@ -506,6 +507,7 @@ export class CascadeLive {
   }
 
   private scopeRedirects = 0;
+  private primaryFundsUnavailable = false;
 
   private launch(text: string, learner = false) {
     if (!text.trim() || this.closed) return;
@@ -616,7 +618,9 @@ export class CascadeLive {
       const settings = this.semantic;
       const observe = async () => {
         const started = Date.now();
-        const result = await assessSemantic(input, settings.model, this.config.openrouterKey, signal, this.request);
+        const result = this.fallback?.directReply
+          ? await assessSemanticDirect(input, (body, requestSignal) => this.fallback!.directReply!(body, requestSignal, false), signal)
+          : await assessSemantic(input, settings.model, this.config.openrouterKey, signal, this.request);
         const directive = semanticDirective(result, input);
         if (!signal.aborted) this.events.push({ type: "lesson_coach_semantic", details: {
           version: "semantic-v1", turn: decision.turn, mode: settings.mode,
@@ -652,7 +656,7 @@ export class CascadeLive {
     const utterance = { role: "user", content: text };
     this.history.push(utterance);
     let spokenText = "";
-    let attempt: "primary" | "fallback" = "primary";
+    let attempt: "primary" | "fallback" = this.primaryFundsUnavailable && this.fallback?.reply ? "fallback" : "primary";
     let limitedSince: number | null = null;
     // A learning observation is bookkeeping, not an audible answer. Some
     // upstream routes reject a further request containing the tool envelope.
@@ -677,7 +681,11 @@ export class CascadeLive {
           Authorization: "Bearer " + this.config.openrouterKey, "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          ...input, model: attempt === "primary" ? this.config.model
+          ...input,
+          // Native Gemini thought signatures are only for its own provider.
+          messages: input.messages.map(message => ({ ...message, ...(Array.isArray(message.tool_calls)
+            ? { tool_calls: message.tool_calls.map(({ directGeminiPart: _part, directGeminiModel: _model, ...wire }) => wire) } : {}) })),
+          model: attempt === "primary" ? this.config.model
             : this.config.model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini",
           stream: true, stream_options: { include_usage: true }, provider: { sort: "latency", allow_fallbacks: true },
         }),
@@ -745,7 +753,9 @@ export class CascadeLive {
       };
       let providerError = false;
       try {
-        const response = attempt === "fallback" && this.fallback?.reply ? await this.fallback.reply(input, signal) : await openRouter();
+        const response = this.fallback?.directReply
+          ? await this.fallback.directReply(input, signal, attempt === "fallback")
+          : attempt === "fallback" && this.fallback?.reply ? await this.fallback.reply(input, signal) : await openRouter();
         providerError = true;
         if (!response.ok) {
           if (response.status === 429) {
@@ -780,31 +790,45 @@ export class CascadeLive {
               pending = pending.slice(boundary[0].length);
             }
           }
-          for (const part of delta.tool_calls ?? []) {
-            const current = calls.get(part.index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
+          for (const [fallbackIndex, part] of (delta.tool_calls ?? []).entries()) {
+            const index = Number.isInteger(part.index) ? part.index : fallbackIndex;
+            const current = calls.get(index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
             current.id += part.id ?? "";
             current.function.name += part.function?.name ?? "";
             current.function.arguments += part.function?.arguments ?? "";
-            calls.set(part.index, current);
+            if (part.directGeminiPart?.functionCall && typeof part.directGeminiModel === "string") {
+              current.directGeminiPart = part.directGeminiPart;
+              current.directGeminiModel = part.directGeminiModel;
+            }
+            calls.set(index, current);
           }
         }
       } catch (error) {
         if (signal.aborted) return;
         // Log only a categorical provider/HTTP outcome, never prompt, tool
         // values, caller data, provider response body or credentials.
-        if (this.schoolScope) {
-          this.events.push({ type: "cascade_llm_diagnostic", attempt, ...llmFailureDetails(error), step, learningContinuation });
+        const details = llmFailureDetails(error);
+        if (this.schoolScope || this.fallback?.directReply) {
+          this.events.push({ type: "cascade_llm_diagnostic", attempt, ...details, step, learningContinuation });
+          if (attempt === "primary" && details.httpStatus === 402 && this.fallback?.reply && !this.fallback.directReply) this.primaryFundsUnavailable = true;
         }
         const failedAt = Date.now();
-        if (attempt === "primary") {
-          if (!providerError && !this.fallback?.reply) throw error;
+        // Do not retry another paid model on authentication, payment, quota or
+        // budget denial. Flash backup is only for content/availability failures.
+        const nonretryableDirect = this.fallback?.directReply && (
+          [401, 402, 403, 429].includes(details.httpStatus ?? 0) ||
+          ["gemini_direct_unconfigured", "gemini_direct_budget_denied"].includes(details.kind) || details.kind.startsWith("gemini_guard") ||
+          (error instanceof Error && error.name === "GeminiBudgetError")
+        );
+        if (attempt === "primary" && !nonretryableDirect) {
+          if (!providerError && !this.fallback?.reply && !this.fallback?.directReply) throw error;
           if (!fullText) {
             limitedSince = failedAt;
             attempt = "fallback";
             continue;
           }
         }
-        if (!this.fallback?.reply) await speech;
+        if (!this.fallback?.reply && !this.fallback?.directReply) await speech;
         if (signal.aborted) return;
         if (spoken) this.history.push({ role: "assistant", content: spoken });
         else if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
@@ -869,7 +893,7 @@ export class CascadeLive {
 
   private finishLlmUnavailable(since: number, signal: AbortSignal) {
     if (signal.aborted) return;
-    if (this.fallback?.reply) {
+    if (this.fallback?.reply || this.fallback?.directReply) {
       this.events.push({ type: "cascade_llm_unavailable", since });
       return;
     }
