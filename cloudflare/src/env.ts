@@ -15,6 +15,8 @@ export interface Env {
   LESSON_COACH_SEMANTIC_MODE?: "off" | "shadow" | "active";
   SCHOOL_TEACHER_SPEED?: string;
   PBX_CASCADE_PILOT?: string;
+  SPEAKCALL_DIRECT_TEXT?: string;
+  DIRECT_GEMINI_TEXT?: Fetcher;
   PBX_PILOT_SONIOX_KEY?: string;
   PBX_PILOT_OPENROUTER_KEY?: string;
   OPENROUTER_MANAGEMENT_API_KEY?: string;

@@ -1,3 +1,4 @@
+import { pilotDirectEnabled, pilotDirectReply } from "./pilot-direct-text";
 import { schoolFaqCatalog, schoolFaqPrompt, type SchoolFaq } from "./school-faq";
 import { TrialPlanInvite, priorTrialConversations, claimTrialInvite } from "./trial-plan-invite";
 import { DIRECT_VOICE_GUIDANCE, directVoiceMode, explicitDirectTestRequest, runDirectVoicePayment, type VoicePaymentResult } from "./direct-voice-payment";
@@ -1048,7 +1049,10 @@ export class TutorSession {
     const semantic = configuredMode && coach && this.controls?.store_transcripts && semanticMode && model
       ? { model, mode: mode === "active" ? semanticMode : "shadow" as const } : undefined;
     const ai = this.env.AI;
-    const fallback = this.env.PBX_CASCADE_PILOT === "1" ? undefined : {
+    const fallback = pilotDirectEnabled(this.env) ? {
+      directReply: (input: Record<string, unknown>, signal: AbortSignal, backup: boolean) => pilotDirectReply(this.env, input, signal, backup),
+      report: (provider: string, reason: string) => { void this.latency("cascade_speech_recovery", { provider, reason }).catch(() => {}); },
+    } : this.env.PBX_CASCADE_PILOT === "1" ? undefined : {
       reply: !this.portal && !this.pilotBrowser ? (input: Record<string, unknown>, signal: AbortSignal) => {
         if (!ai) throw new Error("workers_ai_unavailable");
         return workersAiReply(ai, input, signal);

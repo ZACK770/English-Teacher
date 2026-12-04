@@ -15,7 +15,7 @@ function sse(...chunks: object[]) {
   return new Response(chunks.map((chunk) => "data: " + JSON.stringify(chunk)).join("\n") + "\ndata: [DONE]\n");
 }
 
-function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response, ai?: Ai, override?: Partial<CascadeConfig>, withEnding = false, coach?:TranscriptCoach, systemText="Original teacher instructions") {
+function fixture(google = false, adaptive = false, tuning?: { energyThreshold: number; minSoundMs: number; resumeSilenceMs: number }, rateLimits = 0, backupFailure?: () => Response, primary?: Response, ai?: Ai, override?: Partial<CascadeConfig>, withEnding = false, coach?:TranscriptCoach, systemText="Original teacher instructions", directReply?: (input:Record<string,unknown>,signal:AbortSignal,backup:boolean)=>Promise<Response>) {
   const listeners = new Map<string, (event: { data: string }) => void>();
   const socket = {
     accept: vi.fn(), send: vi.fn(), close: vi.fn(),
@@ -55,7 +55,7 @@ function fixture(google = false, adaptive = false, tuning?: { energyThreshold: n
   const engine = new CascadeLive({ ...config, ...(google ? { googleKey: "mock-google", voice: "he-IL-Standard-B" } : {}), interruption: adaptive ? "adaptive" : undefined, tuning,...override }, { setup: {
     systemInstruction: { parts: [{ text: systemText }] },
     tools: [{ functionDeclarations: [{ name: "record_lesson_summary", parameters: { type: "object" } }, ...(withEnding ? [{name:"end_session",parameters:{type:"object"}}] : [])] }],
-  } }, request, coach, undefined, undefined, ai && {
+  } }, request, coach, undefined, undefined, directReply ? {directReply,report:vi.fn()} : ai && {
     reply: (input, signal) => workersAiReply(ai, input, signal), report: vi.fn(),
   });
   return { engine, socket, requests, result: (obj: object) => listeners.get("message")!({ data: JSON.stringify(obj) }) };
@@ -83,6 +83,42 @@ function collectRateLimits(engine: CascadeLive) {
 }
 
 describe("isolated Technoline cascade", () => {
+  it("uses gateway Lite/Flash with native tool result and preserves selected speech", async () => {
+    const native = { functionCall: {name:"record_lesson_summary",args:{points:3}}, thoughtSignature:"mock-real-signature" };
+    const direct = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error("gemini_direct_http"), {status:503}))
+      .mockResolvedValueOnce(sse({choices:[{delta:{tool_calls:[{index:0,id:"t1",function:{name:"record_lesson_summary",arguments:'{"points":3}'},directGeminiPart:native,directGeminiModel:"gemini-2.5-flash"}]}}]}))
+      .mockResolvedValueOnce(sse({choices:[{delta:{content:"Bicycle. B I C Y C L E."}}],usage:{cost:0.00001,prompt_tokens:30,completion_tokens:10,cost_basis:"gemini_usage_metadata_estimate"}}));
+    const {engine,requests} = fixture(false,false,undefined,0,undefined,undefined,undefined,undefined,false,undefined,undefined,direct);
+    try {
+      await engine.connect(); engine.startGreeting("Spell bicycle");
+      let tools = 0;
+      for (;;) {
+        const e = await engine.next();
+        if(e.type==="tool_call") { tools++; engine.submitToolResult(e.calls[0],true); }
+        if(e.type==="turn_complete") break;
+      }
+      expect(tools).toBe(1);
+      expect(direct.mock.calls.map(c=>c[2])).toEqual([false,true,true]);
+      expect(direct.mock.calls[2][0].messages).toContainEqual(expect.objectContaining({role:"assistant",tool_calls:[expect.objectContaining({directGeminiPart:native})]}));
+      expect(direct.mock.calls[2][0].messages).toContainEqual({role:"tool",tool_call_id:"t1",content:'{"saved":true}'});
+      expect(requests.some(r=>r.url.includes("openrouter"))).toBe(false);
+      expect(requests.filter(r=>r.url.includes("inworld")).map(r=>r.body.text).join(" ")).toContain("Bicycle");
+    } finally { engine.close(); }
+  });
+  it("never retries direct authentication, payment, quota or budget denial through another provider",async()=>{
+    for(const failure of [401,402,403,429].map(status=>Object.assign(new Error("gemini_direct_http"),{status})).concat([Object.assign(new Error("gemini_direct_budget_denied"),{status:503})])) {
+      const direct = vi.fn().mockRejectedValue(failure);
+      const {engine,requests}=fixture(false,false,undefined,0,undefined,undefined,undefined,undefined,false,undefined,undefined,direct);
+      try {
+        await engine.connect(); engine.startGreeting("Hello");
+        for (;;) if((await engine.next()).type==="turn_complete") break;
+        expect(direct).toHaveBeenCalledOnce();
+        expect(requests.some(r=>r.url.includes("openrouter"))).toBe(false);
+      } finally { engine.close(); }
+    }
+  });
+
   it("applies learner-requested topic guidance to the actual 888 model input and preserves all original targets",async()=>{
     const plan:LessonPlan={level:"beginner",conversation_mode:"guided",correction_policy:"after_answer",learning_load:"light",closing_activity:"roleplay",
       topic:"everyday",phone_curriculum:true,grammar:[],vocabulary:[{id:"everyday.water",text:"water",meaning_he:"מים",domain:"everyday",level:"beginner"}]};

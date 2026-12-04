@@ -10,6 +10,7 @@ import { knownQACall, qaAuthorized, qaMix, QA_MAX_MS, registerQACall, reserveQA 
 import { googlePilotVoices, googleVoiceModel, isGoogleChirpVoice, synthesizeGoogleStandard } from "./pbx-pilot-google";
 import type { SchoolVoiceTiers, SchoolVoiceTier, SchoolVoiceSettingsEnvelope } from "./school-voice-tiers";
 import { fallbackVoicesInput, type FallbackVoice } from "./tts-fallback";
+import { pilotDirectEnabled } from "./pilot-direct-text";
 import { cascadeForMix, managerMode, pilotActive, pilotCallEnv, pilotDefaults, resolveVoiceMix, voiceMixInput, voiceMixProblem, type PilotMix, type VoiceMix } from "./voice-mix";
 
 type PilotVersions = { active: PilotMix; previous?: PilotMix };
@@ -377,7 +378,10 @@ export class CallSession {
       return pilotLab(request,this.env,"calls");
     }
     if (isPilot && path === "/v1/internal/pilot-ready") {
-      return Response.json({ ok: true, configured: Boolean((await this.pilotCallConfig()).cascade) });
+      const configured = Boolean((await this.pilotCallConfig()).cascade);
+      const ready = configured && (!pilotDirectEnabled(this.env) || await this.env.DIRECT_GEMINI_TEXT?.fetch("https://internal.invalid/ready", { signal: AbortSignal.timeout(1500) })
+        .then(async response => response.ok && (await response.json<{ ready?: boolean }>()).ready === true).catch(() => false));
+      return Response.json({ ok: true, configured: !!ready });
     }
     if (isPilot && ["/v1/admin/pilot/settings", "/v1/internal/school-voice"].includes(path)) {
       return this.pilotSettings(request);

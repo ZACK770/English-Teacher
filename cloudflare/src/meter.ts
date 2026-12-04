@@ -22,6 +22,8 @@ export class SessionMeter {
   private thoughts = 0;
   private cascade = false;
   private cascadeLlm = 0;
+  private cascadeLlmEstimated = 0;
+  private directCost = false;
   private cascadeTts = 0;
 
   useCascade() { this.cascade = true; }
@@ -29,7 +31,10 @@ export class SessionMeter {
   recordUsage(usage: Record<string, unknown>) {
     if (this.cascade) {
       const cost = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
-      this.cascadeLlm += cost(usage.cascade_llm_usd);
+      if (usage.cascade_llm_cost_basis === "gemini_usage_metadata_estimate" || usage.cascade_llm_cost_basis === "estimated_token_budget") {
+        this.directCost = true;
+        this.cascadeLlmEstimated += cost(usage.cascade_llm_usd);
+      } else this.cascadeLlm += cost(usage.cascade_llm_usd);
       this.cascadeTts += cost(usage.cascade_tts_usd);
       this.inputText += number(usage.cascade_input_tokens);
       this.outputText += number(usage.cascade_output_tokens);
@@ -76,7 +81,7 @@ export class SessionMeter {
     let basis: string;
     if (this.cascade) {
       cost = this.cascadeCosts().total;
-      basis = "cascade_llm_reported_audio_estimated";
+      basis = this.directCost ? "cascade_direct_llm_estimated" : "cascade_llm_reported_audio_estimated";
     } else if (this.inputText || this.inputAudio || this.outputText || this.outputAudio || this.thoughts) {
       cost = (this.inputText * s.pricing.inputText + this.inputAudio * s.pricing.inputAudio + (this.outputText + this.thoughts) * s.pricing.outputText + this.outputAudio * s.pricing.outputAudio) / 1_000_000;
       basis = "gemini_usage_metadata";
@@ -90,6 +95,7 @@ export class SessionMeter {
   cascadeCosts() {
     const sttEstimated = this.inputAudioBytes * 0.12 / (32000 * 3600);
     return { stt_estimated_usd: sttEstimated, llm_reported_usd: this.cascadeLlm,
-      tts_estimated_usd: this.cascadeTts, total: sttEstimated + this.cascadeLlm + this.cascadeTts };
+      ...(this.directCost ? { llm_estimated_usd: this.cascadeLlmEstimated } : {}),
+      tts_estimated_usd: this.cascadeTts, total: sttEstimated + this.cascadeLlm + this.cascadeLlmEstimated + this.cascadeTts };
   }
 }

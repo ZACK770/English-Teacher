@@ -2,6 +2,7 @@ import { channelId, YIDDISH_WSS } from "./yiddish-channel";
 import { adminSessionIdentity } from "./admin-auth";
 import { type Env } from "./env";
 import { pilotSettingsPage } from "./pbx-pilot-settings-page";
+import { pilotDirectEnabled } from "./pilot-direct-text";
 import { pilotLab } from "./pbx-pilot-lab";
 import { pilotLog } from "./pbx-pilot-log";
 import { qaAuthorized, QA_CALL_ID, QA_ORIGINS, QA_PATH } from "./voice-qa";
@@ -12,7 +13,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const transportConfigured = env.PBX_CASCADE_PILOT === "1" && !!env.TEST_TEACHER_CHANNEL_ID &&
-      !!env.PBX_PILOT_SONIOX_KEY && !!env.PBX_PILOT_OPENROUTER_KEY;
+      !!env.PBX_PILOT_SONIOX_KEY && (pilotDirectEnabled(env) ? !!env.DIRECT_GEMINI_TEXT : !!env.PBX_PILOT_OPENROUTER_KEY);
     if (path === "/healthz") {
       if (!transportConfigured) return Response.json({ ok: true, configured: false });
       const call = env.CALLS.get(env.CALLS.idFromName("extension-888"), { locationHint: "weur" });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Env } from "./env";
+import { pilotDirectEnabled, PILOT_DIRECT_MODEL } from "./pilot-direct-text";
 import { googlePilotVoices } from "./pbx-pilot-google";
 import { resolveTurnTuning, TurnTuningSchema } from "./turn-tuning";
 import { fallbackVoicesInput, sonioxVoices } from "./tts-fallback";
@@ -39,7 +40,7 @@ export function pilotCallEnv(env: Env, mix: { capture?: unknown; coach?: unknown
 }
 
 export function pilotDefaults(env: Env): PilotMix {
-  return { model: env.PBX_PILOT_MODEL || "qwen/qwen3-235b-a22b-2507", voice: env.PBX_PILOT_VOICE || "Amos" };
+  return { model: pilotDirectEnabled(env) ? PILOT_DIRECT_MODEL : env.PBX_PILOT_MODEL || "qwen/qwen3-235b-a22b-2507", voice: env.PBX_PILOT_VOICE || "Amos" };
 }
 
 export function resolveVoiceMix(mix: VoiceMix) {
@@ -73,7 +74,9 @@ export function voiceMixProblem(mix: VoiceMix, inworldKey?: string, googleKey?: 
 export function cascadeForMix(env: Env, mix: VoiceMix, configuredGoogleKey?: string) {
   const { PBX_PILOT_SONIOX_KEY: sonioxKey, PBX_PILOT_OPENROUTER_KEY: openrouterKey, PBX_PILOT_INWORLD_KEY: inworldKey } = env;
   const googleKey = mix.speech === "google" ? configuredGoogleKey : undefined;
-  if (!sonioxKey || !openrouterKey || voiceMixProblem(mix, inworldKey, googleKey)) return null;
-  return { ...resolveVoiceMix(mix), sonioxKey, openrouterKey, inworldKey: inworldKey ?? "", googleKey,
+  const direct = pilotDirectEnabled(env);
+  if (!sonioxKey || (direct ? !env.DIRECT_GEMINI_TEXT : !openrouterKey) || voiceMixProblem(mix, inworldKey, googleKey)) return null;
+  return { ...resolveVoiceMix(mix), ...(direct ? { model: PILOT_DIRECT_MODEL } : {}), sonioxKey,
+    openrouterKey: direct ? "" : openrouterKey ?? "", inworldKey: inworldKey ?? "", googleKey,
     fallbackGoogleKey: mix.fallbackVoices?.some(voice => voice.provider === "google") ? configuredGoogleKey : undefined };
 }

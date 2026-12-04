@@ -13,6 +13,7 @@ routes = [
 
 [vars]
 PBX_CASCADE_PILOT = "1"
+SPEAKCALL_DIRECT_TEXT = "on"
 PHONE_YIDDISH_PAUSED = "on"
 CONTENT_SAFETY_MODE = "on"
 STORE_TRANSCRIPTS = "0"
@@ -43,3 +44,9 @@ class_name = "YiddishChannel"
 [[migrations]]
 tag = "yiddish-channel-v1"
 new_sqlite_classes = ["YiddishChannel"]
+
+[[services]]
+binding = "DIRECT_GEMINI_TEXT"
+service = "english-engine"
+environment = "production"
+entrypoint = "SchoolTextGateway"

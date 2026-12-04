@@ -13,8 +13,9 @@ import { AsyncQueue, sleep } from "./async";
 import type { GeminiEvent, ToolCall } from "./gemini";
 import type { TranscriptCoach, CoachDecision } from "./lesson-coach";
 import type { LessonPlan } from "./learning";
-import { assessSemantic, semanticDirective, type SemanticInput } from "./lesson-semantic-observer";
+import { assessSemantic, assessSemanticDirect, semanticDirective, type SemanticInput } from "./lesson-semantic-observer";
 import { noticePcm } from "./phone-notice";
+import { nonretryablePilotDirect } from "./pilot-direct-text";
 import { restrictedSchoolTopic, schoolScopeQuestion, schoolScopeEndRequest } from "./school-scope";
 import { SCHOOL_SCOPE_FINAL } from "./content-rules";
 
@@ -50,8 +51,9 @@ type Setup = {
     };
   };
 };
-type GeneratedTool = { id: string; type: "function"; function: { name: string; arguments: string } };
+type GeneratedTool = { id: string; type: "function"; function: { name: string; arguments: string }; directGeminiPart?: Message; directGeminiModel?: string };
 type CascadeFallback = {
+  directReply?: (input: Record<string, unknown>, signal: AbortSignal, backup: boolean) => Promise<Response>;
   reply?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
   transcribe?: (pcm: Uint8Array, signal: AbortSignal) => Promise<string>;
   speak?: (text: string, signal: AbortSignal, voice?: string) => Promise<Uint8Array>;
@@ -589,7 +591,9 @@ export class CascadeLive {
       const settings = this.semantic;
       const observe = async () => {
         const started = Date.now();
-        const result = await assessSemantic(input, settings.model, this.config.openrouterKey, signal, this.request);
+        const result = this.fallback?.directReply
+          ? await assessSemanticDirect(input, (body, requestSignal) => this.fallback!.directReply!(body, requestSignal, false), signal)
+          : await assessSemantic(input, settings.model, this.config.openrouterKey, signal, this.request);
         const directive = semanticDirective(result, input);
         if (!signal.aborted) this.events.push({ type: "lesson_coach_semantic", details: {
           version: "semantic-v1", turn: decision.turn, mode: settings.mode,
@@ -707,7 +711,9 @@ export class CascadeLive {
       };
       let providerError = false;
       try {
-        const response = attempt === "fallback" && this.fallback?.reply ? await this.fallback.reply(input, signal) : await openRouter();
+        const response = this.fallback?.directReply
+          ? await this.fallback.directReply(input, signal, attempt === "fallback")
+          : attempt === "fallback" && this.fallback?.reply ? await this.fallback.reply(input, signal) : await openRouter();
         providerError = true;
         if (!response.ok) {
           if (response.status === 429) {
@@ -724,7 +730,7 @@ export class CascadeLive {
             throw new Error("openrouter_stream");
           }
           if (event.usage) this.events.push({ type: "usage", usage: {
-            cascade_llm_usd: event.usage.cost ?? 0, cascade_input_tokens: event.usage.prompt_tokens,
+            cascade_llm_usd: event.usage.cost ?? 0, cascade_llm_cost_basis: event.usage.cost_basis, cascade_input_tokens: event.usage.prompt_tokens,
             cascade_output_tokens: event.usage.completion_tokens,
           } });
           const delta = event.choices?.[0]?.delta;
@@ -739,19 +745,26 @@ export class CascadeLive {
               pending = pending.slice(boundary[0].length);
             }
           }
-          for (const part of delta.tool_calls ?? []) {
-            const current = calls.get(part.index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
+          for (const [fallbackIndex, part] of (delta.tool_calls ?? []).entries()) {
+            const index = Number.isInteger(part.index) ? part.index : fallbackIndex;
+            const current = calls.get(index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
             current.id += part.id ?? "";
             current.function.name += part.function?.name ?? "";
             current.function.arguments += part.function?.arguments ?? "";
-            calls.set(part.index, current);
+            if (this.fallback?.directReply && part.directGeminiPart?.functionCall && typeof part.directGeminiModel === "string") {
+              current.directGeminiPart = part.directGeminiPart;
+              current.directGeminiModel = part.directGeminiModel;
+            }
+            calls.set(index, current);
           }
         }
+        if (this.fallback?.directReply && !fullText.trim() && !calls.size) throw new Error("gemini_direct_empty");
       } catch (error) {
         if (signal.aborted) return;
         const failedAt = Date.now();
-        if (attempt === "primary") {
-          if (!providerError && !this.fallback?.reply) throw error;
+        const nonretryable = this.fallback?.directReply && nonretryablePilotDirect(error);
+        if (attempt === "primary" && !nonretryable) {
+          if (!providerError && !this.fallback?.reply && !this.fallback?.directReply) throw error;
           if (!fullText) {
             limitedSince = failedAt;
             attempt = "fallback";
