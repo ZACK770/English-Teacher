@@ -63,6 +63,11 @@ const recordings = new Map<string, string>([
   ["שלום, הגעתם לספיקול. לא ניתן להשתמש בשירות ממספר חסוי. אנא התקשרו ממספר גלוי. תודה.", "hidden_caller-84c1d772f23b.wav"],
 ]);
 
+export function legacyMenuSourceText(filename:string):string|undefined {
+  for(const [text,name] of recordings)if(name===filename)return text;
+  return undefined;
+}
+
 export function withRecordedAudio(result: IVRResponse, publicBaseUrl?: string, inboundService = false): IVRResponse {
   if (!publicBaseUrl || !Array.isArray(result.files)) return result;
   const base = publicBaseUrl.replace(/\/$/, "");

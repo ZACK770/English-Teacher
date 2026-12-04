@@ -5,13 +5,8 @@ import { isQaPhone } from "./qa-customers";
 import { isContactSuppressed } from "./contact-suppression";
 
 const CALLER_IDS = ["0765674487", "0765674429"];
-const WELCOME_FILE_ID = "1485697";
-
 export function pirsumfonWelcome() {
-  return [
-    { type: "simpleMessage", files: [{ fileId: WELCOME_FILE_ID }] },
-    { type: "goTo", goTo: "/" },
-  ];
+  return { type: "goTo", goTo: "/" };
 }
 
 export async function pingPirsumfonCaller(env: Env, callId: string, caller: string) {
