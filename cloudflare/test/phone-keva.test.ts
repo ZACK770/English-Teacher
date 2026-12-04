@@ -5,6 +5,7 @@ import { URL as FileURL } from "node:url";
 import { BusinessStore } from "../src/business";
 import { type Env, settings } from "../src/env";
 import { handleCallback } from "../src/pbx";
+import { seedApprovedBuyerAudio } from "./buyer-audio-fixture";
 import { PaymentStore, paymentResponse, handleWebhook, SALES_MENU_TEXT, SCHOOL_SALES_PACKAGE_IDS, TERMS_STEP_TEXT, TERMS_TEXT, SALES_SINGLE_TEXT, SALES_SERVICE_TEXT, SINGLE_TERMS_STEP_TEXT, SINGLE_TERMS_TEXT } from "../src/payments";
 import worker from "../src/index";
 import { phoneRenewalSchedule, reconcilePhoneKeva, syncKevas } from "../src/keva-sync";
@@ -936,8 +937,8 @@ describe("in-call first monthly charge", () => {
 
 describe("phone monthly enrollment", () => {
   it("offers phone-enabled monthly packages with server-derived keys and prices on the sales route", async () => {
-    Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" });
-    const response = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=sales-menu"), env, settings(env), "sales");
+    Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0760000001", TLIVR_PROJECT_PATH: "/" });
+    const response = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0760000001&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=sales-menu"), env, settings(env), "sales");
     expect(response.name).toBe("isaacPackage");
     const text = JSON.stringify(response.files);
     expect(response.files).toEqual([{ text: SALES_MENU_TEXT }, recordedFaqKey]);
@@ -1429,8 +1430,8 @@ describe("five-package phone sales", () => {
     expect((await respond()).files).toEqual([{ text: SALES_MENU_TEXT }]);
     env.SALES_MENU_AUDIO_VERSION = "v3";
     expect(await respond()).toMatchObject({ enabledKeys: "0,1,2,3,4,5,9", files: [{ fileLink: "https://example.test/sales.wav", fileName: "sales-menu-v3" }] });
-    Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" });
-    const response = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=recorded-sales"), env, settings(env), "sales");
+    Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0760000001", TLIVR_PROJECT_PATH: "/" });
+    const response = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0760000001&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=recorded-sales"), env, settings(env), "sales");
     expect(response.files).toEqual([{ fileLink: "https://example.test/sales.wav", fileName: "sales-menu-v3" }, recordedFaqKey]);
     expect(await respond({ isaacPackage: "0" })).toMatchObject({ type: "goTo", goTo: "/" });
     expect(await respond({ isaacPackage: "9" })).toMatchObject({ type: "goTo", goTo: "/4" });
@@ -1541,8 +1542,8 @@ describe("five-package phone sales", () => {
     expect((await respond()).files).toEqual([{ text: SALES_SINGLE_TEXT }]);
     env.SALES_SINGLE_AUDIO_URL = "https://example.test/start.mp3";
     expect((await respond()).files).toEqual([{ fileLink: "https://example.test/start.mp3", fileName: "sales-single-draft1" }]);
-    Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" });
-    const callback = (extra = "") => handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=single-audio" + extra), env, settings(env), "sales");
+    Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0760000001", TLIVR_PROJECT_PATH: "/" });
+    const callback = (extra = "") => handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0760000001&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=single-audio" + extra), env, settings(env), "sales");
     expect((await callback()).files).toEqual([{ fileLink: "https://example.test/start.mp3", fileName: "sales-single-draft1" }, recordedFaqKey]);
     expect((await callback("&isaacSinglePackage=9")).files).toEqual([{ fileLink: "https://example.test/full.mp3", fileName: "sales-menu-clean1" }, recordedFaqKey]);
     expect((await callback("&isaacSinglePackage=9&isaacPackage=9")).goTo).toBe("/4");
@@ -1594,8 +1595,8 @@ describe("five-package phone sales", () => {
   it("reads the approved terms on 2, returns to terms, and only issues on 1", async () => {
     expect(TERMS_STEP_TEXT).toBe("המשך התהליך מהווה הסכמה לתנאי השימוש ולתקנון. לאישור התקנון והמשך הקישו 1. לשמיעת התקנון הקישו 2.");
     expect(await respond({ isaacPackage: "1" })).toMatchObject({ name: "isaacPayConfirm", enabledKeys: "0,1,2", files: [{ text: TERMS_STEP_TEXT }] });
-    Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", PUBLIC_BASE_URL: "https://example.test" });
-    const callback = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0765673575&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=phone-hk&isaacPayConfirm=2"), env, settings(env), "sales");
+    Object.assign(env, { TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0760000001", TLIVR_PROJECT_PATH: "/", PUBLIC_BASE_URL: "https://example.test" });
+    const callback = await handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?key=cb&PBXnum=0760000001&PBXextensionPath=/3&PBXphone=0500000001&PBXcallId=phone-hk&isaacPayConfirm=2"), env, settings(env), "sales");
     expect(callback.files).toEqual([{ text: TERMS_TEXT + "במסלול שנבחר עד 60 דקות בחודש." }, { text: TERMS_STEP_TEXT }]);
     for (let i = 0; i < 2; i++) {
       expect(await respond({ isaacPayConfirm: "2" })).toMatchObject({ type: "simpleMenu", name: "isaacPayConfirm", files: [{ text: TERMS_TEXT + "במסלול שנבחר עד 60 דקות בחודש." }, { text: TERMS_STEP_TEXT }] });
@@ -1741,9 +1742,12 @@ describe("approved buyer IVR through actual /3 callback",()=>{
   const callback=(params:Record<string,string>={},id="buyer")=>handleCallback(new Request("https://example.test/v1/technoline/ivr/sales?"+new URLSearchParams({
     key:"cb",PBXnum:"0765673575",PBXextensionPath:"/3",PBXphone:"0500000001",PBXcallId:id,...params
   })),env,settings(env),"sales");
+  let clips:Map<string,string>;
+  const source=(file:Record<string,any>)=>clips.get(file.fileName)??file.text;
   beforeEach(async()=>{
     const {enableStartIntro}=await import("./start-intro-fixture");enableStartIntro(db.sql);
     Object.assign(env,{TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",SALES_MENU_MODE:"single"});
+    clips=await seedApprovedBuyerAudio(env);
   });
   it("offers stable 1–7 and 0 only, no stale menu, price or eligibility chatter",async()=>{
     const result=await callback();
@@ -1757,7 +1761,7 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     await callback();
     const result=await callback({isaacBuyerPackage:String(key)});
     expect(result).toMatchObject({name:expect.stringMatching(/^isaacBuyerQuote[a-f0-9]{16}$/),enabledKeys:"0,1"});
-    const copy=result.files[0].text;
+    const copy=source(result.files[0]);
     expect(copy).toContain(amount+" שקלים");expect(copy).toContain(minutes+" דקות");expect(copy).toContain("כולל מע״מ");
     expect(copy).not.toContain("זכאות");expect(copy).not.toContain("50 המקומות");
     expect(await store.orderForCall("buyer")).toBeNull();
@@ -1778,8 +1782,9 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     for(let i=0;i<50;i++){const id="cap-"+i,at="2026-12-03T12:00:00Z";insertCustomer.run(id,at,at);insert.run(id,id,at);}
     await callback();
     const regular=await callback({isaacBuyerPackage:"1"});
-    expect(regular).toMatchObject({name:expect.stringMatching(/^isaacBuyerQuote/),files:[{text:expect.stringContaining("59 שקלים לחודש בחיוב אוטומטי")}]});
-    expect(JSON.stringify(regular.files)).not.toContain("25 שקלים");
+    expect(regular).toMatchObject({name:expect.stringMatching(/^isaacBuyerQuote/),files:[{fileLink:expect.stringContaining("/sales-audio/")}]});
+    expect(source(regular.files[0])).toContain("59 שקלים לחודש בחיוב אוטומטי");
+    expect(source(regular.files[0])).not.toContain("25 שקלים");
     expect(await store.orderForCall("buyer")).toBeNull();
     expect(await callback({[regular.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
     expect(db.sql.prepare("SELECT COUNT(*) n FROM start_intro_quotes WHERE intro=1").get()).toEqual({n:50});
@@ -1829,7 +1834,7 @@ describe("approved buyer IVR through actual /3 callback",()=>{
   });
   it("intro preview 25 lost to a concurrent last-slot purchase requires a new regular 59 confirmation",async()=>{
     await callback();const preview=await callback({isaacBuyerPackage:"1"});
-    expect(preview.files[0].text).toContain("25 שקלים");
+    expect(source(preview.files[0])).toContain("25 שקלים");
     for(let i=0;i<50;i++){
       const id="drift-"+i,at="2026-12-03T12:00:00Z";
       db.sql.prepare("INSERT INTO customers(id,created_at,updated_at) VALUES (?,?,?)").run(id,at,at);
@@ -1837,8 +1842,8 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     }
     const newQuote=await callback({[preview.name]:"1"});
     expect(newQuote.name).not.toBe(preview.name);
-    expect(newQuote.files[0].text).toContain("המחיר או התנאים השתנו. אנא אשרו מחדש.");
-    expect(newQuote.files[1].text).toContain("59 שקלים לחודש");
+    expect(source(newQuote.files[0])).toContain("המחיר או התנאים השתנו. אנא אשרו מחדש.");
+    expect(source(newQuote.files[1])).toContain("59 שקלים לחודש");
     expect(await store.orderForCall("buyer")).toMatchObject({amount_agorot:5900,state:"selected"});
     expect(await callback({[preview.name]:"1"})).toMatchObject({name:newQuote.name});
     expect(await callback({isaacPayConfirm:"1"})).toMatchObject({name:newQuote.name});
@@ -1868,7 +1873,7 @@ describe("approved buyer IVR through actual /3 callback",()=>{
       {fileLink:"https://example.test/brand/phone/ivr-approved-ask-voice-2584b14b0ffc.wav",fileName:"ivr-approved-ask-voice-2584b14b0ffc"}
     ]});
     expect(await callback({isaacBuyerFaq:"1"})).toMatchObject({name:"isaacBuyerFaqBack",enabledKeys:"0,4",files:[
-      {text:expect.stringContaining("180 דקות")},
+      {text:expect.stringContaining("מאה ושמונים דקות")},
       {fileLink:"https://example.test/brand/phone/ivr-approved-back-116431d90d06.wav",fileName:"ivr-approved-back-116431d90d06"},
       {fileLink:"https://example.test/brand/phone/ivr-approved-ask-voice-2584b14b0ffc.wav",fileName:"ivr-approved-ask-voice-2584b14b0ffc"}
     ]});

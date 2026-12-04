@@ -12,7 +12,12 @@ import { customerPackageName } from "../../src/paymentCopy";
 // carried explicitly across internal wrappers and never serialized or exposed.
 const PUBLIC_GENERAL_MENU = Symbol("general-public-sales-menu");
 const MENU_NAMES = new Set(["isaacPackage","isaacSinglePackage","isaacSalesFaq","isaacSalesFaqBack","isaacBuyerFaqBack"]);
-const buyerQuoteName = /^isaacBuyerQuote[a-f0-9]{16}$/;
+const VERIFIED_BUYER_QUOTE_AUDIO = Symbol("verified-exact-buyer-quote-audio");
+export const buyerQuoteName = /^isaacBuyerQuote[a-f0-9]{16}$/;
+export function verifiedBuyerQuoteAudioTexts(files: unknown, expected: string[]): boolean {
+  return Array.isArray(files) && files.length===expected.length && files.every((file,i)=>
+    !!file && typeof file.fileLink==="string" && !file.text && file[VERIFIED_BUYER_QUOTE_AUDIO]===expected[i]);
+}
 const publicNames = new Map(PRICING_PACKAGES.filter(p=>p.product==="school").map(p=>[p.id,p.name]));
 export function publicPackageForSalesAudio(pkg:Record<string,any>) {
   return pkg.product==="school" && publicNames.has(pkg.id) && typeof pkg.name==="string" &&
@@ -143,8 +148,10 @@ export async function withPublicSalesGoogleAudio(result:IVRResponse,env:Env,s:Se
         const expiry=Math.floor(Date.now()/1000)+tokenTtlSeconds;
         const signature=await hmac(secret,id,audioHash,expiry);
         const link=base.origin+`/v1/technoline/sales-audio/${id}/${audioHash}/${expiry}/${signature}.wav`;
-        return {fileLink:link,fileName:prefix+hash.slice(0,16)+"-"+audioHash.slice(0,16),
+        const resolved={fileLink:link,fileName:prefix+hash.slice(0,16)+"-"+audioHash.slice(0,16),
           ...(reviewBuyerQuote?{model:gemini?buyerGeminiModel:"Google Cloud Chirp3-HD-Charon",voice:gemini?"Charon":"he-IL-Chirp3-HD-Charon"}:{})};
+        if(buyer&&!allowUnapproved&&!reviewBuyerQuote)Object.defineProperty(resolved,VERIFIED_BUYER_QUOTE_AUDIO,{value:text,enumerable:false});
+        return resolved;
       };
       const chirp=await cacheIdentity(result,text,spoken);
       if(!buyer){

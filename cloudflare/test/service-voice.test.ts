@@ -25,7 +25,7 @@ let db:DB,env:Env,b:BusinessStore;
 const phone="0500000001";
 const rows=PRICING_PACKAGES.map(p=>p.id==="school-step"?{...p,minutes:180,monthly_minutes:180}:p);
 const faq=async()=>schoolFaqCatalog(rows,true,true);
-beforeEach(async()=>{db=new DB();env={DB:db as unknown as D1Database,AI:{run:vi.fn(async()=>({text:"חזרה לתפריט"}))} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic",TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",TLIVR_ROUTER_CHANNEL:"router-synthetic",SALES_MENU_MODE:"single",NEDARIM_PHONE_ENABLED:"true",NEDARIM_PHONE_TERMINAL:"synthetic",NEDARIM_MOSAD_ID:"7019554",NEDARIM_API_VALID:"synthetic",NEDARIM_API_KEY:"synthetic",NEDARIM_WEBHOOK_SECRET:"synthetic"} as Env;b=new BusinessStore(env.DB);await b.save("customers",{name:"Synthetic",phone},"service-owner");for(const row of rows)await b.save("packages",{...await b.record("packages",row.id),...row,phone_enabled:true},row.id);});
+beforeEach(async()=>{db=new DB();env={DB:db as unknown as D1Database,AI:{run:vi.fn(async()=>({text:"חזרה לתפריט"}))} as any,GOOGLE_TTS_SERVICE_ACCOUNT_JSON:"synthetic",TLIVR_PROJECT_ENABLED:"true",TLIVR_CALLBACK_SECRET:"cb",TLIVR_SYSTEM_PHONE:"0765673575",TLIVR_PROJECT_PATH:"/",TLIVR_ROUTER_CHANNEL:"router-synthetic",SALES_MENU_MODE:"single",BUYER_NATIVE_REENTRY:"on",NEDARIM_PHONE_ENABLED:"true",NEDARIM_PHONE_TERMINAL:"synthetic",NEDARIM_MOSAD_ID:"7019554",NEDARIM_API_VALID:"synthetic",NEDARIM_API_KEY:"synthetic",NEDARIM_WEBHOOK_SECRET:"synthetic"} as Env;b=new BusinessStore(env.DB);await b.save("customers",{name:"Synthetic",phone},"service-owner");for(const row of rows)await b.save("packages",{...await b.record("packages",row.id),...row,phone_enabled:true},row.id);});
 afterEach(()=>{vi.restoreAllMocks();db.sql.close();});
 const callback=(route:string,callId:string,params:Record<string,string>={})=>{
  const q=new URLSearchParams({key:"cb",PBXnum:"0765673575",PBXextensionPath:route==="sales"?"/3":route==="service"?"/4":"/1",PBXphone:phone,PBXcallId:callId,...params});
@@ -35,22 +35,26 @@ const callFrame=(callId:string,caller=phone)=>parseStartFrame(JSON.stringify({ty
 const count=(t:string)=>Number(db.sql.prepare(`SELECT COUNT(*) n FROM ${t}`).get()?.n);
 
 describe("dedicated inbound information and service admission",()=>{
- it("uses existing /3→7→4→/7 and one-time admission with caller binding; no order or quota",async()=>{
-  expect(await callback("sales","info")).toMatchObject({name:"isaacSinglePackage",enabledKeys:expect.stringContaining("7")});
-  expect(await callback("sales","info",{isaacSinglePackage:"7"})).toMatchObject({name:"isaacSalesFaq",enabledKeys:"0,1,2,3,4"});
-  expect(await callback("sales","info",{isaacSalesFaq:"4"})).toMatchObject({type:"goTo",goTo:"/7"});
+ it("uses current /3→6→fresh FAQ→4→/7 and one-time admission with caller binding; no order or quota",async()=>{
+  expect(await callback("sales","info")).toMatchObject({name:"isaacBuyerPackage",enabledKeys:expect.stringContaining("6")});
+  expect(await callback("sales","info",{isaacBuyerPackage:"6"})).toMatchObject({goTo:"/3/8"});
+  expect(await callback("sales","info",{PBXextensionPath:"/3/8"})).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4"});
+  expect(await callback("sales","info",{PBXextensionPath:"/3/8",isaacBuyerFaq:"4"})).toMatchObject({type:"goTo",goTo:"/7"});
   expect(await consumeServiceVoiceAdmission(env,callFrame("info","0500000002"))).toMatchObject({kind:"denied"});
   const good=await consumeServiceVoiceAdmission(env,callFrame("info")); expect(good).toMatchObject({kind:"accepted",admission:{source:"sales"}});
   expect(await consumeServiceVoiceAdmission(env,callFrame("info"))).toMatchObject({kind:"denied"});
   expect(await consumeServiceVoiceAdmission(env,callFrame("ordinary"))).toEqual({kind:"none"});
   expect(count("payment_orders")).toBe(0);expect(count("usage_allocations")).toBe(0);
  });
- it("offers one-key voice entry from /3 and preserves the original FAQ alias and service choices",async()=>{
-  const menu=await callback("sales","direct");expect(menu.enabledKeys).toBe("0,1,8,9,6,7");
-  expect(menu.files).toContainEqual(menuRecording("ivr-sales-voice", "https://example.test"));
-  expect(await callback("sales","direct",{isaacSinglePackage:"6"})).toMatchObject({type:"goTo",goTo:"/7"});
+ it("offers current FAQ voice on /3 and rejects retired direct voice callback names",async()=>{
+  const menu=await callback("sales","direct");expect(menu.enabledKeys).toBe("0,1,2,3,4,5,6,7");
+  expect(await callback("sales","direct",{isaacSinglePackage:"6"})).toMatchObject({name:"isaacBuyerPackage"});
+  expect(await consumeServiceVoiceAdmission(env,callFrame("direct"))).toEqual({kind:"none"});
+  expect(await callback("sales","direct",{isaacBuyerPackage:"6"})).toMatchObject({goTo:"/3/8"});
+  expect(await callback("sales","direct",{PBXextensionPath:"/3/8"})).toMatchObject({name:"isaacBuyerFaq"});
+  expect(await callback("sales","direct",{PBXextensionPath:"/3/8",isaacBuyerFaq:"4"})).toMatchObject({type:"goTo",goTo:"/7"});
   expect(await consumeServiceVoiceAdmission(env,callFrame("direct"))).toMatchObject({kind:"accepted",admission:{source:"sales"}});
-  env.NEDARIM_PHONE_ENABLED="false";expect(await callback("sales","offline")).toMatchObject({type:"goTo",goTo:"/4"});
+  env.NEDARIM_PHONE_ENABLED="false";expect(await callback("sales","offline")).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,6,7"});
   expect(await callback("sales","offline",{isaacPayExit:"6"})).toMatchObject({goTo:"/4"});
  });
  it("replaces stale welcome and personal recordings with exact approved recordings; quota recording stays safe",async()=>{
@@ -97,7 +101,7 @@ describe("dedicated inbound information and service admission",()=>{
     expect(result.goTo).not.toBe("/7");expect(await consumeServiceVoiceAdmission(env,callFrame("unbound"))).toEqual({kind:"none"});
   });
  it("synthetic PCM provider conversation returns to /3 without creating lesson usage or progress",async()=>{
-  await callback("sales","transport");await callback("sales","transport",{isaacSinglePackage:"7"});await callback("sales","transport",{isaacSalesFaq:"4"});
+  await callback("sales","transport");await callback("sales","transport",{isaacBuyerPackage:"6"});await callback("sales","transport",{PBXextensionPath:"/3/8"});await callback("sales","transport",{PBXextensionPath:"/3/8",isaacBuyerFaq:"4"});
   const taken=await consumeServiceVoiceAdmission(env,callFrame("transport")); if(taken.kind!=="accepted")throw Error("admission missing");
   vi.spyOn(BasicTranslator.prototype,"speak").mockResolvedValue(new Uint8Array(320));
   const socket={send:vi.fn(),close:vi.fn()} as unknown as WebSocket;
@@ -150,6 +154,27 @@ describe("spoken FAQ and durable service intake",()=>{
  it("does not interpret negation, conditional questions or third-party cancellation/callback as consent",async()=>{
   const save=vi.fn(async()=>({id:"case",state:"open" as const,callbackQueued:false}));const c=new ServiceVoiceConversation(faq,save,phone,"service");
   for(const phrase of ["I don't want to cancel my subscription","Can I cancel my subscription?","אני לא מבקש לבטל את המנוי","אם אני רוצה לבטל את המנוי מה עושים","אני רוצה לבטל את המנוי של אבא שלי","I don't want a callback","לא צריך שיחה חוזרת","אפשר שיחה חוזרת?"]){await c.respond(phrase);expect(save,phrase).not.toHaveBeenCalled();}
+ });
+ it.each(["פנייה","פניה"])("persists a spoken %s immediately and keeps the separate no-callback instruction",async noun=>{
+   const callId="intake-test",details="אני רוצה להשאיר "+noun+" לשירות. זאת פנייה לבדיקת הקו בלבד. אין צורך לחזור אליי.";
+   await b.identifyCall(phone,callId,"ivr");
+   const customerId=(await b.customerForPhone(phone))!;
+   const c=new ServiceVoiceConversation(faq,input=>recordServiceIntake(env.DB,{...input,customerId,callId}),phone,"service");
+   const reply=await c.respond(details);
+   expect(reply.text).toContain("בקשת השירות נקלטה");
+   expect(reply.text).toContain("לא נרשמה בקשת חזרה");
+   const rows=db.sql.prepare("SELECT body FROM console_records WHERE kind='crm-care'").all().map(r=>JSON.parse(String(r.body)));
+   expect(rows).toHaveLength(1);expect(rows[0]).toMatchObject({service_kind:"service",details});
+   expect(count("callback_requests")).toBe(0);
+ });
+ it("opens only affirmative service requests, including natural ASR synonyms",async()=>{
+   const save=vi.fn(async()=>({id:"case",state:"open" as const,callbackQueued:false}));
+   for(const words of ["איך משאירים פנייה לשירות?", "האם אפשר לפתוח בקשת שירות?", "אני לא רוצה להשאיר פנייה לשירות", "אני רוצה להשאיר פנייה לשירות?", "אם אני רוצה לפתוח פניה לשירות מה עושים", "אני לא צריך עזרה", "אני רוצה לפתוח פניה אם יש צורך"]){
+     await new ServiceVoiceConversation(faq,save,phone,"service").respond(words);expect(save,words).not.toHaveBeenCalled();
+   }
+   for(const words of ["אני מבקשת לפתוח פניה לשירות","אני רוצה להשאיר פנייה לשירות","אני מעוניינת לשלוח פנייה לשירות"]){
+     await new ServiceVoiceConversation(faq,save,phone,"service").respond(words);expect(save).toHaveBeenLastCalledWith({kind:"service",details:words});
+   }
  });
  it("withdraws only an explicit same-call retraction and reports the actual durable result",async()=>{
    const save=vi.fn(async()=>({id:"case",state:"open" as const,callbackQueued:false}));

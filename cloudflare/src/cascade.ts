@@ -66,6 +66,33 @@ const STT_URL = "https://stt-rt.soniox.com/transcribe-websocket";
 const LLM_URL = "https://openrouter.ai/api/v1/chat/completions";
 const SPEECH_URL = "https://api.inworld.ai/tts/v1/voice:stream";
 const TRANSCRIPTION_NOTICE = "לא הצלחתי לשמוע. אפשר לחזור על מה שאמרת?";
+// Provider errors may contain caller text or secrets. Only bounded numeric
+// status/codes and known categorical names are suitable for diagnostics.
+function safeHttpStatus(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value : undefined;
+}
+
+function safeProviderCode(value: unknown): string | number | undefined {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 999999) return value;
+  const knownCodes = /^(?:rate_limit_exceeded|invalid_request_error|provider_error|context_length_exceeded|service_unavailable|timeout|internal_error|authentication_error|bad_request|not_found|unsupported|model_not_found)$/;
+  return typeof value === "string" && knownCodes.test(value) ? value : undefined;
+}
+
+function llmFailureDetails(error: unknown) {
+  const message = error instanceof Error ? error.message : "";
+  const kind = /^(?:openrouter_\d{3}|openrouter_stream|workers_ai_empty)$/.test(message)
+    ? message : "provider_request_failed";
+  const providerError = error as { status?: unknown; statusCode?: unknown; code?: unknown; providerCode?: unknown } | null;
+  const statusFromMessage = Number(/^openrouter_(\d{3})$/.exec(kind)?.[1]);
+  const status = safeHttpStatus(statusFromMessage) ?? safeHttpStatus(providerError?.status) ?? safeHttpStatus(providerError?.statusCode);
+  const code = safeProviderCode(providerError?.providerCode) ?? safeProviderCode(providerError?.code);
+  return {
+    kind,
+    ...(status === undefined ? {} : { httpStatus: status }),
+    ...(code === undefined ? {} : { providerCode: code }),
+  };
+}
 const CHIRP_MIXED_PRONUNCIATION = "MIXED CHIRP PRONUNCIATION (only for a pronunciation question or report that the audio is unclear): acknowledge briefly in Hebrew, then first say a tiny natural English phrase containing the target, followed if useful by the word itself in the same contiguous English span, joined by a comma or dash, e.g. ‘for her, her’. If needed, spell the letters once in English. Do not guess a Hebrew transliteration, claim that the learner mispronounced the word based on uncertain recognition, or repeat the same unclear isolated word endlessly. Only if the learner explicitly asks for pronunciation rendered in Hebrew, and only if a reasonably accurate Hebrew approximation exists, give one brief niqqud-marked approximation, clearly describing it as approximate; omit it for sounds with no close Hebrew equivalent (such as the American r-colored vowel in her). If it still is not clear, offer the spelling once and pause or move on. In ordinary vocabulary practice, a legitimate standalone target word is still allowed.";
 
 async function* lines(response: Response): AsyncGenerator<string> {
@@ -627,10 +654,21 @@ export class CascadeLive {
     let spokenText = "";
     let attempt: "primary" | "fallback" = "primary";
     let limitedSince: number | null = null;
+    // A learning observation is bookkeeping, not an audible answer. Some
+    // upstream routes reject a further request containing the tool envelope.
+    // For production school only, once the observation was handled, ask for a
+    // plain spoken continuation without another grading tool opportunity.
+    let learningContinuation = false;
+    let priorBookkeepingSpeech = "";
     for (let step = 0; step < 5;) {
+      const continuationGuidance = learningContinuation
+        ? "APPLICATION CONTINUATION: the background learning observation has been handled. Do not call any tools, repeat the assessment, mention scores or claim mastery. Answer the learner's latest actual request directly in a brief natural spoken response. Do not repeat spoken words already delivered: " + JSON.stringify(priorBookkeepingSpeech.slice(-500))
+        : undefined;
       const input = {
-        messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(lessonSpeech ? [LESSON_SPOKEN_CONTRACT, ...(confusion ? [CONFUSION_GUIDANCE] : [])] : []), ...(chirpMixedLesson ? [CHIRP_MIXED_PRONUNCIATION] : []), ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
-        ...(tools.length ? { tools } : {}),
+        messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(lessonSpeech ? [LESSON_SPOKEN_CONTRACT, ...(confusion ? [CONFUSION_GUIDANCE] : [])] : []), ...(chirpMixedLesson ? [CHIRP_MIXED_PRONUNCIATION] : []),
+          ...(continuationGuidance ? [continuationGuidance] : []),
+          ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
+        ...(tools.length && !learningContinuation ? { tools } : {}),
         temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
         max_tokens: 300,
       };
@@ -721,7 +759,10 @@ export class CascadeLive {
           if (event.error) {
             const rateLimited = event.error.code === 429 || event.error.metadata?.error_type === "rate_limit_exceeded";
             if (rateLimited) this.events.push({ type: "cascade_rate_limited", attempt, upstreamReported: !!(event.provider || event.error.metadata?.provider_name) });
-            throw new Error("openrouter_stream");
+            const streamFailure = Object.assign(new Error("openrouter_stream"), {
+              providerCode: safeProviderCode(event.error.code) ?? safeProviderCode(event.error.metadata?.error_type),
+            });
+            throw streamFailure;
           }
           if (event.usage) this.events.push({ type: "usage", usage: {
             cascade_llm_usd: event.usage.cost ?? 0, cascade_input_tokens: event.usage.prompt_tokens,
@@ -749,6 +790,11 @@ export class CascadeLive {
         }
       } catch (error) {
         if (signal.aborted) return;
+        // Log only a categorical provider/HTTP outcome, never prompt, tool
+        // values, caller data, provider response body or credentials.
+        if (this.schoolScope) {
+          this.events.push({ type: "cascade_llm_diagnostic", attempt, ...llmFailureDetails(error), step, learningContinuation });
+        }
         const failedAt = Date.now();
         if (attempt === "primary") {
           if (!providerError && !this.fallback?.reply) throw error;
@@ -762,17 +808,7 @@ export class CascadeLive {
         if (signal.aborted) return;
         if (spoken) this.history.push({ role: "assistant", content: spoken });
         else if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
-        if (this.fallback?.reply) {
-          this.events.push({ type: "cascade_llm_unavailable", since: fullText ? failedAt : limitedSince ?? failedAt });
-          return;
-        }
-        this.events.push({ type: "cascade_unavailable", since: fullText ? failedAt : limitedSince ?? failedAt });
-        const pcm8k = new Int16Array(noticePcm("overload").buffer);
-        const pcm24k = new Int16Array(pcm8k.length * 3);
-        for (let i = 0; i < pcm8k.length; i++) pcm24k.fill(pcm8k[i], i * 3, i * 3 + 3);
-        this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm8k.length / 8;
-        this.events.push({ type: "audio", pcm24k: new Uint8Array(pcm24k.buffer), notice: true });
-        if (!signal.aborted) this.events.push({ type: "turn_complete" });
+        this.finishLlmUnavailable(fullText ? failedAt : limitedSince ?? failedAt, signal);
         return;
       }
       if (pending) queueSpeech(pending);
@@ -781,12 +817,27 @@ export class CascadeLive {
       if (this.schoolScope) fullText = filteredText;
       else if (lessonSpeech) fullText = safeHistory;
       if (scopeBlocked) utterance.content = "[Continue a neutral English exercise.]";
+      if (learningContinuation && !fullText.trim()) {
+        // A successful HTTP response containing only protocol text or no
+        // audible answer is not a successful learner turn. Give the existing
+        // bounded fallback one opportunity to answer without tools.
+        this.events.push({ type: "cascade_llm_diagnostic", attempt, kind: "empty_spoken_continuation", step, learningContinuation });
+        if (attempt === "primary") {
+          attempt = "fallback";
+          limitedSince = Date.now();
+          continue;
+        }
+        this.finishLlmUnavailable(limitedSince ?? Date.now(), signal);
+        return;
+      }
       spokenText += " " + fullText;
       // Preserve explicit ending control; do not persist tool results from a
       // response whose spoken content was rejected.
-      const toolCalls = [...calls.values()].filter((call) => call.id && tools.some((tool) => tool.function.name === call.function.name) && (!scopeBlocked || call.function.name==="end_session"));
+      const toolCalls = learningContinuation ? [] : [...calls.values()].filter((call) =>
+        call.id && tools.some((tool) => tool.function.name === call.function.name) &&
+        (!scopeBlocked || call.function.name === "end_session"));
       if (!toolCalls.length) {
-        this.history.push({ role: "assistant", content: fullText });
+        this.history.push({ role: "assistant", content: [priorBookkeepingSpeech, fullText].filter(Boolean).join(" ") });
         this.coach?.tutorCompleted(spokenText);
         this.events.push({ type: "transcript", role: "tutor", text: "", finished: true });
         this.events.push({ type: "turn_complete" });
@@ -800,11 +851,37 @@ export class CascadeLive {
         if (signal.aborted) return;
         toolExchange.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
       }
-      this.history.push(...toolExchange);
+      if (this.schoolScope && toolCalls.every(call => call.function.name === "report_learning_batch")) {
+        // Scope narrowly: the observation is already processed exactly once.
+        // A plain continuation must never invoke account, email, billing or
+        // other side-effect tools, and may not repeat the grading action.
+        priorBookkeepingSpeech = [priorBookkeepingSpeech, fullText].filter(Boolean).join(" ");
+        learningContinuation = true;
+        this.events.push({ type: "cascade_learning_continuation" });
+      } else {
+        this.history.push(...toolExchange);
+      }
       limitedSince = null;
       step++;
     }
     this.events.push({ type: "turn_complete" });
+  }
+
+  private finishLlmUnavailable(since: number, signal: AbortSignal) {
+    if (signal.aborted) return;
+    if (this.fallback?.reply) {
+      this.events.push({ type: "cascade_llm_unavailable", since });
+      return;
+    }
+    // Preserve the existing no-fallback pilot/notice behavior instead of
+    // emitting the production-only terminal event.
+    this.events.push({ type: "cascade_unavailable", since });
+    const pcm8k = new Int16Array(noticePcm("overload").buffer);
+    const pcm24k = new Int16Array(pcm8k.length * 3);
+    for (let i = 0; i < pcm8k.length; i++) pcm24k.fill(pcm8k[i], i * 3, i * 3 + 3);
+    this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm8k.length / 8;
+    this.events.push({ type: "audio", pcm24k: new Uint8Array(pcm24k.buffer), notice: true });
+    if (!signal.aborted) this.events.push({ type: "turn_complete" });
   }
 
   private async reportRateLimit(response: Response, attempt: "primary" | "fallback") {

@@ -1,3 +1,5 @@
+import {verifiedFixedDownload} from "./verified-fixed-google";
+import {googleOnlyIvr,fixedGoogleDownload} from "./speakcall-google-ivr";
 import { buyerQuoteAudioAdmin, processBuyerQuoteAudioWarmQueue } from "./buyer-quote-audio-admin";
 import { salesGoogleAudioDownload } from "./sales-menu-audio";
 import { menuNarrationPreview, processMenuPreviewQueue } from "./ivr-menu-preview";
@@ -77,8 +79,12 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
     return stub.fetch(new Request(request, { headers }));
   }
   if (path.startsWith("/v1/technoline/ivr/")) {
-    return Response.json(await handleCallback(request, await withRuntimeSettings(env), s, path.slice("/v1/technoline/ivr/".length), ctx));
+    return Response.json(await handleCallback(request, await withRuntimeSettings(env), s, path.slice("/v1/technoline/ivr/".length), ctx, googleOnlyIvr));
   }
+  const verifiedAudio=path.match(/^\/v1\/technoline\/verified-google\/([a-z0-9-]+)\/([a-f0-9]{64})\.wav$/);
+  if(verifiedAudio && ["GET","HEAD"].includes(request.method))return verifiedFixedDownload(request,env,verifiedAudio[1],verifiedAudio[2]);
+  const fixedAudio=path.match(/^\/v1\/technoline\/fixed-google\/([a-f0-9]{64})\/([a-f0-9]{64})\.wav$/);
+  if(fixedAudio && ["GET","HEAD"].includes(request.method))return fixedGoogleDownload(request,env,fixedAudio[1],fixedAudio[2]);
   const generalSalesAudio=path.match(/^\/v1\/technoline\/sales-audio\/(sales-google-[a-f0-9]{64})\/([a-f0-9]{64})\/(\d{1,12})\/([a-f0-9]{64})\.wav$/);
   if(generalSalesAudio&&["GET","HEAD"].includes(request.method))return salesGoogleAudioDownload(request,env,generalSalesAudio[1],generalSalesAudio[2],generalSalesAudio[3],generalSalesAudio[4]);
   const narration = path.match(/^\/v1\/technoline\/narrations\/([^/]+)\/([a-f0-9]{64})\.wav$/);

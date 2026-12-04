@@ -36,6 +36,7 @@ import { syncCrm } from "../src/crm";
 import { FRAME_BYTES, FRAME_MS, wav, wavToPcm } from "../src/audio";
 import { callWithLessonSummary, cleanupCallbackQuota, dispatchCallbacks } from "../src/callbacks";
 import { noticePcm } from "../src/phone-notice";
+import * as staticGoogle from "../src/speakcall-google-ivr";
 
 it("defaults new teachers to a male voice without overriding an explicit female choice", () => {
   const teacher = { name: "מורה", base_bot: "student" };
@@ -906,7 +907,7 @@ it("blocks browser, PBX, and text calls at the shared budget without connecting 
   const play = vi.spyOn(phoneTutor as any, "playFinalNotice").mockResolvedValue(undefined);
   await phoneTutor.run(JSON.stringify({ ...start, token: "test-channel", callId: "phone-budget", caller: "0500000002" }), "student", false);
   expect(browser.send).toHaveBeenCalledWith(JSON.stringify({ type: "hangup", reason: "gemini_budget_reached" }));
-  expect(play).toHaveBeenCalledExactlyOnceWith("overload");
+  expect(play).toHaveBeenCalledExactlyOnceWith("overload",false);
   expect(phone.send).toHaveBeenLastCalledWith(JSON.stringify({type:"transfer_extension",target:"/99/4"}));
   expect(db.sql.prepare("SELECT call_id FROM usage_allocations WHERE call_id IN ('web-budget','phone-budget')").all()).toEqual([]);
   expect((await request("/v1/bots/student/turn", tokenA, { text: "Hello" })).status).toBe(429);
@@ -1045,11 +1046,12 @@ it.each(["setup", "connected"])("plays the correct notice and exits at the %s ha
   vi.spyOn(tutor as any, "pacedOutput").mockResolvedValue(undefined);
   vi.spyOn(tutor as any, "watchdog").mockResolvedValue(undefined);
   await tutor.run(JSON.stringify({ type: "start", format: "pcm16;rate=8000;ch=1", token: "isaac-channel", callId: "hard-limit", caller: "0500000002" }), "isaac-basic", false);
-  expect(play).toHaveBeenCalledExactlyOnceWith(stage === "setup" ? "fault" : "renew");
+  expect(play).toHaveBeenCalledExactlyOnceWith(stage === "setup" ? "fault" : "renew",false);
   expect(socket.send).toHaveBeenLastCalledWith(transferCommand("/88"));
 });
 
 it.each([240, 10.788])("keeps the hard cut at a %s-second allowance if Gemini never ends", async seconds => {
+  vi.spyOn(staticGoogle,"fixedTerminalWav").mockResolvedValue(wav(noticePcm("renew"),8000));
   vi.useFakeTimers();
   const controls = { ...controlsFromSettings(false), store_transcripts: false };
   await progress.createBot({ id: "isaac-basic", label: "Teacher", role: "teacher", description: "", audience: "general", channel_id: "isaac-channel", phone_enabled: true, web_enabled: true, enabled: true }, controls);
@@ -2498,7 +2500,7 @@ describe("real learner portal", () => {
     await expect(call("0765673575", "/5", "taxi-call")).rejects.toMatchObject({ status: 403 });
     await expect(call("0700000000", "/", "foreign-call")).rejects.toMatchObject({ status: 400 });
   });
-  it("plays the Pirsumfon welcome, moves to the main menu and keeps the first-lesson sales flow across calls", async () => {
+  it("routes Pirsumfon directly to the verified main greeting and keeps the first-lesson sales flow across calls", async () => {
     const pbxEnv = {
       ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_BODY_SECRET: "body-test",
       TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", TLIVR_SYSTEM_API_KEY: "system-test",
@@ -2517,10 +2519,7 @@ describe("real learner portal", () => {
       }), pbxEnv, ctx).then(r => r.json());
     try {
       const welcome = await dial("pirsumfon-1");
-      expect(welcome).toEqual([
-        { type: "simpleMessage", files: [{ fileId: "1485697" }] },
-        { type: "goTo", goTo: "/" },
-      ]);
+      expect(welcome).toEqual({ type: "goTo", goTo: "/" });
       expect(await dial("pirsumfon-1")).toEqual(welcome);
       expect(await dial("pirsumfon-1", "ad", "50", "0501112233", { PBXcallStatus: "HANGUP" })).toEqual({ type: "hangup" });
       expect(await dial("outside", "ad", "51")).toMatchObject({ type: "goTo", goTo: "/7" });
@@ -2624,6 +2623,7 @@ describe("real learner portal", () => {
     { lead: "paid campaign exception", context:{entry:"ad"},primary:true,config:"tiered",paying:true,reservation:"paid",selectedTier:"interest" },
   ])("selects voice for a $lead call (primary=$primary, config=$config, basic=$basic)", async ({ context, primary, config, basic, option, paying, reservation, selectedTier }) => {
     const fault = primary && config !== "saved" && config!=="tiered" && !basic;
+    vi.spyOn(staticGoogle,"fixedTerminalWav").mockResolvedValue(wav(noticePcm("fault"),8000));
     vi.useFakeTimers();
     const callId = "school-voice";
     env.TLIVR_ROUTER_CHANNEL = "router-channel";

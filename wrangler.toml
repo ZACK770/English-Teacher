@@ -22,6 +22,8 @@ SALES_OFFER_EXTENSION_ID = "14341"
 PHONE_PROMOTIONS = "off"
 PHONE_YIDDISH_NOTICE = "off"
 PHONE_YIDDISH_PAUSED = "on"
+PERSONAL_PREF_NATIVE_STEPS = "on"
+BUYER_NATIVE_REENTRY = "on"
 SALES_OFFER_MODE = "on"
 # Outbound sales calls require approved owner test and explicit release; default paused.
 SALES_OFFER_OUTBOUND_MODE = "off"

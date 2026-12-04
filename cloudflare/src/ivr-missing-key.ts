@@ -20,7 +20,7 @@ function guardedName(path: string, base: string, name: string): boolean {
   if (["/2/2", "/2/2/1", "/2/2/2", "/2/2/3"].some(x => path===extensionPath(base,x))) return ["isaacLearningPref", "isaacLearningLevel", "isaacLearningTopic"].includes(name);
   if (path === extensionPath(base, "/88")) return name === "isaacQuota";
   if (path === extensionPath(base, "/4")) return name === "isaacServiceMode";
-  if (path === extensionPath(base, "/3")) return /^isaacBuyer(?:Package|Accounting|Faq|FaqBack|Quote[a-f0-9]{16})$/.test(name);
+  if ([extensionPath(base, "/3"),extensionPath(base,"/3/8")].includes(path)) return name==="isaacCancelSubscription"||/^isaacBuyer(?:Package|Accounting|Faq|FaqBack|Quote[a-f0-9]{16})$/.test(name);
   return false;
 }
 

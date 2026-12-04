@@ -1,8 +1,8 @@
 import { boundMissingMenuKey, callbackKeyProfile } from "./ivr-missing-key";
-import { buyerSalesResponse } from "./buyer-sales";
+import { buyerSalesResponse, finalizeBuyerQuoteAudio } from "./buyer-sales";
 import { PRIMARY_MAIN_PROMPT, PERSONAL_OPTIONS_PROMPT, PERSONAL_LEARNING_PARAMS } from "./personal-phone-copy";
 import { personalLearningResponse, type NativePersonalStep } from "./personal-phone-preferences";
-import { withPublicSalesGoogleAudio,salesAudioLogResult,carryPublicSalesMenu } from "./sales-menu-audio";
+import { withPublicSalesGoogleAudio,salesAudioLogResult,carryPublicSalesMenu,buyerQuoteName } from "./sales-menu-audio";
 import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
 import { salesFaqResponse } from "./ivr-sales-faq";
 import { startIntroAvailability, startIntroEnabled } from "./start-intro";
@@ -327,7 +327,7 @@ async function callbackForm(request: Request): Promise<URLSearchParams> {
   return form;
 }
 
-export async function handleCallback(request: Request, env: Env, s: Settings, route: string, ctx?: ExecutionContext): Promise<IVRResponse> {
+export async function handleCallback(request: Request, env: Env, s: Settings, route: string, ctx?: ExecutionContext, googleAudio?:typeof import("./speakcall-google-ivr").googleOnlyIvr): Promise<IVRResponse> {
   const query = new URL(request.url).searchParams;
   const legacy = query.getAll("key");
   const legacyAuth = legacy.length === 1 && secureEqual(legacy[0], s.callbackSecret);
@@ -351,40 +351,47 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
   const path = "/" + (p.PBXextensionPath ?? "").replace(/^\/+|\/+$/g, "");
   if (!withinBase(system.base, path)) throw new HttpError(403, "Outside project extension");
   const publicBaseUrl = s.publicBaseUrl || new URL(request.url).origin;
-  if (!visiblePhone(p.PBXphone ?? "")) {
-    return p.PBXcallStatus === "HANGUP" || p.hiddenCallerEnd
-      ? { type: "hangup" }
-      : withRecordedAudio({ ...menu("hiddenCallerEnd", HIDDEN_CALLER_MESSAGE, "0"), times: 1, timeout: 1, errorReturn: "END" }, s.publicBaseUrl);
-  }
+  const configuredPublicBase=s.publicBaseUrl;
   s = { ...s, systemPhone: system.phone, projectPath: system.base, publicBaseUrl };
-  // Native owner menu and children require their provider whitelist. This
-  // additional authenticated API guard prevents accidental future API routes
-  // in that subtree from exposing private functions; never infer owner from a key.
-  if (system.phone === SPEAKCALL_PHONE && isOwnerPrivatePath(system.base,path) && !isCh14Owner(p.PBXphone))
-    return p.PBXcallStatus === "HANGUP" ? {type:"hangup"} : {type:"goTo",goTo:extensionPath(system.base),removeParams:REMOVE};
-  try {
-    if (route === "options" && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
-      if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
-      if (env.PORTAL_EMAIL && p.isaacOptions === "7") {
-        if (query.has(TEST_RESET_CODE) || form.getAll(TEST_RESET_CODE).length > 1 ||
-            (p[TEST_RESET_CODE] !== undefined && request.method !== "POST")) throw new HttpError(400, "Invalid callback");
-        return await testCallerResetResponse(p, env, callId);
+  const response=await dispatch();
+  return googleAudio && system.phone===SPEAKCALL_PHONE
+    ? googleAudio(response,env,s,path,!!visiblePhone(p.PBXphone??""))
+    : response;
+  async function dispatch():Promise<IVRResponse> {
+    if (!visiblePhone(p.PBXphone ?? "")) {
+      return p.PBXcallStatus === "HANGUP" || p.hiddenCallerEnd
+        ? { type: "hangup" }
+        : withRecordedAudio({ ...menu("hiddenCallerEnd", HIDDEN_CALLER_MESSAGE, "0"), times: 1, timeout: 1, errorReturn: "END" }, configuredPublicBase);
+    }
+    // Native owner menu and children require their provider whitelist. This
+    // additional authenticated API guard prevents accidental future API routes
+    // in that subtree from exposing private functions; never infer owner from a key.
+    if (s.systemPhone === SPEAKCALL_PHONE && isOwnerPrivatePath(s.projectPath,path) && !isCh14Owner(p.PBXphone))
+      return p.PBXcallStatus === "HANGUP" ? {type:"hangup"} : {type:"goTo",goTo:extensionPath(s.projectPath),removeParams:REMOVE};
+    try {
+      if (route === "options" && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
+        if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+        if (env.PORTAL_EMAIL && p.isaacOptions === "7") {
+          if (query.has(TEST_RESET_CODE) || form.getAll(TEST_RESET_CODE).length > 1 ||
+              (p[TEST_RESET_CODE] !== undefined && request.method !== "POST")) throw new HttpError(400, "Invalid callback");
+          return await testCallerResetResponse(p, env, callId);
+        }
       }
+      return await authenticatedCallback(p, env.PUBLIC_BASE_URL ? env : { ...env, PUBLIC_BASE_URL: publicBaseUrl }, s, route, callId, path, clock, request.method, ctx, callbackKeyProfile(query, form));
+    } catch (error) {
+      if (error instanceof HttpError && error.status < 500) throw error;
+      console.warn("Technoline IVR callback failed");
+      if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+      if (route === "service" && path === extensionPath(s.projectPath, "/4/2")) return {type:"goTo",goTo:extensionPath(s.projectPath,"/4/1"),removeParams:REMOVE};
+      if (route === "service" || path === extensionPath(s.projectPath, "/4")) {
+        if (p.isaacServiceMode === "0") return { type:"goTo", goTo:extensionPath(s.projectPath), removeParams:REMOVE };
+        // The provider can record the message even if the application's database
+        // is unavailable. Never re-enter /4 recursively or open a fresh recording
+        // after receiving the provider's completed recording.
+        return ivrResponse("service", p, IVRCopySchema.parse({}), s.projectPath);
+      }
+      return { type: "goTo", goTo: extensionPath(s.projectPath, "/4"), removeParams: REMOVE };
     }
-    return await authenticatedCallback(p, env.PUBLIC_BASE_URL ? env : { ...env, PUBLIC_BASE_URL: publicBaseUrl }, s, route, callId, path, clock, request.method, ctx, callbackKeyProfile(query, form));
-  } catch (error) {
-    if (error instanceof HttpError && error.status < 500) throw error;
-    console.warn("Technoline IVR callback failed");
-    if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
-    if (route === "service" && path === extensionPath(s.projectPath, "/4/2")) return {type:"goTo",goTo:extensionPath(s.projectPath,"/4/1"),removeParams:REMOVE};
-    if (route === "service" || path === extensionPath(s.projectPath, "/4")) {
-      if (p.isaacServiceMode === "0") return { type:"goTo", goTo:extensionPath(s.projectPath), removeParams:REMOVE };
-      // The provider can record the message even if the application's database
-      // is unavailable. Never re-enter /4 recursively or open a fresh recording
-      // after receiving the provider's completed recording.
-      return ivrResponse("service", p, IVRCopySchema.parse({}), s.projectPath);
-    }
-    return { type: "goTo", goTo: extensionPath(s.projectPath, "/4"), removeParams: REMOVE };
   }
 }
 
@@ -453,6 +460,9 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   const nativeStep=nativeEnabled?nativeCandidate:undefined;
   const privateNativeChild=!!nativeCandidate&&nativeCandidate!=="root"&&!nativeEnabled;
   const personalLearning=!!nativeCandidate&&(nativeCandidate==="root"||nativeEnabled);
+  const buyerAlternate=route==="sales"&&s.systemPhone===SPEAKCALL_PHONE&&path===extensionPath(s.projectPath,"/3/8");
+  const buyerNative=env.BUYER_NATIVE_REENTRY==="on"&&s.systemPhone===SPEAKCALL_PHONE;
+  const publicSalesPath=route==="sales"&&(path===extensionPath(s.projectPath,"/3")||buyerAlternate&&buyerNative);
   const modeKey = personalLearning || privateNativeChild ? undefined : ({ basic: "isaacBasicMode", advanced: "isaacAdvancedMode", mode: "isaacMode" } as Record<string, string>)[route];
   const phoneTeachers=new Set(modeKey && p.PBXcallStatus!=="HANGUP"
     ? (await progress.listBots()).filter(bot=>bot.enabled&&bot.phone_enabled&&bot.role==="teacher").map(bot=>bot.id):[]);
@@ -518,16 +528,23 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     }
     const store = new PaymentStore(b);
     const ordinary = (params: Record<string,string>) => paymentResponse(store, env, s.projectPath, params, customerId, ids);
-    result = await salesOfferResponse(b, env, s.projectPath, p, customerId)
+    if(buyerAlternate&&!buyerNative){
+      // Emergency navigation rollback must not drop callbacks or hangup
+      // accounting for a previously issued, caller-bound payment module.
+      const order=await store.orderForCall(callId);
+      result=p.PBXcallStatus==="HANGUP"||(order?.customer_id===customerId&&p.isaacPayStatus)
+        ? await paymentResponse(store,env,s.projectPath,p,customerId,ids,undefined,true)
+        : {type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:REMOVE};
+    }else result = await salesOfferResponse(b, env, s.projectPath, p, customerId)
       ?? (route === "sales" && path === extensionPath(s.projectPath,"/33") && p.PBXcallStatus !== "HANGUP" &&
-          await startIntroEnabled(b.db).catch(()=>true) && !await store.orderForCall(callId)
+          (s.systemPhone===SPEAKCALL_PHONE || await startIntroEnabled(b.db).catch(()=>true)) && !await store.orderForCall(callId)
         ? {type:"goTo",goTo:extensionPath(s.projectPath,"/3"),removeParams:["isaacOffer","isaacOfferUnavailable","isaacPayConfirm","isaacPayExit"]}
-        : route === "sales" && path === extensionPath(s.projectPath, "/3")
-        ? (context.buyer_sales || await startIntroEnabled(b.db))
+        : publicSalesPath
+        ? (s.systemPhone===SPEAKCALL_PHONE || buyerAlternate || context.buyer_sales || await startIntroEnabled(b.db))
           ? await buyerSalesResponse(store,env,s.projectPath,p,customerId,async()=>{
             const intro=await startIntroAvailability(b.db,customerId).catch(()=>({available:false,remaining:0}));
             return schoolFaqCatalog(await b.list("packages").catch(()=>[]),paymentsConfigured(env),intro.available);
-          },serviceVoiceAvailable(env)?()=>voice("sales"):undefined).then(selectableMenuResult)
+          },serviceVoiceAvailable(env)?()=>voice("sales"):undefined,buyerNative?path:undefined,s.systemPhone===SPEAKCALL_PHONE).then(selectableMenuResult)
           : await salesFaqResponse(b, s.projectPath, p, customerId, async () => {
           const intro = await startIntroAvailability(b.db, customerId).catch(() => ({available:false,remaining:0}));
           return schoolFaqCatalog(await b.list("packages").catch(() => []), paymentsConfigured(env), intro.available);
@@ -579,7 +596,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     await b.saveContext(callId, { qa_phone_trial_caller: qaPhone });
   }
   const inboundServiceAudio = !offerContext.offer_call && (
-    route === "service" || route === "sales" && path === extensionPath(s.projectPath, "/3") ||
+    route === "service" || publicSalesPath ||
     ["main", "options", "quota", "teachers", "mode", "basic", "advanced", "languages", "translator", "start-translation"].includes(route)
   );
   const fixedThanks = "ההודעה נשמרה, תודה. לחזרה הקישו אפס. לסיום הקישו אחת.";
@@ -601,7 +618,7 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     result.files[0] = { text: fixedThanks };
   }
   let slot = ({ main: "welcome", options: "options", school: "school", translator: "translator", languages: "languages", sales: "sales", quota: "quota", mode: "school_mode", service: "service" } as Record<string, string>)[route];
-  if (slot && route !== "sales" && route !== "main" && route !== "options" && !personalLearning && result.files?.length) {
+  if (s.systemPhone!==SPEAKCALL_PHONE && slot && route !== "sales" && route !== "main" && route !== "options" && !personalLearning && result.files?.length) {
     if (route === "service" && result.name === "isaacThanks") slot = "thanks";
     const audio = await narrationForSlot(b, slot, result.files[0].text ?? "");
     if (audio && s.publicBaseUrl) result.files[0] = { fileLink: s.publicBaseUrl.replace(/\/$/, "") + `/v1/technoline/narrations/${audio.id}/${audio.hash}.wav` };
@@ -622,13 +639,14 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
   }
   if (personalRoot || personalLearning) result = selectableMenuResult(result);
   const scopedMenu = s.systemPhone === SPEAKCALL_PHONE && ((route === "options" && path === extensionPath(s.projectPath,"/2")) || personalLearning ||
-    (route === "quota" && path === extensionPath(s.projectPath,"/88")) || (route === "sales" && path === extensionPath(s.projectPath,"/3")) ||
+    (route === "quota" && path === extensionPath(s.projectPath,"/88")) || publicSalesPath ||
     (route === "service" && path === extensionPath(s.projectPath,"/4")));
   if (scopedMenu) result = await boundMissingMenuKey(b,customerId,callId,path,s.projectPath,p,result,REMOVE);
   withRecordedAudio(result, s.publicBaseUrl, inboundServiceAudio);
-  if(route==="sales"&&path===extensionPath(s.projectPath,"/3")&&!offerContext.offer_call&&!p.isaacPayConfirm&&!p.isaacPayStatus&&p.PBXcallStatus!=="HANGUP"){
+  if(publicSalesPath&&!offerContext.offer_call&&(!p.isaacPayConfirm&&!p.isaacPayStatus||buyerQuoteName.test(result.name))&&p.PBXcallStatus!=="HANGUP"){
     result=await withPublicSalesGoogleAudio(result,env,s,ctx);
   }
+  if(publicSalesPath&&s.systemPhone===SPEAKCALL_PHONE)result=await finalizeBuyerQuoteAudio(result,b,s.projectPath,p,customerId);
   const inputs = Object.fromEntries(Object.entries(p).filter(([key]) => key.startsWith("isaac") || key === "FILEID_isaacMessage").map(([key, value]) => [key, value.slice(0, 200)]));
   await b.save("ivr-events", { call_id: callId, customer_id: customerId, route, extension: path, input: inputs, output: salesAudioLogResult(result), finished: p.PBXcallStatus === "HANGUP", latency_ms: Date.now() - clock, at: nowIso(), request_method: method, ...(scopedMenu ? { request_key_profile: requestKeys } : {}) }, randomHex(16))
     .catch(() => console.warn("Technoline IVR event could not be saved"));
