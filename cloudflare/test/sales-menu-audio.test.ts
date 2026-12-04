@@ -7,7 +7,8 @@ import {BusinessStore} from "../src/business";
 import {settings,sha256Hex,type Env} from "../src/env";
 import * as preview from "../src/ivr-menu-preview";
 import {wav} from "../src/audio";
-import {buyerQuoteText} from "../src/payments";
+import {buyerQuoteText, PaymentStore} from "../src/payments";
+import {seedApprovedBuyerAudio} from "./buyer-audio-fixture";
 import {PackageSchema} from "../src/business";
 import {markPublicSalesMenu,publicPackageForSalesAudio,salesAudioChunks,withPublicSalesGoogleAudio} from "../src/sales-menu-audio";
 import {enableStartIntro} from "./start-intro-fixture";
@@ -44,13 +45,14 @@ beforeEach(async()=>{
 });
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();db.sql.close();});
 const url=(call:string,params:Record<string,string>={})=>"https://example.test/v1/technoline/ivr/sales?"+new URLSearchParams({
-  key:"synthetic-callback-token",PBXnum:"0765673575",PBXextensionPath:"/3",PBXphone:"0500000001",PBXcallId:call,...params
+  key:"synthetic-callback-token",PBXnum:env.TLIVR_SYSTEM_PHONE!,PBXextensionPath:"/3",PBXphone:"0500000001",PBXcallId:call,...params
 });
 async function callback(call:string,params:Record<string,string>={}){
   const response=await worker.fetch(new Request(url(call,params)),env,ctx);
   expect(response.status).toBe(200);
   return response.json() as Promise<Record<string,any>>;
 }
+const legacySystem=()=>{env.TLIVR_SYSTEM_PHONE="0760000001";};
 const count=(table:string)=>Number(db.sql.prepare("SELECT COUNT(*) AS n FROM "+table).get()?.n);
 const googleLink=(data:Record<string,any>)=>data.files?.find((f:Record<string,any>)=>f.fileLink?.includes("/sales-audio/"));
 async function reviewVariants() {
@@ -67,6 +69,7 @@ async function approve(v:Record<string,any>,wrong=false) {
 
 describe("protected exact Google public sales audio",()=>{
   it("approved legacy HTTP /3 cold→warm→signed GET and HEAD, actual WAV bytes and unchanged keys",async()=>{
+    legacySystem();
     const cold=await callback("cold");
     expect(cold.name).toBe("isaacSinglePackage");
     expect(cold.files[0].text).not.toContain("25 שקלים");
@@ -109,6 +112,7 @@ describe("protected exact Google public sales audio",()=>{
     expect(count("usage_allocations")).toBe(0);
   });
   it("full sales and FAQ routes use the same exact current public menu rendering",async()=>{
+    legacySystem();
     await callback("full");
     const full=await callback("full",{isaacSinglePackage:"9"});
     expect(full.name).toBe("isaacPackage");
@@ -159,10 +163,36 @@ describe("protected exact Google public sales audio",()=>{
     expect((await withPublicSalesGoogleAudio(fixed,env,settings(env),ctx)).files).toEqual(fixed.files);
     expect(jobs.length).toBe(before);
     vi.mocked(BasicTranslator.prototype.speak).mockRejectedValue(new Error("Google unavailable"));
+    legacySystem();
     const cold=await callback("outage");
     await Promise.all(jobs);
     expect(count("narration_audio")).toBe(0);
     expect((await callback("still-outage")).files[0].text).toBe(cold.files[0].text);
+  });
+  it("SpeakCall promotion disabled still requires exact reviewed regular quote and fresh assent",async()=>{
+    const main=await callback("offer-disabled");
+    expect(main.name).toBe("isaacBuyerPackage");
+    const missing=await callback("offer-disabled",{isaacBuyerPackage:"1"});
+    expect(missing).toMatchObject({type:"goTo",goTo:"/4"});
+    await Promise.all(jobs);
+    const regular=(await reviewVariants()).find(v=>v.id==="school-step"&&v.amount===59)!;
+    await approve(regular);
+    await callback("regular-confirm");
+    const quote=await callback("regular-confirm",{isaacBuyerPackage:"1"});
+    expect(googleLink(quote)).toBeTruthy();
+    expect(count("payment_orders")).toBe(0);
+    expect(await callback("regular-confirm",{[quote.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
+  });
+  it("a selected pre-cutover regular order cannot bypass fresh approved audio with legacy assent",async()=>{
+    const store=new PaymentStore(b);
+    await seedApprovedBuyerAudio(env);
+    await store.create("older-selected","synthetic-customer","school-step",false,env);
+    const q=await callback("older-selected",{isaacPayConfirm:"1"});
+    expect(q.name).toMatch(/^isaacBuyerQuote/);
+    expect(googleLink(q)).toBeTruthy();
+    expect((await store.orderForCall("older-selected"))?.state).toBe("selected");
+    expect((await callback("older-selected",{isaacPayConfirm:"1"})).name).toBe(q.name);
+    expect(await callback("older-selected",{[q.name]:"1"})).toMatchObject({type:"creditCard",sum:59});
   });
   it("current buyer quote renders exact public audio, reused across fresh nonces, never an old quote",async()=>{
     enableStartIntro(db.sql);
