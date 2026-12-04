@@ -48,7 +48,7 @@ import { masteredKnowledge, reviewDue } from "./phone-curriculum";
 import { activePhoneSceneOpening } from "./success-scenes";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { noticePcm, type PhoneNotice } from "./phone-notice";
-import {fixedTerminalWav} from "./speakcall-google-ivr";
+import {fixedTerminalWav,fixedDenialWav} from "./speakcall-google-ivr";
 import { trialConversation, TRIAL_CONVERSATION, TRIAL_SUMMARY_ON_REQUEST, TRIAL_WRAP_UP, TRIAL_WRAP_UP_MS } from "./trial-lesson";
 
 const RADIO_PREBUFFER_FRAMES = 100;
@@ -656,12 +656,10 @@ export class TutorSession {
       let willCallWithSummary = false;
       try {
         if (!this.disconnected) {
-          if (this.finalNotice && !this.portal && !this.pilotBrowser) {
-            const systems=this.s.systems.filter(system=>!this.pbxBase || system.base===this.pbxBase);
-            const speakCall=productionSharedPhone && systems.length===1 && systems[0].phone===SPEAKCALL_PHONE;
-            await this.playFinalNotice(this.finalNotice,speakCall);
-          }
-          else if (this.finalMessage) await this.speakFinalMessage(this.finalMessage);
+          const systems=this.s.systems.filter(system=>!this.pbxBase || system.base===this.pbxBase);
+          const speakCall=productionSharedPhone && systems.length===1 && systems[0].phone===SPEAKCALL_PHONE;
+          if(this.finalNotice && !this.portal && !this.pilotBrowser) await this.playFinalNotice(this.finalNotice,speakCall);
+          else if(this.finalMessage) await this.speakFinalMessage(this.finalMessage,speakCall);
         }
         if (reserved && this.meteredAt === null) await this.b.cancelCallReservation(this.callId);
         if (this.callId && this.customerId && this.controls) {
@@ -1229,8 +1227,12 @@ export class TutorSession {
     await this.progress.logDiagnostic(this.profileId, this.callId, this.reason, { attempts: this.reconnectAttempts }).catch(() => {});
   }
 
-  private async speakFinalMessage(text: string) {
+  private async speakFinalMessage(text: string, speakCall=false) {
     try {
+      if(speakCall){
+        const fixed=await fixedDenialWav(text,this.env,this.s);
+        if(fixed){await this.playFinalAudio(wavToPcm(fixed));return;}
+      }
       let pcm: Uint8Array;
       if (this.cascadeConfig) {
         try {
