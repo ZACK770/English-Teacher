@@ -76,7 +76,7 @@ function safeHttpStatus(value: unknown): number | undefined {
 
 function safeProviderCode(value: unknown): string | number | undefined {
   if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 999999) return value;
-  const knownCodes = /^(?:rate_limit_exceeded|invalid_request_error|provider_error|context_length_exceeded|service_unavailable|timeout|internal_error|authentication_error|bad_request|not_found|unsupported|model_not_found)$/;
+  const knownCodes = /^(?:rate_limit_exceeded|invalid_request_error|provider_error|context_length_exceeded|service_unavailable|timeout|internal_error|authentication_error|bad_request|not_found|unsupported|model_not_found|system_busy|gemini_budget_reached|gemini_guard_unavailable)$/;
   return typeof value === "string" && knownCodes.test(value) ? value : undefined;
 }
 
@@ -860,6 +860,16 @@ export class CascadeLive {
       const toolCalls = learningContinuation ? [] : [...calls.values()].filter((call) =>
         call.id && tools.some((tool) => tool.function.name === call.function.name) &&
         (!scopeBlocked || call.function.name === "end_session"));
+      if (!toolCalls.length && this.fallback?.directReply && !fullText.trim()) {
+        this.events.push({ type: "cascade_llm_diagnostic", attempt, kind: "empty_spoken_continuation", step, learningContinuation });
+        if (attempt === "primary") {
+          attempt = "fallback";
+          limitedSince = Date.now();
+          continue;
+        }
+        this.finishLlmUnavailable(limitedSince ?? Date.now(), signal);
+        return;
+      }
       if (!toolCalls.length) {
         this.history.push({ role: "assistant", content: [priorBookkeepingSpeech, fullText].filter(Boolean).join(" ") });
         this.coach?.tutorCompleted(spokenText);

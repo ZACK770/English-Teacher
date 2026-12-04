@@ -31,6 +31,7 @@ export function directGeminiInput(input: Json, model: string): Json {
   const contents: { role: "user" | "model"; parts: Json[] }[] = [];
   const previousCalls = new Map<string, { name: string; native?: Json }>();
   const completed: Json[] = [];
+  let currentForeignTool = false;
   const append = (role: "user" | "model", parts: Json[]) => {
     if (!parts.length) return;
     const last = contents.at(-1);
@@ -40,7 +41,7 @@ export function directGeminiInput(input: Json, model: string): Json {
   for (const message of Array.isArray(input.messages) ? input.messages : []) {
     const text = typeof message.content === "string" ? message.content : "";
     if (message.role === "system") { if (text) system.push({ text }); continue; }
-    if (message.role === "user") { if (text) append("user", [{ text }]); continue; }
+    if (message.role === "user") { if (text) { append("user", [{ text }]); currentForeignTool = false; } continue; }
     if (message.role === "assistant") {
       const parts: Json[] = text ? [{ text }] : [];
       const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
@@ -64,11 +65,17 @@ export function directGeminiInput(input: Json, model: string): Json {
       if (call.native) {
         const id = call.native.functionCall.id;
         append("user", [{ functionResponse: { name: call.name, response, ...(id ? { id } : {}) } }]);
-      } else completed.push({ tool: call.name, result: response });
+      } else {
+        completed.push({ tool: call.name, result: response });
+        currentForeignTool = true;
+      }
     }
   }
   if (completed.length) system.push({ text: "APPLICATION HISTORY: the following tool actions were already processed. Do not repeat them or claim a different result. Continue the current learner request: " + JSON.stringify(completed.slice(-12)).slice(0, 6000) });
-  const declarations = Array.isArray(input.tools) ? input.tools.filter((x: Json) => x.type === "function" && object(x.function)).map((x: Json) => x.function) : [];
+  // A backup model must not replay actions already completed by another model
+  // in the current learner turn. It gets only a plain spoken continuation.
+  if (currentForeignTool) system.push({ text: "Finish the current spoken response without invoking another tool. The completed application action above is authoritative." });
+  const declarations = !currentForeignTool && Array.isArray(input.tools) ? input.tools.filter((x: Json) => x.type === "function" && object(x.function)).map((x: Json) => x.function) : [];
   return {
     ...(system.length ? { systemInstruction: { parts: system } } : {}), contents,
     ...(declarations.length ? { tools: [{ functionDeclarations: declarations }] } : {}),
@@ -139,6 +146,11 @@ export async function budgetedDirectGeminiReply(env: Env, callId: string, adCall
   try {
     const deadline = AbortSignal.any([signal, stop.signal]);
     deadline.throwIfAborted();
+    // Count a conservative token estimate if an already-started provider
+    // request never returns its usage metadata (timeout / ambiguous outcome).
+    const [inputPrice, outputPrice] = modelPrices[model] ?? [0, 0];
+    const outputLimit = Math.max(1, Math.min(512, Number.isFinite(input.max_tokens) ? Math.floor(input.max_tokens) : 300));
+    cost = Math.ceil(JSON.stringify(input).length / 3) * inputPrice / 1_000_000 + outputLimit * outputPrice / 1_000_000;
     return await directGeminiReply(selected.key, model, input, deadline, amount => { cost = amount; }, request);
   } finally { await release(); }
 }
