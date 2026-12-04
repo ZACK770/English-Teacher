@@ -1,3 +1,4 @@
+import { providerFixedPreviewScripts } from "../src/provider-fixed-preview-scripts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -300,7 +301,10 @@ describe("Google telephone menu draft recordings", () => {
     expect((await request(root)).status).toBe(401);
     const response = await request(root, "GET", undefined, undefined, secret);
     const { scripts } = await response.json<any>();
-    expect(scripts).toHaveLength(57);
+    expect(scripts).toHaveLength(57 + Object.keys(providerFixedPreviewScripts).length);
+    for (const [slug, text] of Object.entries(providerFixedPreviewScripts)) {
+      expect(scripts.find((script:{slug:string}) => script.slug===slug)?.text).toBe(text);
+    }
     expect(scripts.map((script:{slug:string}) => script.slug)).toEqual(expect.arrayContaining([
       "approved-root", "approved-service", "approved-owner", "approved-voicemail", "approved-personal", "approved-packages",
     ]));
