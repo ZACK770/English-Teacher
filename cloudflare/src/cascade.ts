@@ -17,6 +17,7 @@ import { assessSemantic, semanticDirective, type SemanticInput } from "./lesson-
 import { noticePcm } from "./phone-notice";
 import { restrictedSchoolTopic, schoolScopeQuestion, schoolScopeEndRequest } from "./school-scope";
 import { SCHOOL_SCOPE_FINAL } from "./content-rules";
+import type { GeminiPart, SchoolDirectInput } from "./school-direct-gemini";
 
 type Message = Record<string, unknown>;
 export type CascadeConfig = {
@@ -50,8 +51,9 @@ type Setup = {
     };
   };
 };
-type GeneratedTool = { id: string; type: "function"; function: { name: string; arguments: string } };
+type GeneratedTool = { id: string; type: "function"; function: { name: string; arguments: string }; geminiPart?: GeminiPart };
 type CascadeFallback = {
+  directReply?: (input: SchoolDirectInput, signal: AbortSignal) => Promise<Response>;
   reply?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
   transcribe?: (pcm: Uint8Array, signal: AbortSignal) => Promise<string>;
   speak?: (text: string, signal: AbortSignal, voice?: string) => Promise<Uint8Array>;
@@ -81,10 +83,10 @@ function safeProviderCode(value: unknown): string | number | undefined {
 
 function llmFailureDetails(error: unknown) {
   const message = error instanceof Error ? error.message : "";
-  const kind = /^(?:openrouter_\d{3}|openrouter_stream|workers_ai_empty)$/.test(message)
+  const kind = /^(?:openrouter_\d{3}|openrouter_stream|workers_ai_empty|gemini_direct_(?:\d{3}|empty))$/.test(message)
     ? message : "provider_request_failed";
   const providerError = error as { status?: unknown; statusCode?: unknown; code?: unknown; providerCode?: unknown } | null;
-  const statusFromMessage = Number(/^openrouter_(\d{3})$/.exec(kind)?.[1]);
+  const statusFromMessage = Number(/^(?:openrouter|gemini_direct)_(\d{3})$/.exec(kind)?.[1]);
   const status = safeHttpStatus(statusFromMessage) ?? safeHttpStatus(providerError?.status) ?? safeHttpStatus(providerError?.statusCode);
   const code = safeProviderCode(providerError?.providerCode) ?? safeProviderCode(providerError?.code);
   return {
@@ -744,8 +746,23 @@ export class CascadeLive {
         void speech.catch(() => {});
       };
       let providerError = false;
+      const direct = this.fallback?.directReply;
+      const fallbackWithoutTools = !!direct && attempt === "fallback" && step > 0;
       try {
-        const response = attempt === "fallback" && this.fallback?.reply ? await this.fallback.reply(input, signal) : await openRouter();
+        let response: Response;
+        if (direct && attempt === "primary") response = await direct(input, signal);
+        else if (attempt === "fallback" && this.fallback?.reply) {
+          const fallbackInput = direct ? {
+            ...input,
+            ...(fallbackWithoutTools ? { tools: undefined } : {}),
+            messages: input.messages.map((message: Message) => {
+              if (!Array.isArray(message.tool_calls)) return message;
+              return { ...message, tool_calls: message.tool_calls.map(({ id, type, function: fn }: GeneratedTool) =>
+                ({ id, type, function: fn })) };
+            }),
+          } : input;
+          response = await this.fallback.reply(fallbackInput, signal);
+        } else response = await openRouter();
         providerError = true;
         if (!response.ok) {
           if (response.status === 429) {
@@ -785,6 +802,7 @@ export class CascadeLive {
             current.id += part.id ?? "";
             current.function.name += part.function?.name ?? "";
             current.function.arguments += part.function?.arguments ?? "";
+            if (direct && attempt === "primary" && part.geminiPart) current.geminiPart = part.geminiPart;
             calls.set(part.index, current);
           }
         }
@@ -798,13 +816,13 @@ export class CascadeLive {
         const failedAt = Date.now();
         if (attempt === "primary") {
           if (!providerError && !this.fallback?.reply) throw error;
-          if (!fullText) {
+          if (!fullText && (!direct || (!!this.fallback?.reply && !spokenText.trim()))) {
             limitedSince = failedAt;
             attempt = "fallback";
             continue;
           }
         }
-        if (!this.fallback?.reply) await speech;
+        if (!this.fallback?.reply || direct) await speech;
         if (signal.aborted) return;
         if (spoken) this.history.push({ role: "assistant", content: spoken });
         else if (step === 0 && this.history.at(-1) === utterance) this.history.pop();
@@ -822,7 +840,7 @@ export class CascadeLive {
         // audible answer is not a successful learner turn. Give the existing
         // bounded fallback one opportunity to answer without tools.
         this.events.push({ type: "cascade_llm_diagnostic", attempt, kind: "empty_spoken_continuation", step, learningContinuation });
-        if (attempt === "primary") {
+        if (attempt === "primary" && (!direct || (!!this.fallback?.reply && !spokenText.trim()))) {
           attempt = "fallback";
           limitedSince = Date.now();
           continue;
@@ -833,7 +851,7 @@ export class CascadeLive {
       spokenText += " " + fullText;
       // Preserve explicit ending control; do not persist tool results from a
       // response whose spoken content was rejected.
-      const toolCalls = learningContinuation ? [] : [...calls.values()].filter((call) =>
+      const toolCalls = learningContinuation || fallbackWithoutTools ? [] : [...calls.values()].filter((call) =>
         call.id && tools.some((tool) => tool.function.name === call.function.name) &&
         (!scopeBlocked || call.function.name === "end_session"));
       if (!toolCalls.length) {
