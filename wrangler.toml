@@ -1,5 +1,5 @@
 name = "english-engine"
-main = "cloudflare/src/index.ts"
+main = "cloudflare/src/index-worker.ts"
 compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
