@@ -1214,6 +1214,27 @@ describe("IVR voicemail CRM", () => {
     expect(new Uint8Array(await audio.arrayBuffer())).toEqual(file);
   });
 
+  it("follows Technoline's redirect to its R2 audio but no other host", async () => {
+    const r2 = "https://pbx-files.example.r2.cloudflarestorage.com/webmp3/pbx-redirect.mp3?X-Amz-Signature=x";
+    download.mockImplementationOnce(async () => new Response(null, { status: 302, headers: { Location: r2 } }));
+    await callback("pbx-redirect");
+    await dispatchVoicemails(env);
+    expect(download).toHaveBeenNthCalledWith(2, r2, expect.objectContaining({ redirect: "manual" }));
+    expect(await items()).toMatchObject([{ status: "ready", audio_ready: 1 }]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      download.mockImplementation(async () => new Response(null, { status: 302, headers: { Location: "https://evil.example/a.mp3" } }));
+      await callback("pbx-offsite");
+      await dispatchVoicemails(env);
+      await dispatchVoicemails(env);
+      expect((download.mock.calls as unknown as Array<[string]>).map(([url]) => url).filter(url => url.includes("evil"))).toEqual([]);
+      expect((await items())[0]).toMatchObject({ status: "download_failed" });
+    } finally {
+      warn.mockRestore();
+      download.mockImplementation(async () => new Response(file, { headers: { "Content-Type": "audio/mp3" } }));
+    }
+  });
+
   it("does not transcribe invalid routes, IDs, durations, or oversized audio", async () => {
     await callback("outside-service", "0500000001", { PBXextensionPath: "/2" });
     await callback("untrusted/path");

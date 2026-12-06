@@ -60,12 +60,27 @@ class DownloadResponseError extends Error {
   constructor(readonly status: number) { super("Unexpected Technoline download response"); }
 }
 
+// Technoline answers fileDownload with a 302 to a presigned URL on its own R2 bucket.
+function technolineAudioUrl(location: string | null): string | null {
+  if (!location) return null;
+  try {
+    const url = new URL(location);
+    return url.protocol === "https:" && url.hostname.endsWith(".r2.cloudflarestorage.com") ? url.href : null;
+  } catch { return null; }
+}
+
 async function download(fileId: string, apiKey: string): Promise<Uint8Array> {
   const params = new URLSearchParams({ action: "fileDownload", audio: fileId, apiKey });
-  const response = await fetch(`https://api.tlivr.com/ivrFilesApi.php?${params}`, {
+  const init: RequestInit = {
     headers: { "User-Agent": "speakcall-voicemails/1.0", Accept: "audio/mpeg, audio/mp3" },
     signal: AbortSignal.timeout(15_000), redirect: "manual",
-  });
+  };
+  let response = await fetch(`https://api.tlivr.com/ivrFilesApi.php?${params}`, init);
+  const audioUrl = response.status >= 300 && response.status < 400 ? technolineAudioUrl(response.headers.get("Location")) : null;
+  if (audioUrl) {
+    await response.body?.cancel();
+    response = await fetch(audioUrl, init);
+  }
   const mime = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
   if (!response.ok || !response.body || (mime !== "audio/mp3" && mime !== "audio/mpeg")) {
     await response.body?.cancel();
