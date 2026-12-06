@@ -9,6 +9,7 @@ import { ContentTurn, contentPolicy, pilotContentPolicy } from "../src/content-s
 import { TranscriptCoach } from "../src/lesson-coach";
 import type { LessonPlan } from "../src/learning";
 import type { GeminiEvent } from "../src/gemini";
+import { schoolDirectGeminiReply } from "../src/school-direct-gemini";
 
 const config = { sonioxKey: "mock-stt", openrouterKey: "mock-llm", inworldKey: "mock-tts", model: "mock", voice: "mock" };
 function sse(...chunks: object[]) {
@@ -83,6 +84,69 @@ function collectRateLimits(engine: CascadeLive) {
 }
 
 describe("isolated Technoline cascade", () => {
+  it.each(["tool", "error", "error after speech", "free"] as const)("isolates the paid Gemini route from OpenRouter (%s)", async (scenario) => {
+    const budget = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}));
+    const env = { GEMINI_BUDGET: { getByName: () => ({ fetch: budget }) } } as unknown as Env;
+    const geminiCalls: { url: string; key: string | null; body: any }[] = [];
+    const router = vi.fn(() => sse({ choices: [{ delta: { content: "Trial reply." } }] }));
+    const backup = vi.fn(async () => sse({ choices: [{ delta: { content: "Backup reply." } }] }));
+    const native = { functionCall: { name: "save_result", args: { count: 1 }, id: "native-call" }, thoughtSignature: "signed" };
+    const request = (async (url: string, init: RequestInit) => {
+      if (url.startsWith("https://openrouter")) return router();
+      if (!url.startsWith("https://generativelanguage")) {
+        return new Response(JSON.stringify({ result: { audioContent: "AQACAA==" } }) + "\n");
+      }
+      geminiCalls.push({ url, key: new Headers(init.headers).get("x-goog-api-key"), body: JSON.parse(String(init.body)) });
+      if (scenario === "error" || (scenario === "error after speech" && geminiCalls.length === 2)) return new Response(null, { status: 503 });
+      const parts = geminiCalls.length === 2 ? [{ text: "Direct reply." }] : scenario === "error after speech"
+        ? [{ text: "First reply." }, native] : [native];
+      return Response.json({ candidates: [{ content: { parts } }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20 } });
+    }) as typeof fetch;
+    const engine = new CascadeLive(config, { setup: { tools: [{ functionDeclarations: [{ name: "save_result" }] }] } },
+      request, undefined, undefined, undefined, {
+        directReply: scenario === "free" ? undefined : (input, signal) => schoolDirectGeminiReply(env, "paid-key", input, signal, request),
+        reply: backup, report: vi.fn(),
+      }, { level: "beginner" });
+    try {
+      const run = (engine as any).answer("Please save my result.", new AbortController().signal);
+      const events: GeminiEvent[] = [];
+      let toolCount = 0;
+      for (;;) {
+        const event = await engine.next();
+        events.push(event);
+        if (event.type === "tool_call") {
+          toolCount++;
+          expect(event.calls[0].args).toEqual({ count: 1 });
+          engine.submitToolResult(event.calls[0], true);
+        }
+        if (["turn_complete", "cascade_llm_unavailable", "closed"].includes(event.type)) break;
+      }
+      await run;
+      expect(router).toHaveBeenCalledTimes(scenario === "free" ? 1 : 0);
+      expect(backup).toHaveBeenCalledTimes(scenario === "error" ? 1 : 0);
+      expect(events.some(event => event.type === "audio")).toBe(true);
+      if (scenario === "free") {
+        expect(geminiCalls).toHaveLength(0);
+        expect(budget).not.toHaveBeenCalled();
+      } else {
+        expect(geminiCalls[0]).toMatchObject({
+          url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent",
+          key: "paid-key",
+          body: { generationConfig: { thinkingConfig: { thinkingLevel: "MINIMAL" } } },
+        });
+        expect(JSON.parse(String(budget.mock.calls[0][1].body)).paid).toBe(true);
+        if (scenario !== "error") {
+          expect(toolCount).toBe(1);
+          expect(geminiCalls[1].body.contents).toEqual([
+            { role: "user", parts: [{ text: "Please save my result." }] },
+            { role: "model", parts: scenario === "tool" ? [native] : [{ text: "First reply." }, native] },
+            { role: "user", parts: [{ functionResponse: { name: "save_result", response: { saved: true }, id: "native-call" } }] },
+          ]);
+        }
+      }
+    } finally { engine.close(); }
+  });
+
   it.each([true,false])("answers a real school spelling request after the sole learning-batch bookkeeping tool (%s)",async(saved)=>{
     const llm:any[]=[],speech:string[]=[];
     const request=(async(url:string,init:RequestInit)=>{

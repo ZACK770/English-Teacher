@@ -22,6 +22,7 @@ import { type Env, type Settings, bearer, extensionPath, HttpError, paymentsConf
 import { GeminiLive, type ToolCall } from "./gemini";
 import { googleVoiceModel, googlePilotVoices } from "./pbx-pilot-google";
 import { isSchoolVoiceEnvelope, schoolVoiceTierForCall, type SchoolVoiceSettingsEnvelope } from "./school-voice-tiers";
+import { SCHOOL_DIRECT_MODEL, schoolDirectGeminiReply } from "./school-direct-gemini";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "./cascade";
 import { googleFallbackSpeech, whisperTurn, workersAiReply } from "./cascade-fallback";
 import { coachMode, TranscriptCoach } from "./lesson-coach";
@@ -120,6 +121,7 @@ export class TutorSession {
   private reminderSpeech = "";
   private learnerNameTurns: Parameters<typeof saveLearnerName>[3] = [];
   private schoolCascade = false;
+  private schoolDirectKey?: string;
   private schoolFaq?: SchoolFaq;
   private conversationEvidence = new ConversationEvidence();
   private salesWindowOpen = false;
@@ -502,9 +504,12 @@ export class TutorSession {
       }
       if (this.abort.signal.aborted) return;
       let voiceTier: "default" | "paid" | "interest" = "default";
-      if (schoolVoiceRequired && schoolTiers) {
+      if (schoolVoiceRequired) {
         const requested = await schoolVoiceTierForCall(allowance.mode,{ad:adCall,offer:this.offerCall,qa:qaPhoneTrial},()=>this.b.hasPaidSchoolReservation(this.callId));
-        const selected = requested ? schoolTiers[requested] : null;
+        if (requested === "paid" && !testChannel && !this.pilotBrowser) {
+          this.schoolDirectKey = this.env.GEMINI_PAID_TEACHER_API_KEY?.trim() || this.env.GEMINI_API_KEY;
+        }
+        const selected = requested ? schoolTiers?.[requested] : null;
         if (selected && requested) {
           this.cascadeConfig = selected;
           this.schoolCascade = true;
@@ -593,6 +598,8 @@ export class TutorSession {
           this.s = { ...this.s, geminiKey: selected.key };
           await this.latency("gemini_connect_started", { tier: selected.tier });
         } else await this.latency("cascade_connect_started", {
+          llm_provider: this.schoolDirectKey ? "gemini_direct" : "openrouter",
+          llm_model: this.schoolDirectKey ? SCHOOL_DIRECT_MODEL : this.cascadeConfig.model,
           tuning: resolveTurnTuning(this.cascadeConfig.tuning),
           interruption: this.cascadeConfig.interruption,
           endpoint_ms: Math.max(500, this.cascadeConfig.endpointMs ?? this.controls.vad_silence_ms),
@@ -1161,7 +1168,10 @@ export class TutorSession {
     const semantic = configuredMode && coach && this.controls?.store_transcripts && semanticMode && model
       ? { model, mode: mode === "active" ? semanticMode : "shadow" as const } : undefined;
     const ai = this.env.AI;
+    const schoolDirectKey = this.schoolDirectKey;
     const fallback = this.env.PBX_CASCADE_PILOT === "1" ? undefined : {
+      directReply: schoolDirectKey ? (input: Parameters<typeof schoolDirectGeminiReply>[2], signal: AbortSignal) =>
+        schoolDirectGeminiReply(this.env, schoolDirectKey, input, signal, fetch) : undefined,
       reply: !this.portal && !this.pilotBrowser ? (input: Record<string, unknown>, signal: AbortSignal) => {
         if (!ai) throw new Error("workers_ai_unavailable");
         return workersAiReply(ai, input, signal);
