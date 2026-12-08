@@ -378,6 +378,7 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
         if (s.radioStreams[CH14_BOT] && s.routerChannel) {
           const bot = await new ProgressStore(env.DB).getBot(CH14_BOT);
           if (bot?.enabled && bot.phone_enabled) {
+            await clearServiceVoiceAdmission(env, callId);
             await new BusinessStore(env.DB).saveContext(callId, { selected_bot: CH14_BOT });
             return streamTarget(s.projectPath);
           }

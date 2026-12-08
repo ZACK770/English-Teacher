@@ -5,7 +5,7 @@ import {readFileSync,readdirSync} from "node:fs";
 import {URL as FileURL} from "node:url";
 import {BusinessStore} from "../src/business";
 import {type Env,settings} from "../src/env";
-import {handleCallback} from "../src/pbx";
+import {CH14_OWNER_PHONE,handleCallback} from "../src/pbx";
 import {consumeServiceVoiceAdmission} from "../src/service-voice-admission";
 import {ServiceVoiceConversation} from "../src/service-voice-conversation";
 import {ServiceVoiceSession} from "../src/service-voice-session";
@@ -56,6 +56,21 @@ describe("dedicated inbound information and service admission",()=>{
   expect(await consumeServiceVoiceAdmission(env,callFrame("direct"))).toMatchObject({kind:"accepted",admission:{source:"sales"}});
   env.NEDARIM_PHONE_ENABLED="false";expect(await callback("sales","offline")).toMatchObject({name:"isaacBuyerPackage",enabledKeys:"0,6,7"});
   expect(await callback("sales","offline",{isaacPayExit:"6"})).toMatchObject({goTo:"/4"});
+ });
+ it("routes the same owner call to Channel 14 after a consumed voice FAQ",async()=>{
+  const callId="faq-to-channel14", owner={PBXphone:CH14_OWNER_PHONE};
+  env.CH14_RELAY_URL="https://relay.example/ch14";
+  db.sql.prepare("INSERT OR REPLACE INTO bots (id,label,role,enabled,phone_enabled,web_enabled,active_version,created_at,updated_at) VALUES ('voice-navigator','Channel 14','custom',1,1,0,1,'2026-12-08','2026-12-08')").run();
+  await callback("sales",callId,owner);
+  await callback("sales",callId,{...owner,isaacBuyerPackage:"6"});
+  await callback("sales",callId,{...owner,PBXextensionPath:"/3/8"});
+  expect(await callback("sales",callId,{...owner,PBXextensionPath:"/3/8",isaacBuyerFaq:"4"})).toMatchObject({goTo:"/7"});
+  const start=callFrame(callId,CH14_OWNER_PHONE);
+  expect(await consumeServiceVoiceAdmission(env,start)).toMatchObject({kind:"accepted"});
+  expect(await consumeServiceVoiceAdmission(env,start)).toMatchObject({kind:"denied"});
+  expect(await callback("channel14-live",callId,{...owner,PBXextensionPath:"/0/5"})).toMatchObject({goTo:"/7"});
+  expect(await consumeServiceVoiceAdmission(env,start)).toEqual({kind:"none"});
+  expect(await b.loadContext(callId)).toMatchObject({selected_bot:"voice-navigator"});
  });
  it("replaces stale welcome and personal recordings with exact approved recordings; quota recording stays safe",async()=>{
   await b.putSetting("ivr-copy",{welcome:"ברוכים הבאים לספיקול. פשוט לדבר. לכניסה לשיעור הקישו 1. לאזור האישי הקישו 2.",options:"לבחירת מורה הקישו 1. לבחירת סוג השיעור 2. לחבילות ותשלום 3. להשארת הודעה 4. לחזרה 0.",quota:"יתרת השימוש הסתיימה. לרכישת חבילה הקישו 1. ללמידה הקישו 2. לחזרה הקישו 0."});
