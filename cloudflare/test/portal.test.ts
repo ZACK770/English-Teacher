@@ -870,6 +870,28 @@ it("restricts Channel 14 live and Patriots archive to Isaac's phone only", async
   expect(sock.send).toHaveBeenCalledWith(JSON.stringify({ type: "hangup" }));
 });
 
+it("routes private key 0 then 5 to Channel 14 without exposing it on the public menu", async () => {
+  const radioEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_BODY_SECRET: "cb",
+    TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/", TLIVR_ROUTER_CHANNEL: "test-router",
+    CH14_RELAY_URL: "https://relay.example/ch14" } as Env;
+  await db.sql.prepare("INSERT OR REPLACE INTO bots (id, label, role, enabled, phone_enabled, web_enabled, active_version, created_at, updated_at) VALUES ('voice-navigator', 'ערוץ 14 שידור חי', 'custom', 1, 1, 0, 1, '2026-10-26T15:14:46Z', '2026-10-26T15:14:46Z')").run();
+  const call = (phone: string, callId: string, path = "/0/5", status = "", e = radioEnv, key = "cb") => handleCallback(
+    new Request("https://x/v1/technoline/ivr/channel14-live", { method: "POST", body: new URLSearchParams({
+      callback_key: key, PBXphone: phone, PBXcallId: callId, PBXnum: "0765673575",
+      PBXextensionPath: path, PBXcallStatus: status,
+    }) }), e, settings(e), "channel14-live");
+  const store = new BusinessStore(env.DB);
+  await expect(call("0500000001", "radio-other")).resolves.toMatchObject({ goTo: "/" });
+  await expect(call("0527180504", "radio-public", "/2")).rejects.toMatchObject({ status: 404 });
+  await expect(call("0527180504", "radio-bad-auth", "/0/5", "", radioEnv, "invalid")).rejects.toMatchObject({ status: 401 });
+  await expect(call("0527180504", "radio-hangup", "/0/5", "HANGUP")).resolves.toEqual({ type: "hangup" });
+  await expect(call("0527180504", "radio-offline", "/0/5", "", { ...radioEnv, CH14_RELAY_URL: undefined })).resolves.toMatchObject({ goTo: "/0" });
+  for (const id of ["radio-other", "radio-public", "radio-bad-auth", "radio-hangup", "radio-offline"])
+    await expect(store.loadContext(id)).resolves.toEqual({});
+  await expect(call("+972527180504", "radio-owner")).resolves.toMatchObject({ type: "goTo", goTo: "/7" });
+  await expect(store.loadContext("radio-owner")).resolves.toEqual({ selected_bot: "voice-navigator" });
+});
+
 it("keeps payment-blocked quota callbacks in 0/4 only, including stale keys after a status change", async () => {
   const blocked = vi.spyOn(BusinessStore.prototype, "schoolPaymentBlocked").mockResolvedValue(false);
   const pbxEnv = { ...env, TLIVR_PROJECT_ENABLED: "true", TLIVR_CALLBACK_SECRET: "cb", TLIVR_SYSTEM_PHONE: "0765673575", TLIVR_PROJECT_PATH: "/" } as Env;

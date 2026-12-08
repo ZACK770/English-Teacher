@@ -8,7 +8,7 @@ import { salesFaqResponse } from "./ivr-sales-faq";
 import { startIntroAvailability, startIntroEnabled } from "./start-intro";
 import {issueServiceVoiceAdmission,clearServiceVoiceAdmission,serviceVoiceAvailable,type ServiceVoiceSource} from "./service-voice-admission";
 import { PAYMENT_FAILED_MESSAGE } from "../../src/paymentCopy";
-import { QUOTA_EXTENSION_PATH, isOwnerPrivatePath } from "../../src/pbx-paths";
+import { OWNER_PRIVATE_MENU_PATH, QUOTA_EXTENSION_PATH, isOwnerPrivatePath } from "../../src/pbx-paths";
 import { adOpening, adRuntimeContext, PHONE_TUTOR_PITCH, registerPirsumfonEntry, startAdEntry } from "./ad-entry";
 import { z } from "zod";
 import { BusinessStore } from "./business";
@@ -69,8 +69,10 @@ function selectableMenuResult(result: IVRResponse): IVRResponse {
 const SERVICE_MODE_COPY = "להשארת הודעה, הקישו 1. לבירורים ולהשארת פנייה באמצעות נציג שירות וירטואלי, הקישו 2. לתפריט הראשי, הקישו 0.";
 const REMOVE = [...PERSONAL_LEARNING_PARAMS,"isaacServiceMode","isaacMain", "isaacTeacher", "isaacTranslation", "isaacLanguage", "isaacSales", "isaacQuota", "isaacBasicMode", "isaacAdvancedMode", "isaacThanks", "isaacMessage", "FILEID_isaacMessage", "isaacBotChoice", "isaacMode", "isaacOptions"];
 export const CH14_OWNER_PHONE = "0527180504";
+const CH14_BOT = "voice-navigator";
+const CH14_LIVE_PATH = `${OWNER_PRIVATE_MENU_PATH}/5`;
 export const isCh14Owner = (phone?: string): boolean => normalizePhone(phone ?? "") === CH14_OWNER_PHONE;
-export const isCh14Bot = (botId: string, s?: Settings): boolean => botId === "voice-navigator" || (!!s && Object.hasOwn(s.radioStreams, botId));
+export const isCh14Bot = (botId: string, s?: Settings): boolean => botId === CH14_BOT || (!!s && Object.hasOwn(s.radioStreams, botId));
 export const streamTarget = (base: string): IVRResponse => ({ type: "goTo", goTo: extensionPath(base, "/7"), removeParams: REMOVE });
 
 // A quota stop is not proof that trial access expired: a paid customer's
@@ -369,6 +371,19 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
     if (s.systemPhone === SPEAKCALL_PHONE && isOwnerPrivatePath(s.projectPath,path) && !isCh14Owner(p.PBXphone))
       return p.PBXcallStatus === "HANGUP" ? {type:"hangup"} : {type:"goTo",goTo:extensionPath(s.projectPath),removeParams:REMOVE};
     try {
+      if (route === "channel14-live") {
+        if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+        if (s.systemPhone !== SPEAKCALL_PHONE || s.projectPath !== "/" || path !== CH14_LIVE_PATH)
+          throw new HttpError(404, "Unknown extension");
+        if (s.radioStreams[CH14_BOT] && s.routerChannel) {
+          const bot = await new ProgressStore(env.DB).getBot(CH14_BOT);
+          if (bot?.enabled && bot.phone_enabled) {
+            await new BusinessStore(env.DB).saveContext(callId, { selected_bot: CH14_BOT });
+            return streamTarget(s.projectPath);
+          }
+        }
+        return { type: "goTo", goTo: OWNER_PRIVATE_MENU_PATH, removeParams: REMOVE };
+      }
       if (route === "options" && s.systemPhone === SPEAKCALL_PHONE && path === "/2" && visiblePhone(p.PBXphone) === TEST_RESET_PHONE) {
         if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
         if (env.PORTAL_EMAIL && p.isaacOptions === "7") {
@@ -382,6 +397,7 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
       if (error instanceof HttpError && error.status < 500) throw error;
       console.warn("Technoline IVR callback failed");
       if (p.PBXcallStatus === "HANGUP") return { type: "hangup" };
+      if (route === "channel14-live") return { type: "goTo", goTo: OWNER_PRIVATE_MENU_PATH, removeParams: REMOVE };
       if (route === "service" && path === extensionPath(s.projectPath, "/4/2")) return {type:"goTo",goTo:extensionPath(s.projectPath,"/4/1"),removeParams:REMOVE};
       if (route === "service" || path === extensionPath(s.projectPath, "/4")) {
         if (p.isaacServiceMode === "0") return { type:"goTo", goTo:extensionPath(s.projectPath), removeParams:REMOVE };
