@@ -128,6 +128,23 @@ describe("dedicated inbound information and service admission",()=>{
   expect(socket.send).toHaveBeenCalledWith(JSON.stringify({type:"transfer_extension",target:"/3"}));
   expect(count("usage_allocations")).toBe(0);expect(count("sessions")).toBe(0);expect(count("active_calls")).toBe(0);
  },5000);
+ it("asks the caller to repeat after a transient transcription failure instead of failing the call",async()=>{
+  await callback("service","asr-retry");await callback("service","asr-retry",{isaacServiceMode:"2"});
+  const taken=await consumeServiceVoiceAdmission(env,callFrame("asr-retry"));if(taken.kind!=="accepted")throw Error("admission missing");
+  vi.mocked(env.AI!.run).mockRejectedValueOnce(new DOMException("timeout","TimeoutError")).mockResolvedValue({text:"חזרה לתפריט"} as any);
+  const spoken:string[]=[];
+  vi.spyOn(BasicTranslator.prototype,"speak").mockImplementation(async text=>{spoken.push(text);return new Uint8Array(320);});
+  const socket={send:vi.fn(),close:vi.fn()} as unknown as WebSocket;
+  const session=new ServiceVoiceSession(socket,env,settings(env),"synthetic-asr",callFrame("asr-retry"),taken.admission);
+  const done=session.run("",null,true);
+  const voice=new Int16Array(3200);voice.fill(2000);
+  await new Promise(r=>setTimeout(r,100));session.receive(voice.buffer);session.receive(new Uint8Array(12800).buffer);
+  await vi.waitFor(()=>expect(spoken.some(t=>t.includes("לא שמעתי טוב"))).toBe(true));
+  await new Promise(r=>setTimeout(r,50));session.receive(voice.buffer);session.receive(new Uint8Array(12800).buffer);
+  await done;
+  expect((await b.loadContext("asr-retry")).service_voice_failed).toBeUndefined();
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({type:"transfer_extension",target:"/4"}));
+ },5000);
   it("persists an explicit cancellation before interrupted spoken receipt and never self-cancels",async()=>{
     await callback("service","interrupt");await callback("service","interrupt",{isaacServiceMode:"2"});
     const taken=await consumeServiceVoiceAdmission(env,callFrame("interrupt"));if(taken.kind!=="accepted")throw Error("admission missing");

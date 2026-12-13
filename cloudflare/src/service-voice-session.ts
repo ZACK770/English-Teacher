@@ -18,6 +18,8 @@ import {type StartFrame,transferCommand} from "./technoline";
 
 export const SERVICE_VOICE_MAX_MS=180000;
 const MAX_TURNS=14;
+const MAX_ASR_FAILURES=3;
+const ASR_RETRY="לא שמעתי טוב. אפשר לחזור על זה?";
 const FALLBACK="נתקלנו בתקלה בשיחת המידע. אפשר להשאיר הודעה קולית לשירות הלקוחות.";
 
 /** Separate, short service conversation on the same authenticated PCM socket.
@@ -59,7 +61,7 @@ export class ServiceVoiceSession {
     let claimed=false;
     let serviceFailed=false;
     let target=this.admission.source;
-    let turns=0;
+    let turns=0,asrFailures=0;
     let timeout:ReturnType<typeof setTimeout>|undefined;
     let heartbeat:ReturnType<typeof setInterval>|undefined;
     const synth=new BasicTranslator(this.env,this.s);
@@ -97,7 +99,15 @@ export class ServiceVoiceSession {
         if(!enough)continue;
         this.busy=true;
         try{
-          const heard=await whisperTurn(this.env.AI,upsample8kTo16k(utterance),this.abort.signal);
+          let heard:string;
+          try{heard=await whisperTurn(this.env.AI,upsample8kTo16k(utterance),this.abort.signal);asrFailures=0;}
+          catch(error){
+            // One slow or failed transcription asks the caller to repeat instead of ending the call.
+            if(this.abort.signal.aborted||++asrFailures>=MAX_ASR_FAILURES)throw error;
+            console.warn("Service voice ASR retry",{error:error instanceof Error?error.name:"unknown"});
+            await this.speak(synth,ASR_RETRY);lastVoice=Date.now();
+            continue;
+          }
           if(!heard)continue;
           turns++;
           // Durable intake is awaited before any receipt is spoken. If the
