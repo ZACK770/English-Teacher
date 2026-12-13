@@ -46,3 +46,45 @@
 When scene coaching is enabled and two consecutive completed tutor turns explicitly request the same quoted multiword English phrase without a matching learner transcript, the local coach requests a new short conversational question based on the latest learner message. This also handles phrases outside the assigned vocabulary. It deliberately returns `unknown` with `change_exercise`: differing text can be a legitimate answer or ASR noise, not a failed knowledge attempt. Never change a score, drop an assigned target, or override explicit service requests; interrupted and distinct demands reset the detector. No additional network call. The rule is not enabled for imitation-only guarding.
 
 Replay on 10 recent phone transcripts (99 learner turns) found two interventions in the same observed repetition loop. Synthetic model tests showed the original Gemini 2.5 Flash sometimes ignored even the revised directive, so this is not proof of live recovery; evaluate the candidate on isolated calls, including Gemini 3 Flash if available. No production change is included here.
+
+### Telephone clarification and conversational success — December 3 campaign audit
+
+For active English telephone curriculum only, distinguish a request to hear a question
+from a request to understand it. Clarify its actual meaning once; if that explanation
+fails, offer a different, short clue rather than repeating a lecture or moving to an
+unrelated target. A bare acknowledgement after an open question or a connection
+check is not proof of success. A real yes/no answer, known prompted target and
+explicit stop/service request keep their existing behavior.
+
+Explicit temporary requests for a different permitted **English practice activity**
+can open a learner-led exchange before formal level promotion. Neither the saved
+level nor the assigned curriculum/assessment eligibility changes. A single
+independent structurally rich English sentence can justify one more natural,
+challenging follow-up without certifying fluency. For a handful of clearly
+identified, simple phone exchanges the coach uses the existing short local
+`recovery_reply` pipeline instead of another model round-trip. This includes known
+meaning/hearing repairs, uncertain acknowledgement/connection checks and simple
+new-scene requests. A supplied role-play choice can complete the scene action
+("Here is your soup. Anything else?") rather than praise or drill the recognized
+word; this is not an independent-word score. Independently chosen answers continue
+through normal assessment.
+
+An aggregate read-only audit of 47 English teacher segments, December 3,
+13:30–14:45 Israel, reconstructed 405 teacher turns from 1,825 transcript
+fragments (mean 23.5 words, median 22; 151 over 25 words). Among 359 paired learner
+turns, 13 contained high-confidence confusion words; three were followed by
+repeat-instruction markers, three by high lexical overlap, and three by explicit
+clarification markers. Six of 27 bare acknowledgements were followed by generic
+opening praise. These are heuristic flags, not ground truth about the learner.
+
+Separate fabricated A/B text replay used the same nine invented scenarios and
+current system/coach builders, with real Gemini 3 Flash for the baseline
+and the candidate's actual local recovery on matched cases. The candidate
+produced 6.4 words on average versus 42.2 in the baseline (nine examples);
+all nine candidate replies were under 15 words and matched the expected
+repair, topic switch, level-appropriate response or scene action. This is
+selected high-confidence coverage, not a claim about every live call or accent.
+A prompt-only first iteration failed several cases, which is why the local
+recoveries are narrow and deterministic. No personal transcript was submitted
+to the provider. Re-run the unit/integration tests and actual isolated QA
+before changing live settings.
