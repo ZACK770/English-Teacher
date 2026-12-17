@@ -302,6 +302,16 @@ export class SubscriptionStore {
       return { ...publicSub, plan_name: plan?.name ?? sub.plan_id, members, owner: sub.customer_id === customerId, renewal_amount_agorot: await this.renewalAmount(sub.id), rollover_minutes: rollover.reduce((sum, r) => sum + r.minutes, 0), rollover, pause_days_remaining: Math.max(0, 60 - (sub.pause_year_start === year ? sub.pause_days_used : 0) - ongoing) };
     }));
   }
+  async renewDueException(customerId: string, at: string) {
+    const due = await this.db.prepare(`SELECT id, current_period_end FROM subscriptions
+      WHERE customer_id=? AND plan_id='school-exception' AND price_agorot=0 AND term_months IS NULL
+      AND status='active' AND access_suspended_at IS NULL AND current_period_end<=?`)
+      .bind(customerId, at).first<{ id: string; current_period_end: string }>();
+    if (due) await this.renewException(due, at);
+  }
+  private async renewException(sub: Subscription, at: string) {
+    await this.recordRenewal(sub.id, at, `exception:${sub.id}:${sub.current_period_end}`);
+  }
   async tick(at = new Date().toISOString()) {
     at = iso(at);
     for (let sub of await this.list()) {
@@ -315,7 +325,7 @@ export class SubscriptionStore {
         }
         if (sub.status !== "active") continue;
         if (isComplimentary(sub) && !sub.access_suspended_at && sub.current_period_end && sub.current_period_end <= at) {
-          await this.recordRenewal(sub.id, at, `exception:${sub.id}:${sub.current_period_end}`);
+          await this.renewException(sub, at);
           continue;
         }
         if (!sub.term_months) continue;

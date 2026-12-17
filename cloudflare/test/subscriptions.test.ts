@@ -53,9 +53,25 @@ beforeEach(async () => {
 afterEach(() => { db.sql.close(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("subscription promises against production SQL", () => {
-  it("renews only complimentary exceptions once per month without charging or carrying minutes", async () => {
+  async function createException() {
     await b.save("packages", { name: "פתיחה חריגה", product: "school", billing: "monthly", price_ils: 0, minutes: 300, validity_days: 30, active: false, phone_enabled: false, automated_purchase: false }, "school-exception");
     await store.create("owner", "school-exception", at, undefined, { id: "gift", priceAgorot: 0, monthlyMinutes: 300, termMonths: null });
+  }
+
+  it("admits a caller at the exact monthly boundary before cron without duplicate credit", async () => {
+    await createException();
+    const next = addMonths(at, 1);
+    date(next);
+    const caller = await b.identifyCall("0501111111", "boundary", "ivr");
+    expect(await b.reserveCall(caller, "teacher", "boundary", 60)).toMatchObject({ mode: "paid", seconds: 60 });
+    await store.tick(next);
+    expect(receipts()).toHaveLength(2);
+    expect(receipts()[1]).toMatchObject({ valid_from: next, minutes: 300, amount_ils: 0 });
+    expect(db.sql.prepare("SELECT receipt_id FROM usage_allocations WHERE call_id='boundary'").get()?.receipt_id).toBe(receipts()[1].id);
+  });
+
+  it("renews only complimentary exceptions once per month without charging or carrying minutes", async () => {
+    await createException();
     await store.create("owner", "school-step", at, undefined, { id: "other", priceAgorot: 0, monthlyMinutes: 60, termMonths: null });
     const next = addMonths(at, 1);
     await store.tick(next);

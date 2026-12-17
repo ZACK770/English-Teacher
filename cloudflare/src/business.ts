@@ -291,6 +291,8 @@ export class BusinessStore {
     const paymentFailed = { seconds: 0, mode: "payment_failed", extension: QUOTA_EXTENSION_PATH };
     let cappedOfferReceipt: string | undefined;
     if (policy.product === "school") {
+      const { SubscriptionStore } = await import("./subscriptions");
+      await new SubscriptionStore(this.db).renewDueException(customerId, now);
       const offer = await this.db.prepare(`SELECT r.id, ${receiptOnHold} AS held FROM sales_receipts r
         JOIN subscriptions s ON s.id=r.subscription_id
         WHERE r.customer_id=? AND r.package_id=? AND s.period_number=1
