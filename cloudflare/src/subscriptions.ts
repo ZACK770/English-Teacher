@@ -10,6 +10,8 @@ export const DomainSchema = z.object({ domain: z.string(), levels: z.array(z.enu
 type Domain = z.infer<typeof DomainSchema>;
 type Subscription = Record<string, any>;
 const DAY = 86400000;
+const isComplimentary = (sub: Subscription) =>
+  sub.plan_id === "school-exception" && sub.price_agorot === 0 && sub.term_months == null;
 const iso = (at: string | Date) => new Date(at).toISOString().replace("Z", "+00:00");
 export function addMonths(at: string, months: number) {
   const d = new Date(at), day = d.getUTCDate();
@@ -84,13 +86,14 @@ export class SubscriptionStore {
     await this.db.batch([
       this.db.prepare(`INSERT OR IGNORE INTO subscriptions(id,customer_id,plan_id,status,price_agorot,started_at,current_period_start,current_period_end,created_at,updated_at,term_months,pause_year_start,guarantee_status,domains_json,monthly_minutes,term_end,period_number)
         VALUES (?,?,?,'active',?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id, customerId, planId, source?.priceAgorot ?? plan.price_agorot, at, source?.period?.start ?? at, end, at, at, term, at, guarantee ? "pending" : null, JSON.stringify(selected), minutes, term ? addMonths(at, term) : null, source?.period?.number ?? 1),
-      ...(source?.grantFirstPeriod === false ? [] : [await this.grantStatement({ id, customer_id: customerId, plan_id: planId, term_months:term, monthly_minutes: minutes, current_period_start: at, current_period_end: end, receipt_id: source?.receiptId, charge_agorot: source?.chargeAgorot, vat_rate: source?.vatRate }, at,source?.monthlyPolicyAt??at)]),
+      ...(source?.grantFirstPeriod === false ? [] : [await this.grantStatement({ id, customer_id: customerId, plan_id: planId, price_agorot: source?.priceAgorot ?? plan.price_agorot, term_months:term, monthly_minutes: minutes, current_period_start: at, current_period_end: end, receipt_id: source?.receiptId, charge_agorot: source?.chargeAgorot, vat_rate: source?.vatRate }, at,source?.monthlyPolicyAt??at)]),
       ...(source?.statements ?? []),
     ]);
     return this.get(id);
   }
   private async grantStatement(sub: Subscription, at: string, policyAt=at) {
-    const expires=await monthlyGrantExpiry(this.db,sub.current_period_end,policyAt,sub.term_months);
+    const expires = isComplimentary(sub) ? sub.current_period_end
+      : await monthlyGrantExpiry(this.db,sub.current_period_end,policyAt,sub.term_months);
     return this.db.prepare(`INSERT OR IGNORE INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at,subscription_id,valid_from)
       SELECT ?,?,?,'school',?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND current_period_start=? AND status IN ('active','paused','past_due'))`).bind(sub.receipt_id ?? randomHex(10), sub.customer_id, sub.plan_id, `subscription:${sub.id}:${sub.current_period_start}`, (sub.charge_agorot ?? 0) / 100, sub.vat_rate ?? 0, sub.monthly_minutes, expires, at, sub.id, sub.current_period_start, sub.id, sub.current_period_start);
   }
@@ -310,7 +313,12 @@ export class SubscriptionStore {
             continue;
           }
         }
-        if (sub.status !== "active" || !sub.term_months) continue;
+        if (sub.status !== "active") continue;
+        if (isComplimentary(sub) && !sub.access_suspended_at && sub.current_period_end && sub.current_period_end <= at) {
+          await this.recordRenewal(sub.id, at, `exception:${sub.id}:${sub.current_period_end}`);
+          continue;
+        }
+        if (!sub.term_months) continue;
         if (sub.guarantee_status === "pending" && sub.term_end <= at) sub = await this.evaluateGuarantee(sub.id, at);
         while (sub.current_period_end <= at && sub.period_number < sub.term_months + sub.extension_months) {
           sub = await this.recordRenewal(sub.id, at, `mastery:${sub.id}:${sub.current_period_end}`);

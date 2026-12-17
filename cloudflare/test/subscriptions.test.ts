@@ -53,6 +53,23 @@ beforeEach(async () => {
 afterEach(() => { db.sql.close(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("subscription promises against production SQL", () => {
+  it("renews only complimentary exceptions once per month without charging or carrying minutes", async () => {
+    await b.save("packages", { name: "פתיחה חריגה", product: "school", billing: "monthly", price_ils: 0, minutes: 300, validity_days: 30, active: false, phone_enabled: false, automated_purchase: false }, "school-exception");
+    await store.create("owner", "school-exception", at, undefined, { id: "gift", priceAgorot: 0, monthlyMinutes: 300, termMonths: null });
+    await store.create("owner", "school-step", at, undefined, { id: "other", priceAgorot: 0, monthlyMinutes: 60, termMonths: null });
+    const next = addMonths(at, 1);
+    await store.tick(next);
+    await store.tick(next);
+    expect(receipts().filter(r => r.subscription_id === "gift")).toMatchObject([
+      { minutes: 300, amount_ils: 0, valid_from: at, expires_at: next },
+      { minutes: 300, amount_ils: 0, valid_from: next, expires_at: addMonths(at, 2) },
+    ]);
+    expect((await store.get("other")).period_number).toBe(1);
+    db.sql.exec("UPDATE subscriptions SET status='cancelled' WHERE id='gift'");
+    await store.tick(addMonths(at, 2));
+    expect((await store.get("gift")).period_number).toBe(2);
+  });
+
   it("repairs persisted package durations without changing cadence, prices or existing subscriptions", async () => {
     const migration = readFileSync(new FileURL("../migrations/0032_package_duration.sql", import.meta.url), "utf8");
     await store.create("owner", "school-mastery", at, undefined, { id: "old-duration", priceAgorot: 149000, monthlyMinutes: 150, termMonths: 6 });
