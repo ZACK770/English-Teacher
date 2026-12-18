@@ -482,7 +482,8 @@ export class TutorSession {
         && callContext.qa_phone_trial_caller === qaPhone && visiblePhone(this.callerPhone) === qaPhone;
       let allowance: Allowance = cascadePilot ? { seconds: 300, mode: "pilot" }
         : testGift ? { seconds: testGift, mode: "free" }
-        : await this.b.reserveCall(this.customerId, profileId, this.callId, this.controls.max_call_minutes * 60, "voice", qaPhoneTrial);
+        : await this.b.reserveCall(this.customerId, profileId, this.callId, this.controls.max_call_minutes * 60, "voice", qaPhoneTrial,
+            !this.portal && !this.pilotBrowser && !testChannel && bot.role === "teacher" ? visiblePhone(this.callerPhone) : null);
       if (this.offerCall && !allowance.seconds && ["free", "blocked"].includes(allowance.mode)) {
         const seconds = await offerGift(this.b, this.env, callContext.offer_call, this.customerId, this.callId);
         if (seconds) allowance = { seconds, mode: "free" };
