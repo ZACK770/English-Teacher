@@ -14,11 +14,12 @@ import {schoolFaqCatalog} from "../src/school-faq";
 import {PRICING_PACKAGES} from "../../src/pricing";
 import {recordServiceIntake} from "../src/service-intake";
 import {parseStartFrame} from "../src/technoline";
+import {enqueueVoicemail,processVoicemail} from "../src/voicemails";
 
 class DB {
  sql=new DatabaseSync(":memory:");
  constructor(){for(const n of readdirSync(new FileURL("../migrations/",import.meta.url)).filter(n=>n.endsWith(".sql")).sort())this.sql.exec(readFileSync(new FileURL("../migrations/"+n,import.meta.url),"utf8"));}
- prepare(q:string){let args:any[]=[];const s={bind:(...a:any[])=>{args=a;return s},first:async()=>this.sql.prepare(q).get(...args)??null,all:async()=>({results:this.sql.prepare(q).all(...args)}),run:async()=>({success:true,meta:{changes:Number(this.sql.prepare(q).run(...args).changes)}})};return s;}
+ prepare(q:string){let args:any[]=[];const s={bind:(...a:any[])=>{args=a;return s},first:async(column?:string)=>{const row=this.sql.prepare(q).get(...args);return (column?row?.[column]:row)??null;},all:async()=>({results:this.sql.prepare(q).all(...args)}),run:async()=>({success:true,meta:{changes:Number(this.sql.prepare(q).run(...args).changes)}})};return s;}
  async batch(queries:any[]){this.sql.exec("BEGIN");try{const rows=[];for(const q of queries)rows.push(await q.all());this.sql.exec("COMMIT");return rows;}catch(e){this.sql.exec("ROLLBACK");throw e;}}
 }
 let db:DB,env:Env,b:BusinessStore;
@@ -128,6 +129,28 @@ describe("dedicated inbound information and service admission",()=>{
   expect(socket.send).toHaveBeenCalledWith(JSON.stringify({type:"transfer_extension",target:"/3"}));
   expect(count("usage_allocations")).toBe(0);expect(count("sessions")).toBe(0);expect(count("active_calls")).toBe(0);
  },5000);
+ it.each([false,true])("uses Microsoft for the service menu and keeps a Whisper fallback (%s)",async fail=>{
+  const id="service-microsoft";
+  env.MICROSOFT_TRANSCRIPTION_MODE="service";
+  env.OPENROUTER_TRANSCRIPTION_API_KEY="synthetic-test-key";
+  await callback("service",id);await callback("service",id,{isaacServiceMode:"2"});
+  const taken=await consumeServiceVoiceAdmission(env,callFrame(id));if(taken.kind!=="accepted")throw Error("admission missing");
+  vi.spyOn(BasicTranslator.prototype,"speak").mockResolvedValue(new Uint8Array(320));
+  const request=vi.spyOn(globalThis,"fetch").mockImplementation(async input=>{
+    expect(String(input)).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
+    return fail?new Response(null,{status:503}):Response.json({text:"חזרה לתפריט"});
+  });
+  const socket={send:vi.fn(),close:vi.fn()} as unknown as WebSocket;
+  const session=new ServiceVoiceSession(socket,env,settings(env),"synthetic-microsoft",callFrame(id),taken.admission);
+  const done=session.run("",null,true);
+  await new Promise(r=>setTimeout(r,100));
+  const voice=new Int16Array(3200);voice.fill(2000);session.receive(voice.buffer);session.receive(new Uint8Array(12800).buffer);
+  await done;
+  expect(request).toHaveBeenCalledOnce();
+  expect(env.AI!.run).toHaveBeenCalledTimes(fail?1:0);
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({type:"transfer_extension",target:"/4"}));
+  expect(count("sessions")).toBe(0);
+ },5000);
  it("asks the caller to repeat after a transient transcription failure instead of failing the call",async()=>{
   await callback("service","asr-retry");await callback("service","asr-retry",{isaacServiceMode:"2"});
   const taken=await consumeServiceVoiceAdmission(env,callFrame("asr-retry"));if(taken.kind!=="accepted")throw Error("admission missing");
@@ -229,5 +252,32 @@ describe("spoken FAQ and durable service intake",()=>{
   await c.respond("תחזרו אליי למספר אחר");await c.respond("0520000000");expect(save.mock.calls.some(([v])=>v.callback)).toBe(false);
   expect((await c.respond("כן")).text).toContain("נרשמה לצוות השירות");expect(save.mock.calls.at(-1)?.[0]).toMatchObject({callback:true,callbackPhone:"0520000000"});
   expect((await c.respond("אל תחזרו אליי")).text).toContain("בקשת החזרה בוטלה");expect(withdraw).toHaveBeenCalledTimes(1);
+ });
+});
+
+describe("Microsoft voicemail transcription",()=>{
+ it.each([false,true])("preserves the stored voicemail and selects the expected transcriber (%s)",async fail=>{
+  env.MICROSOFT_TRANSCRIPTION_MODE="service";
+  env.OPENROUTER_TRANSCRIPTION_API_KEY="synthetic-test-key";
+  env.TLIVR_SYSTEM_API_KEY="synthetic-ivr-key";
+  const store=vi.fn(async()=>({}));
+  env.VOICEMAIL_AUDIO={put:store} as unknown as R2Bucket;
+  const frame=new Uint8Array(417);
+  frame.set([0xff,0xfb,0x90,0x00]);
+  const request=vi.spyOn(globalThis,"fetch").mockImplementation(async (url,init)=>{
+    if(new URL(String(url)).hostname==="api.tlivr.com")return new Response(frame,{headers:{"Content-Type":"audio/mpeg"}});
+    expect(String(url)).toBe("https://openrouter.ai/api/v1/audio/transcriptions");
+    expect(JSON.parse(String(init?.body))).toMatchObject({input_audio:{format:"mp3"},language:"he"});
+    return fail?new Response(null,{status:503}):Response.json({text:"הודעה סינתטית"});
+  });
+  const id=await enqueueVoicemail(env,"synthetic-system","service-owner",phone,"synthetic-file","1");
+  expect(id).toBeTruthy();
+  await processVoicemail(env,id!);
+  expect(store).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(env.AI!.run).toHaveBeenCalledTimes(fail?1:0);
+  expect(db.sql.prepare("SELECT status,audio_ready,transcript FROM ivr_voicemails WHERE id=?").get(id!)).toEqual({
+    status:"ready",audio_ready:1,transcript:fail?"חזרה לתפריט":"הודעה סינתטית",
+  });
  });
 });

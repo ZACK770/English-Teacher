@@ -4,7 +4,8 @@ import { fluentDeliverySystem, learnerLedTopicSystem, repeatedSchoolGreeting } f
 import { spokenHebrewText } from "./spoken-hebrew";
 import { explicitLearnerStop, lessonSpeechPrefix, stripSpokenLessonScore, confusedLearner, LESSON_SPOKEN_CONTRACT, CONFUSION_GUIDANCE } from "./lesson-speech-guard";
 import { resolveTurnTuning, type TurnTuning } from "./turn-tuning";
-import { b64decode, concat, meanSquare } from "./audio";
+import { b64decode, concat, meanSquare, wav } from "./audio";
+import { transcribeMicrosoft } from "./microsoft-transcription";
 import { synthesizeGoogleStandard, estimateGoogleSpeechUsd, googleHebrewNoticeVoice } from "./pbx-pilot-google";
 import { estimateSonioxSpeechUsd, synthesizeSoniox, synthesizeSonioxMixed, type FallbackVoice } from "./tts-fallback";
 import { inworldSpeechText } from "./speech-language";
@@ -22,6 +23,7 @@ import type { GeminiPart, SchoolDirectInput } from "./school-direct-gemini";
 type Message = Record<string, unknown>;
 export type CascadeConfig = {
   sonioxKey: string;
+  microsoftTranscriptionKey?: string;
   openrouterKey: string;
   inworldKey: string;
   googleKey?: string;
@@ -57,7 +59,7 @@ type CascadeFallback = {
   reply?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
   transcribe?: (pcm: Uint8Array, signal: AbortSignal) => Promise<string>;
   speak?: (text: string, signal: AbortSignal, voice?: string) => Promise<Uint8Array>;
-  report: (provider: "soniox" | "inworld" | "whisper" | "google", reason: string) => void;
+  report: (provider: "soniox" | "inworld" | "whisper" | "google" | "microsoft", reason: string) => void;
 };
 
 // Acoustic evidence alone needs sustained sound; recognized speech may interrupt sooner.
@@ -176,7 +178,8 @@ export class CascadeLive {
   private audioBackup: Uint8Array[] = [];
   private backupBytes = 0;
   private sonioxAudioBytes = 0;
-  private whisper = false;
+  private bufferedTranscription = false;
+  private microsoftFailed = false;
   private whisperFrames: Uint8Array[] = [];
   private whisperBytes = 0;
   private whisperSpeechBytes = 0;
@@ -215,6 +218,10 @@ export class CascadeLive {
   }
 
   async connect(timeoutMs = 10000) {
+    if (this.config.microsoftTranscriptionKey) {
+      this.bufferedTranscription = true;
+      return;
+    }
     try {
       await this.connectSoniox(this.fallback?.transcribe ? Math.min(timeoutMs, 2000) : timeoutMs);
     } catch (error) {
@@ -287,10 +294,10 @@ export class CascadeLive {
         }
       }
     }
-    if (this.closed || this.whisper) return;
-    this.whisper = true;
+    if (this.closed || this.bufferedTranscription) return;
+    this.bufferedTranscription = true;
     this.fallback.report("soniox", "soniox_switched_to_whisper");
-    for (const frame of this.clearAudioBackup()) this.captureWhisper(frame);
+    for (const frame of this.clearAudioBackup()) this.captureTranscriptionTurn(frame);
   }
 
   private clearAudioBackup() {
@@ -322,7 +329,7 @@ export class CascadeLive {
     this.sonioxAudioBytes += pcm.byteLength;
   }
 
-  private captureWhisper(pcm: Uint8Array) {
+  private captureTranscriptionTurn(pcm: Uint8Array) {
     if (meanSquare(pcm) > this.tuning.energyThreshold ** 2) {
       this.whisperSpeechBytes += pcm.byteLength;
       this.whisperSilenceBytes = 0;
@@ -349,15 +356,34 @@ export class CascadeLive {
       if (this.closed) return;
       const pcm = concat(audio);
       const started = Date.now();
-      for (let attempt = 0; attempt < 2 && !this.closed; attempt++) {
+      const signal = this.lifetime.signal;
+      const key = this.config.microsoftTranscriptionKey;
+      if (key && !this.microsoftFailed) {
         try {
-          const utterance = await this.fallback!.transcribe!(pcm, this.lifetime.signal);
+          const result = await transcribeMicrosoft(key, wav(pcm, 16000), "wav", signal, {
+            terms: this.setup.inputAudioTranscription?.customVocabulary,
+          }, this.request);
+          if (this.closed) return;
+          this.events.push({ type: "usage", usage: { cascade_stt_usd: result.costUsd } });
+          this.events.push({ type: "microsoft_transcription", elapsed_ms: result.elapsedMs, has_speech: !!result.text });
+          if (result.text) this.hear(result.text);
+          return;
+        } catch {
+          if (this.closed) return;
+          this.microsoftFailed = true;
+          this.fallback?.report("microsoft", "microsoft_switched_to_whisper");
+        }
+      }
+      const transcribe = this.fallback?.transcribe;
+      for (let attempt = 0; transcribe && attempt < (key ? 1 : 2) && !this.closed; attempt++) {
+        try {
+          const utterance = await transcribe(pcm, signal);
           if (this.closed) return;
           if (utterance) this.hear(utterance);
           return;
         } catch {
           if (this.closed) return;
-          this.fallback!.report("whisper", "whisper_turn_failed");
+          this.fallback?.report("whisper", "whisper_turn_failed");
         }
       }
       if (!this.closed) await this.askToRepeat(started);
@@ -390,7 +416,7 @@ export class CascadeLive {
 
   sendAudio(pcm: Uint8Array) {
     if (this.closed || !pcm.byteLength) return;
-    if (this.whisper) this.captureWhisper(pcm);
+    if (this.bufferedTranscription) this.captureTranscriptionTurn(pcm);
     else {
       if (this.fallback?.transcribe) {
         this.audioBackup.push(pcm);
@@ -512,7 +538,7 @@ export class CascadeLive {
   private launch(text: string, learner = false) {
     if (!text.trim() || this.closed) return;
     if (this.generation || Date.now() < this.audioUntil) this.interrupt();
-    // Soniox has emitted a final endpoint, and the next LLM request has not begun.
+    // The recognizer has finalized the turn, and the next LLM request has not begun.
     // No extra provider call or delay; the coach consumes only the previous complete turn.
     let decision: CoachDecision | undefined;
     const restricted = learner && this.schoolScope ? restrictedSchoolTopic(text) : undefined;

@@ -1,9 +1,10 @@
 import { monthlyGrantResetEnabled } from "./subscriptions";
 import {AsyncQueue,sleep} from "./async";
-import {concat,FRAME_BYTES,FRAME_MS,meanSquare,upsample8kTo16k} from "./audio";
+import {concat,FRAME_BYTES,FRAME_MS,meanSquare,upsample8kTo16k,wav} from "./audio";
 import {BasicTranslator} from "./basic";
 import {BusinessStore} from "./business";
 import {whisperTurn} from "./cascade-fallback";
+import {microsoftTranscriptionKey,transcribeMicrosoft} from "./microsoft-transcription";
 import {type Env,type Settings,extensionPath,paymentsConfigured} from "./env";
 import {visiblePhone} from "./phone";
 import {approvedServiceVoiceRecording} from "./phone-audio";
@@ -65,6 +66,7 @@ export class ServiceVoiceSession {
     let timeout:ReturnType<typeof setTimeout>|undefined;
     let heartbeat:ReturnType<typeof setInterval>|undefined;
     const synth=new BasicTranslator(this.env,this.s);
+    let microsoftKey=microsoftTranscriptionKey(this.env,"service");
     try{
       claimed=await progress.claimCall(this.start.callId,"service-faq",this.ownerId);
       if(this.abort.signal.aborted)return;
@@ -100,7 +102,25 @@ export class ServiceVoiceSession {
         this.busy=true;
         try{
           let heard:string;
-          try{heard=await whisperTurn(this.env.AI,upsample8kTo16k(utterance),this.abort.signal);asrFailures=0;}
+          try {
+            const signal=this.abort.signal, pcm=upsample8kTo16k(utterance);
+            let recognized:string|undefined;
+            if (microsoftKey) {
+              try {
+                const result=await transcribeMicrosoft(microsoftKey,wav(pcm,16000),"wav",signal,{language:"he"});
+                recognized=result.text;
+                await progress.logDiagnostic("service-faq",this.start.callId,"microsoft_transcription",{
+                  surface:"service",elapsed_ms:result.elapsedMs,has_speech:!!result.text,cost_usd:result.costUsd,
+                }).catch(()=>{});
+              } catch {
+                signal.throwIfAborted();
+                microsoftKey=undefined;
+                await progress.logDiagnostic("service-faq",this.start.callId,"microsoft_transcription_fallback",{surface:"service"}).catch(()=>{});
+              }
+            }
+            heard=recognized ?? await whisperTurn(this.env.AI,pcm,signal);
+            asrFailures=0;
+          }
           catch(error){
             // One slow or failed transcription asks the caller to repeat instead of ending the call.
             if(this.abort.signal.aborted||++asrFailures>=MAX_ASR_FAILURES)throw error;
