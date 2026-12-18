@@ -25,6 +25,7 @@ import { isSchoolVoiceEnvelope, schoolVoiceTierForCall, type SchoolVoiceSettings
 import { SCHOOL_DIRECT_MODEL, schoolDirectGeminiReply } from "./school-direct-gemini";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "./cascade";
 import { googleFallbackSpeech, whisperTurn, workersAiReply } from "./cascade-fallback";
+import { microsoftTranscriptionKey } from "./microsoft-transcription";
 import { coachMode, TranscriptCoach } from "./lesson-coach";
 import { pilotLog } from "./pbx-pilot-log";
 import { geminiKeyForCall, hasPaidReceipt } from "./gemini-key";
@@ -594,11 +595,17 @@ export class TutorSession {
         await this.runTasks([this.basicListen(allowance.intro ?? ""), this.pacedOutput(), this.watchdog()]);
       } else {
         if (this.abort.signal.aborted) return;
+        // Keep provider selection local to the normal Cascade teaching route.
+        if (this.cascadeConfig && !cascadePilot && !testChannel && !this.pilotBrowser && !this.offerCall && bot.role === "teacher") {
+          const key = microsoftTranscriptionKey(this.env, "lesson");
+          if (key) this.cascadeConfig = { ...this.cascadeConfig, microsoftTranscriptionKey: key };
+        }
         if (!this.cascadeConfig) {
           const selected = await geminiKeyForCall(this.env, this.callId, adCall);
           this.s = { ...this.s, geminiKey: selected.key };
           await this.latency("gemini_connect_started", { tier: selected.tier });
         } else await this.latency("cascade_connect_started", {
+          stt_provider: this.cascadeConfig.microsoftTranscriptionKey ? "microsoft" : "soniox",
           llm_provider: this.schoolDirectKey ? "gemini_direct" : "openrouter",
           llm_model: this.schoolDirectKey ? SCHOOL_DIRECT_MODEL : this.cascadeConfig.model,
           tuning: resolveTurnTuning(this.cascadeConfig.tuning),
@@ -608,7 +615,7 @@ export class TutorSession {
           temperature: this.cascadeConfig.temperature ?? this.controls.temperature,
           language_hints: this.cascadeConfig.languages ?? this.controls.transcription_language_codes,
         });
-        if (this.cascadeConfig) this.meter.useCascade();
+        if (this.cascadeConfig) this.meter.useCascade(this.cascadeConfig.microsoftTranscriptionKey ? "microsoft" : "soniox");
         const ai = this.makeVoiceEngine(this.artifact.setup_message);
         this.ai = ai;
         const playback = !this.portal && bot.role === "teacher" && !this.offerCall ? this.pacedOutput(!this.pilotBrowser) : undefined;
@@ -1070,6 +1077,8 @@ export class TutorSession {
         if (this.controls?.lesson) {
           await new LearningStore(this.env.DB).exposures(this.customerId, this.callId, this.controls.lesson.vocabulary, this.meter.transcript.filter(t => t.role === "tutor").map(t => t.text).join(" "));
         }
+      } else if (event.type === "microsoft_transcription") {
+        await this.latency("microsoft_transcription", { elapsed_ms: event.elapsed_ms, has_speech: event.has_speech }).catch(() => {});
       } else if (event.type === "usage") {
         this.meter.recordUsage(event.usage);
         if (this.cascadeConfig && typeof event.usage.cascade_input_tokens === "number") {

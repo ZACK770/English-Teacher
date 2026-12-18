@@ -23,14 +23,21 @@ export class SessionMeter {
   private cascade = false;
   private cascadeLlm = 0;
   private cascadeTts = 0;
+  private cascadeStt: number | null = null;
+  private cascadeSttProvider: "soniox" | "microsoft" = "soniox";
 
-  useCascade() { this.cascade = true; }
+  useCascade(provider: "soniox" | "microsoft" = "soniox") {
+    this.cascade = true;
+    this.cascadeSttProvider = provider;
+  }
 
   recordUsage(usage: Record<string, unknown>) {
     if (this.cascade) {
       const cost = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
       this.cascadeLlm += cost(usage.cascade_llm_usd);
       this.cascadeTts += cost(usage.cascade_tts_usd);
+      const stt = usage.cascade_stt_usd;
+      if (typeof stt === "number" && Number.isFinite(stt) && stt >= 0) this.cascadeStt = (this.cascadeStt ?? 0) + stt;
       this.inputText += number(usage.cascade_input_tokens);
       this.outputText += number(usage.cascade_output_tokens);
       return;
@@ -88,8 +95,9 @@ export class SessionMeter {
   }
 
   cascadeCosts() {
-    const sttEstimated = this.inputAudioBytes * 0.12 / (32000 * 3600);
-    return { stt_estimated_usd: sttEstimated, llm_reported_usd: this.cascadeLlm,
-      tts_estimated_usd: this.cascadeTts, total: sttEstimated + this.cascadeLlm + this.cascadeTts };
+    const sttEstimated = this.cascadeSttProvider === "soniox" ? this.inputAudioBytes * 0.12 / (32000 * 3600) : 0;
+    return { stt_provider: this.cascadeSttProvider, stt_estimated_usd: sttEstimated, stt_reported_usd: this.cascadeStt,
+      llm_reported_usd: this.cascadeLlm, tts_estimated_usd: this.cascadeTts,
+      total: sttEstimated + (this.cascadeStt ?? 0) + this.cascadeLlm + this.cascadeTts };
   }
 }

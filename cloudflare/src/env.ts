@@ -18,6 +18,8 @@ export interface Env {
   PBX_PILOT_SONIOX_KEY?: string;
   PBX_PILOT_OPENROUTER_KEY?: string;
   OPENROUTER_MANAGEMENT_API_KEY?: string;
+  OPENROUTER_TRANSCRIPTION_API_KEY?: string;
+  MICROSOFT_TRANSCRIPTION_MODE?: "off" | "service" | "all";
   SONIOX_ORG_API_KEY?: string;
   PROVIDER_BALANCE_ALERT_TO?: string;
   PBX_PILOT_INWORLD_KEY?: string;

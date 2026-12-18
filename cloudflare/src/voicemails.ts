@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { normalizedPhone } from "./business";
 import { type Env, HttpError, sha256Hex } from "./env";
+import { microsoftTranscriptionKey, transcribeMicrosoft } from "./microsoft-transcription";
 
 const MODEL = "@cf/openai/whisper-large-v3-turbo";
 const MAX_SECONDS = 60;
@@ -144,7 +145,8 @@ export async function processVoicemail(env: Env, id: string) {
     return;
   }
 
-  if (!env.AI) {
+  const microsoftKey = microsoftTranscriptionKey(env, "service");
+  if (!env.AI && !microsoftKey) {
     await env.DB.prepare(`UPDATE ivr_voicemails SET audio_ready=1,duration_seconds=?,status='transcription_failed' ${stillFetching}`)
       .bind(seconds, id, job.fetch_attempts).run();
     return;
@@ -166,12 +168,25 @@ export async function processVoicemail(env: Env, id: string) {
   let transcript: string | null = null;
   let status = "transcription_failed";
   try {
-    const result = await env.AI.run(MODEL, { audio: Buffer.from(audio).toString("base64"), task: "transcribe", language: "he", vad_filter: true });
-    if (typeof result.text === "string") {
-      transcript = result.text.trim().slice(0, 12_000) || null;
+    let text: string | undefined;
+    if (microsoftKey) {
+      try {
+        const result = await transcribeMicrosoft(microsoftKey, audio, "mp3", AbortSignal.timeout(10000), { language: "he", timeoutMs: 10000 });
+        text = result.text;
+        console.info("Voicemail Microsoft transcription", { elapsed_ms: result.elapsedMs, has_speech: !!text, cost_usd: result.costUsd });
+      } catch {
+        console.warn("Voicemail Microsoft transcription fallback");
+      }
+    }
+    if (text === undefined && env.AI) {
+      const result = await env.AI.run(MODEL, { audio: Buffer.from(audio).toString("base64"), task: "transcribe", language: "he", vad_filter: true });
+      text = result.text;
+    }
+    if (typeof text === "string") {
+      transcript = text.trim().slice(0, 12_000) || null;
       status = transcript ? "ready" : "no_speech";
     }
-  } catch { /* A billed attempt is never retried. */ }
+  } catch { /* Each provider is tried at most once per reserved job. */ }
   await env.DB.prepare("UPDATE ivr_voicemails SET status=?,transcript=? WHERE id=? AND status='transcribing'")
     .bind(status, transcript, id).run();
 }

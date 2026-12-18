@@ -192,9 +192,11 @@ async function withCallMix<T extends Row & { call_id: string }>(db: Env["DB"], c
     const hasLlmUsage = call.input_text_tokens > 0 || call.output_text_tokens > 0;
     return {
       ...call, engine,
+      ...(usage?.stt_provider === "microsoft" ? { stt_provider: "microsoft" as const } : {}),
       tts_provider: speech === "Google Standard" ? "google_standard" : speech === "Inworld" ? "inworld" : null,
       ai_cost_breakdown_usd: usage ? {
-        stt_estimated_usd: amount(usage.stt_estimated_usd),
+        stt_estimated_usd: usage.stt_provider === "microsoft" ? null : amount(usage.stt_estimated_usd),
+        ...(usage.stt_provider === "microsoft" ? { stt_reported_usd: amount(usage.stt_reported_usd) } : {}),
         llm_reported_usd: llmCost === 0 && !hasLlmUsage ? null : llmCost,
         tts_estimated_usd: amount(usage.tts_estimated_usd),
       } : null,

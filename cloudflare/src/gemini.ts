@@ -15,6 +15,7 @@ export type GeminiEvent =
   | { type: "turn_complete" }
   | { type: "tool_call"; calls: ToolCall[] }
   | { type: "usage"; usage: Record<string, unknown> }
+  | { type: "microsoft_transcription"; elapsed_ms: number; has_speech: boolean }
   | { type: "go_away"; detail: unknown }
   | { type: "cascade_rate_limited"; attempt: "primary" | "fallback"; upstreamReported: boolean }
   | { type: "cascade_unavailable"; since: number }
