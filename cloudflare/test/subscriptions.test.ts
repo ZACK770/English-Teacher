@@ -9,6 +9,7 @@ import { LearningStore, vocabularyCatalog } from "../src/learning";
 import { subscriptionApi } from "../src/subscription-api";
 import worker from "../src/index";
 import type { Env } from "../src/env";
+import { sha256Hex } from "../src/env";
 
 class SqlD1 {
   sql = new DatabaseSync(":memory:");
@@ -53,6 +54,23 @@ beforeEach(async () => {
 afterEach(() => { db.sql.close(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("subscription promises against production SQL", () => {
+  it("allows repeated unmetered teacher calls only from the designated primary number", async () => {
+    const phone = "0501111111";
+    db.sql.prepare("INSERT INTO console_settings(id,body) VALUES (?,?)")
+      .run("teacher-unmetered:" + await sha256Hex(phone), JSON.stringify({ customer_id: "owner" }));
+    const call = (id: string, caller = phone) => b.reserveCall("owner", "teacher", id, 900, "voice", false, caller);
+    expect((await call("alias", "0502222222")).mode).toBe("blocked");
+    expect((await b.reserveCall("owner", "teacher", "portal", 900)).mode).toBe("blocked");
+    expect((await b.reserveCall("owner", "teacher", "text", 900, "text", false, phone)).mode).toBe("blocked");
+    expect((await b.reserveCall("other", "teacher", "other", 900, "voice", false, phone)).mode).toBe("blocked");
+    expect(await call("first")).toEqual({ mode: "unrestricted", seconds: 900 });
+    expect((await call("parallel")).mode).toBe("busy");
+    await b.settleCall("first", 900);
+    date(addMonths(at, 1));
+    expect(await call("second")).toEqual({ mode: "unrestricted", seconds: 900 });
+    expect(receipts()).toHaveLength(0);
+  });
+
   async function createException() {
     await b.save("packages", { name: "פתיחה חריגה", product: "school", billing: "monthly", price_ils: 0, minutes: 300, validity_days: 30, active: false, phone_enabled: false, automated_purchase: false }, "school-exception");
     await store.create("owner", "school-exception", at, undefined, { id: "gift", priceAgorot: 0, monthlyMinutes: 300, termMonths: null });

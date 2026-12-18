@@ -279,7 +279,7 @@ export class BusinessStore {
       .bind(quotaMonth, api).run();
   }
 
-  async reserveCall(customerId: string, botId: string, callId: string, maxSeconds: number, channel: "voice" | "text" = "voice", qaPhoneTrial = false): Promise<Allowance> {
+  async reserveCall(customerId: string, botId: string, callId: string, maxSeconds: number, channel: "voice" | "text" = "voice", qaPhoneTrial = false, teacherPhone?: string | null): Promise<Allowance> {
     const policyRow = await this.record("policies", botId);
     const teacher = !policyRow && await this.db.prepare("SELECT 1 FROM bots WHERE id=? AND role='teacher'").bind(botId).first();
     const policy = AccessPolicySchema.parse(policyRow ?? (teacher ? SCHOOL_FREE_POLICY : {}));
@@ -289,8 +289,12 @@ export class BusinessStore {
     const busy = { seconds: 0, mode: "busy" };
     const blocked = { seconds: 0, mode: "blocked", extension: policy.blocked_extension };
     const paymentFailed = { seconds: 0, mode: "payment_failed", extension: QUOTA_EXTENSION_PATH };
+    const unmeteredTeacher = channel === "voice" && policy.product === "school" && teacherPhone &&
+      await this.db.prepare(`SELECT 1 FROM console_settings s JOIN customer_phones p ON p.phone=?
+        WHERE s.id=? AND p.customer_id=? AND json_extract(s.body,'$.customer_id')=p.customer_id`)
+        .bind(teacherPhone, "teacher-unmetered:" + await sha256Hex(teacherPhone), customerId).first();
     let cappedOfferReceipt: string | undefined;
-    if (policy.product === "school") {
+    if (policy.product === "school" && !unmeteredTeacher) {
       const { SubscriptionStore } = await import("./subscriptions");
       await new SubscriptionStore(this.db).renewDueException(customerId, now);
       const offer = await this.db.prepare(`SELECT r.id, ${receiptOnHold} AS held FROM sales_receipts r
@@ -312,7 +316,7 @@ export class BusinessStore {
         cappedOfferReceipt = offer.id;
       }
     }
-    if (!policy.enabled && !cappedOfferReceipt) {
+    if (unmeteredTeacher || (!policy.enabled && !cappedOfferReceipt)) {
       if ((teacher || policyRow) && policy.product === "school" && await this.schoolPaymentBlocked(customerId)) return paymentFailed;
       if ((teacher || policyRow) && policy.product === "school" && await this.isSchoolAccessSuspended(customerId, now)) return blocked;
       const allocation = await this.db.prepare(`
