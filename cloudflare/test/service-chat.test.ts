@@ -1,0 +1,91 @@
+import {afterEach, beforeEach, expect, it, vi} from "vitest";
+import type {Env} from "../src/env";
+import {ServiceChat} from "../src/service-chat";
+import {serviceGuide} from "../src/service-guide";
+import {acquireGeminiBudget} from "../src/gemini-budget";
+import {ServiceVoiceSession} from "../src/service-voice-session";
+import {serviceBlue} from "../src/service-blue";
+import {reserveBlue} from "../src/blue-slots";
+import {ProgressStore} from "../src/progress";
+import {BasicTranslator} from "../src/basic";
+import type {SchoolFaq} from "../src/school-faq";
+
+vi.mock("../src/gemini-budget", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/gemini-budget")>(),
+  acquireGeminiBudget:vi.fn(),
+}));
+vi.mock("../src/blue-slots",()=>({reserveBlue:vi.fn()}));
+vi.mock("../src/service-blue",()=>({serviceBlue:vi.fn()}));
+const env={GEMINI_API_KEY:"synthetic",SERVICE_BLUE_TTS:"on",SERVICE_CHAT:"on"} as Env;
+const faq:SchoolFaq={phoneCheckout:true,plans:[{name:"spoof",id:"school-step",billing:"monthly",price_ils:59,max_payments:1,minutes:180,validity_days:30}]};
+const release=vi.fn(async()=>{});
+const request=vi.fn();
+const result=(text:string)=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{thought:true,text:"internal"},{text}]}}],usageMetadata:{promptTokenCount:100,candidatesTokenCount:20}});
+const chat=(signal=new AbortController().signal)=>new ServiceChat(env,async()=>faq,signal);
+beforeEach(()=>{
+  vi.stubGlobal("fetch",request);
+  vi.mocked(acquireGeminiBudget).mockResolvedValue(release);
+});
+afterEach(()=>{vi.restoreAllMocks();vi.resetAllMocks();vi.unstubAllGlobals();});
+
+it("only includes public plans and verified promotions",()=>{
+  const guide=serviceGuide({...faq,plans:[...faq.plans,{...faq.plans[0],id:"private",price_ils:888}]});
+  expect(guide).toContain("סטארט");
+  expect(guide).not.toMatch(/spoof|888|25 שקלים/);
+  expect(serviceGuide({...faq,startIntroAvailable:true})).toContain("25 שקלים");
+  expect(serviceGuide({...faq,phoneCheckout:false})).not.toContain("שלוש בתפריט הראשי");
+});
+
+it("answers freely from the service sheet with bounded masked history and metering",async()=>{
+  const c=chat();
+  const answer="באיזה שלב נתקעתם?";
+  request.mockImplementation(async()=>result(answer));
+  for(let i=0;i<6;i++)expect(await c.respond("אני לא מסתדר 0501234567 me@example.com")).toEqual({text:answer});
+  const body=JSON.parse(request.mock.calls[5][1].body);
+  expect(body.contents).toHaveLength(7);
+  expect(body.systemInstruction.parts[0].text).toContain("ספיקול");
+  expect(JSON.stringify(body)).not.toMatch(/internal|0501234567|me@example|synthetic/);
+  expect(body.tools).toBeUndefined();
+  expect(vi.mocked(acquireGeminiBudget).mock.calls[0][1]()).toBeCloseTo(0.00033,7);
+  expect(release).toHaveBeenCalledTimes(6);
+});
+
+it("leaves service by voice even when budget is unavailable",async()=>{
+  expect((await chat().respond("חזרה לתפריט!")).returnTo).toBe("service");
+  expect((await chat().respond("חזרה לתפריט החבילות")).returnTo).toBe("sales");
+  expect(acquireGeminiBudget).not.toHaveBeenCalled();
+  vi.mocked(acquireGeminiBudget).mockRejectedValueOnce(Error());
+  expect((await chat().respond("אפשר הסבר?")).text).toContain("להשארת הודעה");
+  expect(request).not.toHaveBeenCalled();
+});
+it.each(["ביטלתי את המנוי","הפנייה נפתחה","נחזור אליכם","המנוי עולה 999 שקלים",""])("rejects an unsafe or empty response %s",async text=>{
+  request.mockResolvedValueOnce(result(text));
+  expect((await chat().respond("יש לי שאלה")).text).toContain("להשארת הודעה");
+  expect(release).toHaveBeenCalledOnce();
+});
+it("releases the budget on disconnect",async()=>{
+  const controller=new AbortController();
+  request.mockImplementationOnce(async()=>{controller.abort();throw Error();});
+  await expect(chat(controller.signal).respond("שלום")).rejects.toThrow();
+  expect(release).toHaveBeenCalledOnce();
+});
+it.each([["service",true],["service",false],["sales",true]] as const)("isolates %s and pins off after failure or slot denial (slot %s)",async(source,slot)=>{
+  vi.mocked(serviceBlue).mockResolvedValue(null);
+  vi.mocked(reserveBlue).mockResolvedValue(slot);
+  vi.spyOn(ProgressStore.prototype,"claimCall").mockResolvedValue(true);
+  vi.spyOn(ProgressStore.prototype,"releaseCall").mockResolvedValue();
+  const speak=vi.spyOn(BasicTranslator.prototype,"speak").mockResolvedValue(new Uint8Array(320));
+  const socket={send:vi.fn(),close:vi.fn()} as unknown as WebSocket;
+  const config={...env,AI:{run:vi.fn(async()=>({text:"חזרה לתפריט"}))}} as unknown as Env;
+  const session=new ServiceVoiceSession(socket,config,{} as never,"synthetic",{callId:"fake",caller:""} as never,{source,base:"/"} as never);
+  const run=session.run("",null,true);
+  await vi.waitFor(()=>expect(speak).toHaveBeenCalledOnce());
+  await new Promise(resolve=>setTimeout(resolve,40));
+  session.receive(new Int16Array(3200).fill(2000).buffer);
+  session.receive(new Uint8Array(12800).buffer);
+  await run;
+  expect(reserveBlue).toHaveBeenCalledTimes(source==="service"?1:0);
+  expect(serviceBlue).toHaveBeenCalledTimes(source==="service"&&slot?1:0);
+  expect(speak).toHaveBeenCalledTimes(2);
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({type:"transfer_extension",target:source==="service"?"/4":"/3"}));
+});

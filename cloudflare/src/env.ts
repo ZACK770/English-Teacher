@@ -2,6 +2,10 @@ import type { TurnTuning } from "./turn-tuning";
 export type PilotInterruption = "legacy" | "observe" | "adaptive" | "adaptive_clear";
 
 export interface Env {
+  BLUE_TTS_URL?: string;
+  BLUE_TTS_TOKEN?: string;
+  SERVICE_BLUE_TTS?: "off" | "on";
+  SERVICE_CHAT?: "off" | "on";
   YIDDISH_TOOLS_API_KEY?: string;
   YIDDISH_CHANNEL_TOKEN?: string;
   YIDDISH_CHANNELS?: DurableObjectNamespace;

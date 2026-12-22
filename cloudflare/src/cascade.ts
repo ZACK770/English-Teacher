@@ -1,3 +1,4 @@
+import { streamSchoolBlue, type SchoolBlue } from "./school-blue";
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
 import { fluentDeliverySystem, learnerLedTopicSystem, repeatedSchoolGreeting } from "./english-delivery";
@@ -22,6 +23,7 @@ import type { GeminiPart, SchoolDirectInput } from "./school-direct-gemini";
 
 type Message = Record<string, unknown>;
 export type CascadeConfig = {
+  blue?: SchoolBlue;
   sonioxKey: string;
   microsoftTranscriptionKey?: string;
   openrouterKey: string;
@@ -59,7 +61,7 @@ type CascadeFallback = {
   reply?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
   transcribe?: (pcm: Uint8Array, signal: AbortSignal) => Promise<string>;
   speak?: (text: string, signal: AbortSignal, voice?: string) => Promise<Uint8Array>;
-  report: (provider: "soniox" | "inworld" | "whisper" | "google" | "microsoft", reason: string) => void;
+  report: (provider: "blue" | "soniox" | "inworld" | "whisper" | "google" | "microsoft", reason: string) => void;
 };
 
 // Acoustic evidence alone needs sustained sound; recognized speech may interrupt sooner.
@@ -125,6 +127,16 @@ async function* lines(response: Response): AsyncGenerator<string> {
 
 /** A fixed notice spoken independently of the failed conversation model/STT. */
 export async function synthesizeCascadeNotice(config: CascadeConfig, text: string, request: typeof fetch = fetch): Promise<{ pcm24k: Uint8Array; cost: number }> {
+  if (config.blue && !config.blue.failed) {
+    const chunks: Uint8Array[] = [];
+    try {
+      await streamSchoolBlue(request, config.blue, text, AbortSignal.timeout(7000), pcm => chunks.push(pcm));
+      return { pcm24k: concat(chunks), cost: 0 };
+    } catch {
+      // Nothing has played yet. Retry the entire notice through Inworld.
+      config.blue.failed = true;
+    }
+  }
   const signal = AbortSignal.timeout(7000);
   if(config.speech==="soniox"){
     const pcm24k=await synthesizeSonioxMixed(request,config.sonioxKey,config.voice,text,signal,config.speed);
@@ -981,6 +993,23 @@ export class CascadeLive {
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
       this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     };
+    const blue = this.config.blue;
+    if (blue && !blue.failed && this.speechFallbackIndex === null) {
+      let sent = false;
+      try {
+        await streamSchoolBlue(this.request, blue, text, signal, pcm => {
+          sent = true;
+          emitAudio(pcm);
+        });
+        return;
+      } catch {
+        if (signal.aborted) return;
+        blue.failed = true;
+        this.fallback?.report("blue", sent ? "blue_partial" : "blue_to_inworld");
+        // Never replay an audible prefix. Resume on Inworld next turn.
+        if (sent) return;
+      }
+    }
     const configured = this.config.fallbackVoices;
     const voices = configured?.filter(v => (this.config.speech==="soniox"?v.provider!=="soniox"||v.voice!==this.config.voice:!this.config.googleKey||v.provider!=="google"||v.voice!==this.config.voice));
     const legacy = configured === undefined && !this.config.googleKey ? this.fallback?.speak : undefined;

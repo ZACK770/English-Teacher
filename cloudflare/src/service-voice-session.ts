@@ -1,3 +1,6 @@
+import {reserveBlue} from "./blue-slots";
+import {ServiceChat} from "./service-chat";
+import {serviceBlue} from "./service-blue";
 import { monthlyGrantResetEnabled } from "./subscriptions";
 import {AsyncQueue,sleep} from "./async";
 import {concat,FRAME_BYTES,FRAME_MS,meanSquare,upsample8kTo16k,wav} from "./audio";
@@ -32,6 +35,7 @@ export class ServiceVoiceSession {
   private input=new AsyncQueue<Uint8Array>(v=>v.byteLength);
   private disconnected=false;
   private busy=false;
+  private blueEnabled=false;
   constructor(private socket:WebSocket,private env:Env,private s:Settings,private ownerId:string,
     private start:StartFrame,private admission:ServiceVoiceAdmission){}
   receive(data:string|ArrayBuffer){
@@ -49,7 +53,13 @@ export class ServiceVoiceSession {
   private async speak(synth:BasicTranslator,text:string){
     this.busy=true;
     try{
-      const pcm=await approvedServiceVoiceRecording(text,this.env).catch(()=>null) ?? await synth.speak(text,"he-IL","Standard-B");
+      let pcm=await approvedServiceVoiceRecording(text,this.env).catch(()=>null);
+      if(!pcm&&this.blueEnabled){
+        pcm=await serviceBlue(text,this.env,this.abort.signal);
+        if(!pcm)this.blueEnabled=false;
+      }
+      this.abort.signal.throwIfAborted();
+      pcm??=await synth.speak(text,"he-IL","Standard-B");
       this.abort.signal.throwIfAborted();
       for(let offset=0;offset<pcm.length;offset+=FRAME_BYTES){
         const frame=new Uint8Array(FRAME_BYTES);frame.set(pcm.subarray(offset,offset+FRAME_BYTES));
@@ -73,15 +83,22 @@ export class ServiceVoiceSession {
       if(!claimed||!this.env.AI)throw new Error("service_unavailable");
       timeout=setTimeout(()=>this.stop("service_time_limit"),SERVICE_VOICE_MAX_MS);
       heartbeat=setInterval(()=>{void progress.renewCall(this.start.callId,this.ownerId).then(ok=>{if(!ok)this.stop("service_lease_lost");}).catch(()=>this.stop("service_lease_failed"));},5000);
+      if(target==="service"&&this.env.SERVICE_BLUE_TTS==="on"){
+        this.blueEnabled=await reserveBlue(this.env,this.start.callId,this.ownerId).catch(()=>false);
+        this.abort.signal.throwIfAborted();
+      }
       const intakeOwner = { customerId:this.admission.customerId, callId:this.start.callId };
-      const conversation=new ServiceVoiceConversation(async()=>{
+      const loadFaq=async()=>{
         const [packages, availability, monthlyGrantReset] = await Promise.all([
           b.list("packages").catch(() => []),
           startIntroAvailability(this.env.DB, this.admission.customerId).catch(() => ({available:false})),
           monthlyGrantResetEnabled(this.env.DB).catch(() => false),
         ]);
         return { ...schoolFaqCatalog(packages, paymentsConfigured(this.env), availability.available), monthlyGrantReset };
-      }, input => recordServiceIntake(this.env.DB, {...input,...intakeOwner}), visiblePhone(this.start.caller) ?? "", target,
+      };
+      const conversation=target==="service"&&this.env.SERVICE_CHAT==="on"
+        ? new ServiceChat(this.env,loadFaq,this.abort.signal)
+        : new ServiceVoiceConversation(loadFaq, input => recordServiceIntake(this.env.DB, {...input,...intakeOwner}), visiblePhone(this.start.caller) ?? "", target,
         makeServiceSemanticFallback(this.env.AI, this.abort.signal),
         async () => (await withdrawServiceCallback(this.env.DB, intakeOwner)).withdrawn,
         async () => (await withdrawServiceCancellation(this.env.DB, intakeOwner)).withdrawn);

@@ -1,12 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { servicePolicyReply } from "../src/service-policy-faq";
 import { schoolFaqCatalog } from "../src/school-faq";
+import { ServiceVoiceConversation } from "../src/service-voice-conversation";
 
 const catalog = (minutes = 180, available = false) => schoolFaqCatalog([
   { id: "school-step", product: "school", active: true, phone_enabled: true, billing: "monthly", price_ils: 59, minutes, monthly_minutes: minutes, validity_days: 30 }
 ], true, available);
 
 describe("spoken service policy", () => {
+  it("answers lesson entry questions directly without opening a service case", async () => {
+    const service = new ServiceVoiceConversation(async () => catalog(), async () => {
+      throw new Error("Unexpected service case");
+    }, "", "service");
+    for (const question of ["איך מתחילים שיעור באנגלית?", "איך אפשר להתחיל שיעור אנגלית?", "שלום, איך אני מתחילה שיעור?"]) {
+      expect(await service.respond(question)).toEqual({ text: "בתפריט הראשי של ספיקול הקישו אחת לשיעור אנגלית." });
+    }
+    expect(servicePolicyReply("איך מתחילים שיעור בצרפתית?", catalog())).toBeUndefined();
+    expect(servicePolicyReply("איך מתחילים שיעור וכמה דקות נשארו לי?", catalog())).toContain("המנוי האישי");
+  });
   it("recognizes paraphrases, including a negative, without performing any account action", () => {
     for (const question of ["אם לא ניצלתי את כל הזמן, הוא נשאר לי לחודש שאחרי?", "הדקות נגררות קדימה?", "היתרה לא מצטברת?"]) {
       expect(servicePolicyReply(question, catalog())).toContain("לבדוק את תוקף הדקות");
