@@ -117,3 +117,13 @@ it("uses local Daniel even for the recorded welcome while capacity is reserved",
   expect(synth.speak).not.toHaveBeenCalled();
   expect(socket.send).toHaveBeenCalledOnce();
 });
+
+it("uses the verified catalog for direct pricing comparisons before generation",async()=>{
+ const c=chat();
+ const result=await c.respond("מה החבילה הכי זולה?");
+ expect(result.text).toContain("סטארט");
+ expect(result.text).toContain("59");
+ expect(result.text).not.toContain("spoof");
+ expect(c.route).toBe("catalog");
+ expect(request).not.toHaveBeenCalled();
+});

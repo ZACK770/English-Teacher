@@ -1,7 +1,7 @@
 import {servicePolicyReply} from "./service-policy-faq";
 import type {Env} from "./env";
 import {acquireGeminiBudget} from "./gemini-budget";
-import type {SchoolFaq} from "./school-faq";
+import {schoolPlanComparison, type SchoolFaq} from "./school-faq";
 import {serviceGuide} from "./service-guide";
 import type {ServiceTurn} from "./service-voice-conversation";
 
@@ -61,6 +61,8 @@ export class ServiceChat {
         this.history=[...this.history.slice(-4),user,{role:"model" as const,parts:[{text:answer}]}];
         return {text:answer};
       };
+      const comparison=schoolPlanComparison(text,faq);
+      if(comparison){this.route="catalog";return remember(comparison.text);}
       const backup=async(reason:string)=>{
         this.parent.throwIfAborted();
         this.backupOnly=true;

@@ -305,3 +305,18 @@ it("requires a fresh same-caller menu transition for each shared lesson stream",
   db.sql.exec("UPDATE console_records SET body=json_set(body,'$.expires',0) WHERE kind='tutor-admission'");
   expect(await consumeTutorAdmission(env, frame)).toBe(false);
 });
+
+it("answers real sales comparison and lowest price questions without opening a case",async()=>{
+ const save=vi.fn();
+ const c=new ServiceVoiceConversation(faq,save,phone,"sales");
+ const all=(await c.respond("מה ההבדל בין החבילות?")).text;
+ expect(all).toContain("מתחדשים");
+ expect(all).toContain("1,490");
+ expect(all).toContain("בסך הכול");
+ const low=(await c.respond("מה החבילה הכי זולה?")).text;
+ for(const word of ["סטארט","25","59","180","מתחדש"])expect(low).toContain(word);
+ expect((await c.respond("וכמה דקות?")).text).toContain("180");
+ const standard=new ServiceVoiceConversation(async()=>schoolFaqCatalog(rows,true,false),save,phone,"sales");
+ expect((await standard.respond("מה החבילה הכי זולה")).text).not.toContain("25");
+ expect(save).not.toHaveBeenCalled();
+});

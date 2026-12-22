@@ -77,7 +77,8 @@ describe("compact application instruction contracts", () => {
     expect(system).toContain("Do not provide the off-topic answer before redirecting");
     expect(system).toContain("This service is exclusively an English school");
     expect(system).toContain("A question written or spoken in English is not automatically a language exercise");
-    expect(system).toContain('"אני כאן רק כדי לתרגל אנגלית", then ask a neutral, level-appropriate question in English');
+    expect(system).not.toContain("אני כאן רק כדי לתרגל אנגלית");
+    expect(system).toContain("without a stock refusal");
     expect(buildSystemInstruction(controlsFromSettings(true), "")).toContain("This service is exclusively an English school");
     expect(Object.keys(buildSetupPayload(controls, system, "teacher", s).setup.tools[0])).toEqual(["functionDeclarations"]);
   });

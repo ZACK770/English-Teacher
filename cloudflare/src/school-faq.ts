@@ -75,6 +75,8 @@ export function schoolFaqReply(text: string, faq: SchoolFaq): string | undefined
   const t = normalized(text);
   if (!t || /(?:איך (?:אומרים|כותבים|מתרגמים)|מה (?:התרגום|הפירוש)|תרגם|תגיד באנגלית|\bhow (?:do (?:you|i) say|to say)|\btranslate\b|\bwhat does .* mean\b)/.test(t)) return;
   if (/(?:שלח(?:י|ו)? (?:לי )?(?:קישור|לינק)|(?:קישור|לינק) (?:לתשלום|להצטרפות)|\b(?:send|text|email) (?:me )?(?:a |the )?(?:payment )?link\b)/.test(t)) return;
+  const comparison = schoolPlanComparison(text,faq);
+  if (comparison) return comparison.text;
   const namedId = Object.keys(publicNames).find(id => publicNames[id].test(t));
   const namedHebrew = /(?:סטארט|סטרט|סמול טוק|סמולטוק|פרו|מקס|מאסטר|מסטר|תוספת (?:זמן|דקות))/.test(t);
   const service = /(?:ספיקול|ספיקולל|ספיקואל|מנוי|מינוי|השירות|לשירות|לימוד(?:י| )? אנגלית|שיעור(?:י|ים)? אנגלית|(?:^| )לחבילה(?: |$)|החבילה|המסלול|המסלולים|\bspeak(?:call|ool)\b|\b(?:subscription|membership)\b|\benglish lessons\b|\bschool plans\b)/.test(t);
@@ -111,4 +113,28 @@ export function schoolFaqReply(text: string, faq: SchoolFaq): string | undefined
     : plan.duration_months ? "אפשר לשלם עד " + (plan.max_payments ?? 1) + " תשלומים באשראי, בלי חיוב חודשי מתחדש." : "זו רכישה ללא מנוי מתחדש.";
   const included = details ? " כולל עד " + monthlyAllowance(plan) + " דקות" + (plan.billing === "monthly" || plan.duration_months ? " בחודש." : " ל-" + plan.validity_days + " ימים.") : "";
   return plan.name + " עולה " + schoolPlanPrice(plan) + "." + included + " " + renewal + (plan.id === "school-step" && verifiedStartIntro(faq) ? " " + verifiedStartIntro(faq) : "");
+}
+
+// Only direct catalog questions. Do not infer personal charges or start checkout.
+export function schoolPlanComparison(raw: string, faq: SchoolFaq): {text:string; plan?:string} | undefined {
+  const t = normalized(raw);
+  const cheapest = /^(?:ו?מה(?:י|ו)? |ו?איזו? |ו?איזה |ו?כמה עולה )?(?:ה?חבילה|ה?מסלול|ה?מנוי) (?:הכי זול|הזול ביותר)(?:ה)?(?: שיש| שלכם| אצלכם)?$/.test(t)
+    || /^(?:מה|מהי|איזו) החבילה הזולה ביותר$/.test(t);
+  const compare = /^(?:ו?מה (?:ההבדל|ההבדלים) בין (?:החבילות|המסלולים|המנויים)|(?:תשווה לי|אפשר להשוות) בין החבילות)(?: שלכם| אצלכם)?$/.test(t);
+  if (!cheapest && !compare) return;
+  faq = schoolFaqCatalog(faq.plans.map(plan => ({active:true,product:"school",...plan})), faq.phoneCheckout, faq.startIntroAvailable);
+  const monthly = faq.plans.filter(p => p.billing === "monthly" && p.id !== "school-topup").sort((a,b)=>a.price_ils-b.price_ils);
+  if (!monthly.length) return {text:"אין לי כרגע מחיר חודשי מאומת. אפשר לברר בשירות הלקוחות."};
+  if (cheapest) {
+    const p = monthly[0];
+    const intro = p.id === "school-step" && verifiedStartIntro(faq);
+    return {plan:p.name,text:"בין המנויים החודשיים, המחיר הרגיל הנמוך ביותר הוא של " + p.name + ". " +
+      (intro || schoolPlanPrice(p) + " עבור עד " + monthlyAllowance(p) + " דקות בחודש.") +
+      " המנוי מתחדש אוטומטית וניתן לבטל בכל עת."};
+  }
+  const fixed = faq.plans.filter(p=>p.billing==="one_time" && p.duration_months);
+  const rates = monthly.map(p=>p.name + " ב-" + amount(p.price_ils) + " שקלים לעד " + monthlyAllowance(p) + " דקות").join(", ");
+  const totals = fixed.map(p=>p.name + " עולה " + schoolPlanPrice(p) + ", עם עד " + monthlyAllowance(p) + " דקות בחודש.").join(" ");
+  return {text:"המנויים מתחדשים כל חודש וניתנים לביטול בכל עת. במחיר רגיל, " + rates + "." +
+    (totals ? " ברכישה מראש ללא חידוש אוטומטי, " + totals : "")};
 }

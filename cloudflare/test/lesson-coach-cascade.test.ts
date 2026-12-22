@@ -50,6 +50,38 @@ function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }
   return { engine, modelRequests, requests, spoken, input, complete };
 }
 describe("pre-generation hook in the actual CascadeLive engine", () => {
+  it("repairs anonymized short caller turns without repeating the old refusal in audio, transcript or history",async()=>{
+    const f=fixture(undefined,undefined,plan,["אני כאן רק כדי ","לתרגל אנגלית. ","What do you like to eat?"],true,true);
+    await f.engine.connect();
+    try {
+      for (const input of ["הלו","הלו","אני לא מבין","hello","תדבר בעברית","דבר באנגלית","מה זה ספיקול?"]) {
+        f.input(input);
+        const events=await f.complete();
+        expect(JSON.stringify(events.filter(e=>e.type==="transcript" && e.role==="tutor"))).not.toContain("כדי לתרגל אנגלית");
+      }
+      const audio=f.spoken.join(" ");
+      expect(audio).toContain("שומעים אותי");
+      expect(audio).toContain("עוצמת השמע");
+      expect(audio).toContain("איזו מילה");
+      expect(audio).toContain("How are you");
+      expect(audio).toContain("נסביר בעברית");
+      expect(audio).toContain("What would you like to practice");
+      expect(audio).toContain("ספיקול הוא קו");
+      expect(audio).not.toMatch(/כדי לתרגל אנגלית|What do you like to eat/);
+      expect(JSON.stringify(f.modelRequests)).not.toContain("כדי לתרגל אנגלית");
+      expect(f.modelRequests.at(-1).messages).toContainEqual({role:"user",content:"תדבר בעברית"});
+    } finally { f.engine.close(); }
+  });
+  it("uses different safe exercises when a provider keeps returning the retired script", async()=>{
+    const f=fixture(undefined,undefined,plan,"אני כאן רק כדי לתרגל אנגלית.",true,true);
+    await f.engine.connect();
+    try {
+      for(const input of ["אה","כן","לא"]) { f.input(input); await f.complete(); }
+      expect(f.spoken).toHaveLength(3);
+      expect(new Set(f.spoken).size).toBe(3);
+      expect(f.spoken.join(" ")).not.toContain("כדי לתרגל אנגלית");
+    } finally { f.engine.close(); }
+  });
   it("answers verified actual service pricing without LLM, payment tool, or coach grade", async()=>{
     const f=fixture("active",undefined,plan,"What do you like to eat?",true,true,schoolFaqCatalog(PRICING_PACKAGES,true));
     await f.engine.connect();
