@@ -630,6 +630,8 @@ describe("CRM subscription access", () => {
     await progress.logLatency("teacher1", "google", "cascade_usage", 3, 1, { stt_estimated_usd: 0.003, llm_reported_usd: 0.002, tts_estimated_usd: 0.004 });
     await progress.logLatency("teacher1", "inworld", "session_started", 0, 0, { speech: "Inworld" });
     await progress.logLatency("teacher1", "inworld", "cascade_usage", 2, 2, { llm_reported_usd: 0, tts_estimated_usd: "missing" });
+    await progress.logLatency("teacher1", "short-cascade", "school_voice_selected", 1, 1, { speech:"BlueV3" });
+    await progress.logLatency("teacher1", "short-cascade", "cascade_connect_started", 1, 1, { llm_provider:"gemini_direct",llm_model:"gemini-3.5-flash" });
     await progress.logLatency("teacher1", "short-cascade", "cascade_usage", 2, 2, { stt_estimated_usd: 0.009, llm_reported_usd: 0, tts_estimated_usd: 0 });
     const day = now.slice(0, 10);
     const report = await (await request(`calls?from=${day}&to=${day}`)).json() as any;
@@ -640,7 +642,7 @@ describe("CRM subscription access", () => {
           ai_cost_breakdown_usd: { stt_estimated_usd: 0.003, llm_reported_usd: 0.002, tts_estimated_usd: 0.004 } },
         inworld: { engine: "cascade", tts_provider: "inworld",
           ai_cost_breakdown_usd: { stt_estimated_usd: null, llm_reported_usd: 0, tts_estimated_usd: null } },
-        "short-cascade": { engine: "cascade", ai_cost_usd: 0.009,
+        "short-cascade": { engine: "cascade", tts_provider:"blue", llm_provider:"gemini_direct",llm_model:"gemini-3.5-flash", ai_cost_usd: 0.009,
           ai_cost_breakdown_usd: { stt_estimated_usd: 0.009, llm_reported_usd: null, tts_estimated_usd: 0 } },
         legacy: { engine: "cascade", tts_provider: null, ai_cost_breakdown_usd: null },
         live: { engine: "gemini_live", tts_provider: null, ai_cost_breakdown_usd: null },

@@ -209,3 +209,14 @@ describe("CRM call review tab", () => {
     expect(html).toContain("שניות ניווט, לא זמן לחיוב");
   });
 });
+
+it("separates Gemini API spend from local speech and backup estimates", () => {
+  const call = {engine:"cascade",llm_provider:"openrouter",llm_model:"google/gemini-3-flash-preview",
+    tts_provider:"blue_inworld", ai_cost_usd:0.08524305, ai_cost_breakdown_usd:{
+    llm_reported_usd:0.06643305,stt_estimated_usd:0.00651,tts_estimated_usd:0.0123}};
+  const html = renderToStaticMarkup(createElement(CrmAiCostDetails,{call}));
+  for (const label of ["Gemini 3 flash preview","דיווח API","$0.06643305","$0.08524305","גיבוי Inworld","Soniox"]) expect(html).toContain(label);
+  const direct = renderToStaticMarkup(createElement(CrmAiCostDetails,{call:{...call,llm_provider:"gemini_direct",tts_provider:"blue"}}));
+  expect(direct).not.toContain("OpenRouter");
+  expect(direct).toContain("אומדן לפי שימוש");
+});

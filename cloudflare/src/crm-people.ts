@@ -177,27 +177,39 @@ async function withCallMix<T extends Row & { call_id: string }>(db: Env["DB"], c
       (SELECT e.details_json FROM latency_events e WHERE e.call_id=ids.value
         AND e.event_name='cascade_usage' ORDER BY e.id DESC LIMIT 1) AS usage_json,
       (SELECT e.details_json FROM latency_events e WHERE e.call_id=ids.value
-        AND e.event_name IN ('school_voice_selected','session_started') ORDER BY e.id DESC LIMIT 1) AS voice_json
+        AND e.event_name IN ('school_voice_selected','session_started') ORDER BY (e.event_name='school_voice_selected') DESC,e.id DESC LIMIT 1) AS voice_json,
+      (SELECT e.details_json FROM latency_events e WHERE e.call_id=ids.value
+        AND e.event_name='cascade_connect_started' ORDER BY e.id DESC LIMIT 1) AS connect_json,
+      EXISTS(SELECT 1 FROM latency_events e WHERE e.call_id=ids.value
+        AND e.event_name='cascade_speech_recovery' AND json_valid(e.details_json)
+        AND json_extract(e.details_json,'$.reason') IN ('blue_partial','blue_to_inworld')) AS blue_failed
     FROM json_each(?) ids
-  `).bind(JSON.stringify(cascadeIds)).all<{ call_id: string; usage_json: string | null; voice_json: string | null }>()).results : [];
+  `).bind(JSON.stringify(cascadeIds)).all<{ call_id: string; usage_json: string | null; voice_json: string | null; connect_json: string | null; blue_failed: number }>()).results : [];
   const byCall = new Map(events.map(event => [event.call_id, event]));
   const amount = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
   return calls.map(call => {
     const event = byCall.get(call.call_id);
     const engine = call.cost_basis === cascadeBasis ? "cascade" : call.cost_basis === "gemini_usage_metadata" ||
       /^models\/gemini-.*(?:-live\b|-native-audio\b)/.test(call.model ?? "") ? "gemini_live" : "unknown";
-    const speech = parse(event?.voice_json)?.speech;
+    const voice = parse(event?.voice_json);
+    const speech = voice?.speech;
+    const connection = parse(event?.connect_json);
+    const model = connection?.llm_model || voice?.model || call.model;
     const usage = parse(event?.usage_json, null);
     const llmCost = amount(usage?.llm_reported_usd);
     const hasLlmUsage = call.input_text_tokens > 0 || call.output_text_tokens > 0;
     return {
       ...call, engine,
       ...(usage?.stt_provider === "microsoft" ? { stt_provider: "microsoft" as const } : {}),
-      tts_provider: speech === "Google Standard" ? "google_standard" : speech === "Inworld" ? "inworld" : null,
+      llm_model: typeof model === "string" ? model : null,
+      llm_provider: ["gemini_direct","openrouter"].includes(connection?.llm_provider) ? connection.llm_provider : null,
+      llm_partial: !!usage?.llm_partial,
+      tts_provider: speech === "BlueV3" ? (event?.blue_failed || amount(usage?.tts_estimated_usd) ? "blue_inworld" : "blue")
+        : speech === "Soniox" ? "soniox" : speech === "Google Standard" ? "google_standard" : speech === "Inworld" ? "inworld" : null,
       ai_cost_breakdown_usd: usage ? {
         stt_estimated_usd: usage.stt_provider === "microsoft" ? null : amount(usage.stt_estimated_usd),
         ...(usage.stt_provider === "microsoft" ? { stt_reported_usd: amount(usage.stt_reported_usd) } : {}),
-        llm_reported_usd: llmCost === 0 && !hasLlmUsage ? null : llmCost,
+        llm_reported_usd: llmCost === 0 && (!hasLlmUsage || usage?.llm_partial) ? null : llmCost,
         tts_estimated_usd: amount(usage.tts_estimated_usd),
       } : null,
     };
