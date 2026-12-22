@@ -8,6 +8,7 @@ import { type Env, bearer, secureEqual, settings, HttpError } from "./env";
 import { ingestEvent } from "./analytics";
 import { dispatchPracticeReminders } from "./practice-reminders";
 import { handleCallback } from "./pbx";
+import { auditIvrRoutes } from "./ivr-route-audit";
 import { handleAdmin, handlePortal, handleStatic, publicNarration } from "./api";
 import { handleWebhook } from "./payments";
 import { listKevas, syncKevas } from "./keva-sync";
@@ -268,6 +269,7 @@ export default {
       return;
     }
     if (controller.cron !== "*/10 * * * *") return;
+    ctx.waitUntil(auditIvrRoutes(env).catch(() => undefined));
     ctx.waitUntil(new SubscriptionStore(env.DB, env).tick().catch(() => undefined));
     ctx.waitUntil(processMenuPreviewQueue(env).catch(() => console.warn("Menu narration preview job failed")));
     ctx.waitUntil(processBuyerQuoteAudioWarmQueue(env).catch(() => console.warn("Buyer quote audio warm job failed")));

@@ -6,6 +6,7 @@ import { SubscriptionStore } from "./subscriptions";
 import type { IVRResponse } from "./pbx";
 
 const CONFIRM = "לאישור ביטול המנוי הקישו 1, לחזרה הקישו 0";
+const RETRY = "לא הצלחנו להשלים את ביטול כל המנויים. לא התקבל אישור סופי להפסקת כל החיובים. לניסיון נוסף הקישו 1. לחזרה לשירות לקוחות הקישו 0.";
 const SUCCESS = "ביטול המנוי הושלם. החיובים העתידיים עבור המנויים שבוטלו יופסקו. הגישה לתקופה שכבר שולמה תישמר. לחזרה לשירות לקוחות הקישו 0.";
 const PREPAID = "המסלול שלכם הוא קורס ששולם מראש או בתשלומים, ואינו מנוי חודשי לביטול כאן. לבירור מול שירות הלקוחות הקישו 0.";
 const MONTHLY_KEVA = `p.billing='monthly' AND s.term_months IS NULL AND EXISTS(
@@ -14,7 +15,7 @@ const prompt = (text: string, keys = "0,1"): IVRResponse => ({
   type: "simpleMenu", name: "isaacCancelSubscription", enabledKeys: keys, times: 2, timeout: 10,
   errorReturn: "ERROR", post: true, files: [{ text }],
 });
-type Cancellation = { scope: string; customer_id: string; phone: string; ids: string[]; completed: string[]; state: "pending" | "done" | "empty" | "back" | "prepaid"; description: string };
+type Cancellation = { scope: string; customer_id: string; phone: string; ids: string[]; completed: string[]; state: "pending" | "retry" | "done" | "empty" | "back" | "prepaid"; description: string };
 
 export async function subscriptionCancellationResponse(
   b: BusinessStore, env: Env, base: string, params: Record<string, string>, customerId: string,
@@ -28,19 +29,20 @@ export async function subscriptionCancellationResponse(
     type: "goTo", goTo: extensionPath(base, "/3"),
     removeParams: ["isaacSalesService", "isaacCancelSubscription"],
   });
+  const toService = (): IVRResponse => ({ type: "goTo", goTo: extensionPath(base, "/4"), removeParams: ["isaacSinglePackage", "isaacSalesService", "isaacCancelSubscription"] });
   const respond = async (): Promise<IVRResponse> => {
     if (params.PBXcallStatus === "HANGUP") return { type: "hangup" };
     const phone = visiblePhone(params.PBXphone ?? "");
     if (!phone || await b.customerForPhone(phone) !== customerId) {
-      return choice === "0" || choice === "ERROR" ? back() : prompt("לא נמצא מנוי פעיל על שם המתקשר. לחזרה לשירות לקוחות הקישו 0.", "0");
+      return choice === "0" ? toService() : choice === "ERROR" ? back() : prompt("לא נמצא מנוי פעיל על שם המתקשר. לחזרה לשירות לקוחות הקישו 0.", "0");
     }
     let saved = await b.loadContext(key) as Partial<Cancellation>;
     if (choice === "0" || choice === "ERROR") {
-      const prepaid = saved.state === "prepaid";
+      const service = saved.state === "prepaid" || (choice === "0" && ["done", "empty", "retry"].includes(saved.state ?? ""));
       await b.saveContext(key, { state: "back" });
-      return prepaid ? { type: "goTo", goTo: extensionPath(base, "/4"), removeParams: ["isaacSinglePackage", "isaacSalesService", "isaacCancelSubscription"] } : back();
+      return service ? toService() : back();
     }
-    if (saved.scope !== "monthly-keva" || saved.customer_id !== customerId || saved.phone !== phone || !["pending", "done", "empty", "prepaid"].includes(saved.state ?? "")) {
+    if (saved.scope !== "monthly-keva" || saved.customer_id !== customerId || saved.phone !== phone || !["pending", "retry", "done", "empty", "prepaid"].includes(saved.state ?? "")) {
       const { results } = await b.db.prepare(`SELECT s.id,p.name FROM subscriptions s JOIN plans p ON p.id=s.plan_id
         WHERE s.customer_id=? AND p.product='school' AND s.status IN ('active','paused','past_due') AND ${MONTHLY_KEVA} ORDER BY s.created_at,s.id`)
         .bind(customerId).all<{ id: string; name: string }>();
@@ -57,7 +59,7 @@ export async function subscriptionCancellationResponse(
     if (saved.state === "done") return prompt(SUCCESS, "0");
     if (saved.state === "prepaid") return prompt(PREPAID, "0");
     if (saved.state === "empty") return prompt("לא נמצא מנוי פעיל על שם המתקשר. לחזרה לשירות לקוחות הקישו 0.", "0");
-    if (choice !== "1") return prompt("הביטול יחול על כל המנויים הבאים: " + saved.description + ". " + CONFIRM);
+    if (choice !== "1") return saved.state === "retry" ? prompt(RETRY) : prompt("הביטול יחול על כל המנויים הבאים: " + saved.description + ". " + CONFIRM);
     const completed = saved.completed ?? [];
     const store = new SubscriptionStore(b.db, env);
     for (const id of saved.ids ?? []) {
@@ -72,7 +74,8 @@ export async function subscriptionCancellationResponse(
         await b.saveContext(key, { completed });
         await b.audit("subscription:phone_cancelled", id);
       } catch {
-        return prompt("לא הצלחנו להשלים את ביטול כל המנויים. לא התקבל אישור סופי להפסקת כל החיובים. לניסיון נוסף הקישו 1. לחזרה לשירות לקוחות הקישו 0.");
+        await b.saveContext(key, { state: "retry" });
+        return prompt(RETRY);
       }
     }
     await b.saveContext(key, { state: "done", completed });

@@ -3,7 +3,7 @@ import { microsoftTranscriptionKey } from "./microsoft-transcription";
 import { TutorSession } from "./session";
 import { visiblePhone } from "./phone";
 import { ServiceVoiceSession } from "./service-voice-session";
-import { consumeServiceVoiceAdmission } from "./service-voice-admission";
+import { consumeServiceVoiceAdmission, consumeTutorAdmission } from "./service-voice-admission";
 import { parseStartFrame, transferCommand } from "./technoline";
 import { extensionPath } from "./env";
 import { type Env, settings, randomHex, secureEqual } from "./env";
@@ -478,6 +478,14 @@ export class CallSession {
         let choice: Awaited<ReturnType<typeof consumeServiceVoiceAdmission>>;
         try {
           choice = await consumeServiceVoiceAdmission(callEnv, start);
+          if (choice.kind === "none" && !await consumeTutorAdmission(callEnv, start)) {
+            if (!expired) {
+              console.info("direct_router_denied");
+              server.send(transferCommand("/"));
+              server.close(1000, "menu selection required");
+            }
+            return null;
+          }
         } catch {
           // The router start frame was authenticated above. With no admission
           // database we cannot tell if this was a lesson or a service call.

@@ -795,7 +795,8 @@ describe("truthful education IVR choices and paused Yiddish translator menu",()=
   });
   it("only offers the actual default teacher, filters disabled teachers, and does not offer lesson choices with no available teacher",async()=>{
     const e=pbx();
-    expect(await call(e,"teachers","/2/1","teacher-default")).toMatchObject({enabledKeys:"1,0",files:[menuRecording("ivr-approved-teacher", "https://x")]});
+    expect(await call(e,"teachers","/2/1","teacher-default")).toMatchObject({enabledKeys:"1,0",files:[
+      {text:"בחירת מורה מתחילה שיעור. במהלך השיעור אפשר לבקש להחליף קול."},menuRecording("ivr-approved-teacher", "https://x")]});
     expect((await call(e,"teachers","/2/1","teacher-default",{isaacBotChoice:"1"})).goTo).toBe("/7");
     db.sql.prepare("UPDATE bots SET phone_enabled=0 WHERE role='teacher'").run();
     expect(await call(e,"teachers","/2/1","teacher-none")).toMatchObject({enabledKeys:"0",files:[menuRecording("ivr-approved-no-teacher", "https://x")]});
@@ -3068,10 +3069,7 @@ describe("real learner portal", () => {
     const teacher = await b.save(teachersKind("learner-a"), { ...config, name: "Dana" });
     const call = (id: string, extra = "") => handleCallback(new Request(`https://x/v1/technoline/ivr/teachers?key=cb&PBXcallId=${id}&PBXnum=0765673575&PBXextensionPath=%2F2%2F1&PBXphone=0500000001${extra}`), pbxEnv, settings(pbxEnv), "teachers");
     const listedMenu = await call("pick");
-    expect(listedMenu.files).toEqual([{text:"בחרו מורה. לבחירת המורה Dana הקישו 1. לבחירת המורה ינקי הקישו 2."},menuRecording("ivr-approved-personal-back", "https://x")]);
-    const listed = JSON.stringify(listedMenu);
-    expect(listed).toContain("לבחירת המורה Dana הקישו 1");
-    expect(listed).toContain("לבחירת המורה ינקי הקישו 2");
+    expect(listedMenu.files).toEqual([{text:"בחירת מורה מתחילה שיעור. במהלך השיעור אפשר לבקש להחליף קול. למורה האישי, Dana, הקישו אחת. לברירת המחדל, ינקי, הקישו שתיים."},menuRecording("ivr-approved-personal-back", "https://x")]);
     expect((await call("pick", "&isaacBotChoice=1")).goTo).toBe("/7");
     expect(await b.loadContext("preferences:learner-a")).toMatchObject({ active_teacher: teacher.id, topic: "business", pace: "slow" });
     const named = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false));
@@ -3082,12 +3080,17 @@ describe("real learner portal", () => {
     expect((await b.loadContext("preferences:learner-a")).active_teacher).toBe("");
     const fallback = await applyLearnerControls(b, "learner-a", { id: "student", role: "teacher" }, controlsFromSettings(false));
     expect(fallback.learner_instructions).toContain('"יַנקי" (quoted data); pronounce it "Yankee"');
+    await b.save(teachersKind("learner-a"), { ...config, name: "יַנקי" }, teacher.id);
+    const sameName = await call("same-name");
+    expect(sameName.enabledKeys).toBe("1,2,0");
+    expect(sameName.files[0].text).toContain("למורה האישי, יַנקי, הקישו אחת. לברירת המחדל, ינקי, הקישו שתיים.");
+    expect((await call("same-name", "&isaacBotChoice=0")).goTo).toBe("/2");
     for (let i = 0; i < 9; i++) await b.save(teachersKind("learner-a"), { ...config, name: "T" + i });
     const firstMenu = await call("paged");
     expect(firstMenu.files.slice(1)).toEqual([menuRecording("ivr-approved-more-teachers", "https://x"),menuRecording("ivr-approved-personal-back", "https://x")]);
     const first = JSON.stringify(firstMenu);
     expect(first).not.toContain("למורים נוספים הקישו 9");
-    expect(JSON.stringify(await call("paged", "&isaacBotChoice=9"))).toContain("לבחירת המורה ינקי");
+    expect(JSON.stringify(await call("paged", "&isaacBotChoice=9"))).toContain("לברירת המחדל, ינקי");
     await b.save("customers", { name: "לקוח מהטלפון", phone: "0500000003", source: "missed-call", preferred_bot: "", notes: "" }, "learner-c");
     const anon = await applyLearnerControls(b, "learner-c", { id: "student", role: "teacher" }, controlsFromSettings(false));
     expect(anon.learner_instructions).toContain("name is unknown");

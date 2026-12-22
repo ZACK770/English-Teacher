@@ -39,3 +39,23 @@ export async function consumeServiceVoiceAdmission(env:Env,start:StartFrame):Pro
 export async function clearServiceVoiceAdmission(env:Env,callId:string) {
   await env.DB.prepare("UPDATE console_records SET body=json_set(body,'$.state','cleared'),updated_at=? WHERE kind=? AND id=?").bind(nowIso(),KIND,callId).run();
 }
+
+// /7 is shared transport, not a public lesson entry. A previous choice of
+// teacher is durable and cannot itself authorize another stream.
+export async function issueTutorAdmission(env: Env, callId: string, caller: string) {
+  const phone = visiblePhone(caller);
+  if (!phone) throw new Error("Missing menu caller");
+  const body = { callerHash: await sha256Hex(phone), expires: Date.now() + 60000 };
+  await env.DB.prepare(`INSERT INTO console_records(kind,id,body,created_at,updated_at)
+    VALUES('tutor-admission',?,?,?,?) ON CONFLICT(kind,id) DO UPDATE
+    SET body=excluded.body,updated_at=excluded.updated_at`)
+    .bind(callId, JSON.stringify(body), nowIso(), nowIso()).run();
+}
+
+export async function consumeTutorAdmission(env: Env, start: StartFrame) {
+  const phone = visiblePhone(start.caller);
+  if (!phone) return false;
+  return !!await env.DB.prepare(`DELETE FROM console_records WHERE kind='tutor-admission'
+    AND id=? AND json_extract(body,'$.callerHash')=? AND json_extract(body,'$.expires')>? RETURNING id`)
+    .bind(start.callId, await sha256Hex(phone), Date.now()).first();
+}

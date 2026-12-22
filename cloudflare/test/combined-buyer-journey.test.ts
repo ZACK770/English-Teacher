@@ -310,6 +310,8 @@ describe("independent buyer non-payment navigation and stale assets",()=>{
    expect(await fq.key("6")).toMatchObject({name:"isaacBuyerFaq",enabledKeys:"0,1,2,3,4"});
    const info=await fq.key("1");expect(info.name).toBe("isaacBuyerFaqBack");
    expect(audioText(info)).toContain("חמישים ותשעה");expect(audioText(info)).toContain("מאה ושמונים");
+   for(const phrase of ["מקס","מאסטר","שישה חודשים","שנים עשר חודשים","שש מאות ותשעים שקלים","אלף ארבע מאות ותשעים שקלים","מאה וחמישים דקות","אינם מתחדשים"])expect(audioText(info)).toContain(phrase);
+   expect(audioText(info)).not.toMatch(/תוספת זמן|לאישור|הקישו אחת/);
    expect(await fq.key("0")).toMatchObject({name:"isaacBuyerFaq"});
    expect(await fq.key("4")).toMatchObject({goTo:"/7"});
    expect(await consumeServiceVoiceAdmission(env,parseStartFrame(JSON.stringify({type:"start",token:"router-synthetic",format:"pcm16;rate=8000;ch=1",callId:"faq-journey",caller:"0500000001"}),"router-synthetic"))).toMatchObject({kind:"accepted",admission:{source:"sales"}});
@@ -545,10 +547,7 @@ describe("independent cross-branch help and audio guards",()=>{
    expect(await j.key("2","sales","/3/8")).toMatchObject({goTo:"/3"});
    const cancel=await j.send("sales","/3",{isaacCancelSubscription:"1"});
    expect(cancel).toMatchObject({name:"isaacCancelSubscription",enabledKeys:"0"});
-   expect(await j.key("0")).toMatchObject({goTo:"/3/8"});
-   expect(await j.send("sales","/3/8")).toMatchObject({name:"isaacBuyerAccounting"});
-   expect(await j.key("0","sales","/3/8")).toMatchObject({goTo:"/3"});
-   expect(await j.send()).toMatchObject({name:"isaacBuyerPackage"});
+   expect(await j.key("0")).toMatchObject({goTo:"/4"});
    expect(countTable("payment_orders")).toBe(0);assertNoActions();expect(fetch).not.toHaveBeenCalled();
  });
  it("never cancels an active synthetic standing subscription on initial native cancel entry carrying stale key",async()=>{
@@ -561,9 +560,34 @@ describe("independent cross-branch help and audio guards",()=>{
    await j.send();await j.key("7");await j.send("sales","/3/8");await j.key("2","sales","/3/8");
    const first=await j.send("sales","/3",{isaacCancelSubscription:"1"});
    expect(first).toMatchObject({name:"isaacCancelSubscription",enabledKeys:"0,1"});
+   expect(await j.key("0")).toMatchObject({goTo:"/3/8"});
+   expect(await j.send("sales","/3/8")).toMatchObject({name:"isaacBuyerAccounting"});
+   expect(await j.key("0","sales","/3/8")).toMatchObject({goTo:"/3"});
+   expect(await j.send()).toMatchObject({name:"isaacBuyerPackage"});
    expect(db.sql.prepare("SELECT status FROM subscriptions WHERE id=?").get(id)?.status).toBe("active");
    expect(db.sql.prepare("SELECT state FROM standing_orders WHERE id=?").get(id)?.state).toBe("active");
    expect(fetch).not.toHaveBeenCalled();expect(countTable("payment_orders")).toBe(1);
+ });
+ it.each(["paid","failed"])("bounds repeated %s results when status is retained without the exit key", async state=>{
+   await enableNewJourney();
+   const id="exit-missing-"+state,j=journey(id);
+   await j.send();await j.key("4");expect(await j.key("1")).toMatchObject({type:"creditCard"});
+   db.sql.prepare("UPDATE payment_orders SET state=? WHERE call_id=?").run(state,id);
+   const repeat=()=>j.send("sales","/3",{isaacPayStatus:"OK"});
+   expect(await repeat()).toMatchObject({name:"isaacPayExit"});
+   expect(await repeat()).toMatchObject({name:"isaacPayExit"});
+   expect(await repeat()).toMatchObject({type:"goTo",goTo:"/4",removeParams:expect.arrayContaining(["isaacPayStatus","isaacPayExit"])});
+   expect((await store.orderForCall(id))?.state).toBe(state);
+   expect(countTable("payment_orders")).toBe(1);expect(fetch).not.toHaveBeenCalled();
+ });
+ it.each([["0","/"],["9","/4"],["ERROR","/"]])("honors explicit exit %s after one missing callback", async (exit,target)=>{
+   await enableNewJourney();
+   const j=journey("exit-key-"+exit);
+   await j.send();await j.key("4");expect(await j.key("1")).toMatchObject({type:"creditCard"});
+   const params={isaacPayStatus:"ERROR"};
+   for(let i=0;i<2;i++)expect(await j.send("sales","/3",params)).toMatchObject({name:"isaacPayExit"});
+   expect(await j.send("sales","/3",{...params,isaacPayExit:exit})).toMatchObject({type:"goTo",goTo:target});
+   expect(fetch).not.toHaveBeenCalled();
  });
  it("preserves authentic issued-payment status across a late native path change, without retrying capture",async()=>{
    await enableNewJourney();env.BUYER_NATIVE_REENTRY="on";

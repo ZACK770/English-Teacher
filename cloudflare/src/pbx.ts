@@ -6,7 +6,7 @@ import { withPublicSalesGoogleAudio,salesAudioLogResult,carryPublicSalesMenu,buy
 import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
 import { salesFaqResponse } from "./ivr-sales-faq";
 import { startIntroAvailability, startIntroEnabled } from "./start-intro";
-import {issueServiceVoiceAdmission,clearServiceVoiceAdmission,serviceVoiceAvailable,type ServiceVoiceSource} from "./service-voice-admission";
+import {issueTutorAdmission,issueServiceVoiceAdmission,clearServiceVoiceAdmission,serviceVoiceAvailable,type ServiceVoiceSource} from "./service-voice-admission";
 import { PAYMENT_FAILED_MESSAGE } from "../../src/paymentCopy";
 import { OWNER_PRIVATE_MENU_PATH, QUOTA_EXTENSION_PATH, isOwnerPrivatePath } from "../../src/pbx-paths";
 import { adOpening, adRuntimeContext, PHONE_TUTOR_PITCH, registerPirsumfonEntry, startAdEntry } from "./ad-entry";
@@ -21,6 +21,7 @@ import { ProgressStore } from "./progress";
 import { learnerDisplayName, PlanSchema, TeacherSchema, teachersKind } from "./learner";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
+import { SERVICE_MODE_COPY } from "./static-phone-copy";
 import { reviewedMenuRecordingForText, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
 import { dedicatedOfferResponse, enterSalesOffer, salesOfferResponse } from "./sales-offer";
@@ -66,7 +67,6 @@ function selectableMenuResult(result: IVRResponse): IVRResponse {
   if (result.type !== "simpleMenu" || !Array.isArray(result.removeParams) || typeof result.name !== "string") return result;
   return carryPublicSalesMenu(result, { ...result, removeParams: result.removeParams.filter((name: string) => name !== result.name) });
 }
-const SERVICE_MODE_COPY = "להשארת הודעה, הקישו 1. לבירורים ולהשארת פנייה באמצעות נציג שירות וירטואלי, הקישו 2. לתפריט הראשי, הקישו 0.";
 const REMOVE = [...PERSONAL_LEARNING_PARAMS,"isaacServiceMode","isaacMain", "isaacTeacher", "isaacTranslation", "isaacLanguage", "isaacSales", "isaacQuota", "isaacBasicMode", "isaacAdvancedMode", "isaacThanks", "isaacMessage", "FILEID_isaacMessage", "isaacBotChoice", "isaacMode", "isaacOptions"];
 export const CH14_OWNER_PHONE = "0527180504";
 const CH14_BOT = "voice-navigator";
@@ -230,9 +230,16 @@ async function chooseLearnerTeacher(b: BusinessStore, progress: ProgressStore, s
   const more = options.length > 8;
   const mapping = Object.fromEntries(page.map((o, i) => [String(i + 1), o.id]));
   await b.saveContext(callId, { teacher_choices: mapping, teacher_offset: offset });
-  if(options.length===1 && options[0].id==="default") return menu("isaacBotChoice",DEFAULT_TEACHER_ONLY,"1,0");
   if (!page.length) return menu("isaacBotChoice", "אין מורה זמין כרגע. לאזור האישי הקישו אפס.", "0");
-  const content = "בחרו מורה. " + page.map((o, i) => `לבחירת המורה ${o.name} הקישו ${i + 1}.`).join(" ");
+  const intro = "בחירת מורה מתחילה שיעור. במהלך השיעור אפשר לבקש להחליף קול.";
+  if (options.length === 1 && options[0].id === "default") {
+    return { ...menu("isaacBotChoice", DEFAULT_TEACHER_ONLY, "1,0"), files: [{text:intro}, {text:DEFAULT_TEACHER_ONLY}] };
+  }
+  const digits = ["אחת","שתיים","שלוש","ארבע","חמש","שש","שבע","שמונה"];
+  const content = intro + " " + page.map((o, i) => {
+    const label = o.id === "default" ? "לברירת המחדל" : "למורה האישי";
+    return `${label}, ${o.name}, הקישו ${digits[i]}.`;
+  }).join(" ");
   // Names remain dynamic text; only fixed navigation suffixes can match reviewed recordings.
   return { ...menu("isaacBotChoice", content, [...Object.keys(mapping), ...(more ? ["9"] : []), "0"].join(",")),
     files:[{text:content},...(more?[{text:"למורים נוספים הקישו 9."}]:[]),{text:"לאזור האישי הקישו אפס."}] };
@@ -379,6 +386,7 @@ export async function handleCallback(request: Request, env: Env, s: Settings, ro
           const bot = await new ProgressStore(env.DB).getBot(CH14_BOT);
           if (bot?.enabled && bot.phone_enabled) {
             await clearServiceVoiceAdmission(env, callId);
+            await issueTutorAdmission(env, callId, p.PBXphone);
             await new BusinessStore(env.DB).saveContext(callId, { selected_bot: CH14_BOT });
             return streamTarget(s.projectPath);
           }
@@ -597,7 +605,10 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     result = await startTranslation(b, progress, s, callId, customerId, pauseYiddish, route==="languages"?"isaacLanguage":"isaacTranslation");
   } else if (route === "teachers" || route === "bots") result = await chooseTeacher(b, progress, s, p, callId, customerId, route === "bots");
   else result = ivrResponse(route, p, copy, s.projectPath);
-  if(result.goTo === extensionPath(s.projectPath,"/7") && !serviceVoiceTransfer) await clearServiceVoiceAdmission(env,callId);
+  if(result.goTo === extensionPath(s.projectPath,"/7") && !serviceVoiceTransfer) {
+    await clearServiceVoiceAdmission(env,callId);
+    await issueTutorAdmission(env,callId,p.PBXphone);
+  }
   if (!serviceVoiceTransfer && result.goTo === extensionPath(s.projectPath, "/7") && s.systemPhone === SPEAKCALL_PHONE) {
     if ((route === "teachers" && path === extensionPath(s.projectPath, "/2/1")) ||
         (route === "mode" && path === extensionPath(s.projectPath, "/2/2"))) {
