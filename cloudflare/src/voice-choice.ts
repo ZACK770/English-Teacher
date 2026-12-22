@@ -1,7 +1,7 @@
 import type { SchoolBlue } from "./school-blue";
 
 type Voice = SchoolBlue["blueVoice"];
-type Choice = Voice | "toggle";
+type Choice = Voice | "toggle" | "ask";
 
 // Match complete commands, not learner identity, quoted vocabulary or an
 // exercise that happens to include the word "female" or "male".
@@ -12,7 +12,12 @@ export function teacherVoiceChoice(text: string): Choice | undefined {
     .replace(/^(?:בבקשה|please) /, "").replace(/ (?:בבקשה|please|תודה|thanks)$/, "");
   if (/(?:^| )(?:אל|לא|בלי|אין|שלא|never|not|no|dont|stop|cant|wouldnt|wont|instead|except)(?: |$)/.test(s)) return;
 
-  const heRequest = s.replace(/^(?:יש אפשרות|אפשר|אתה יכול|את יכולה|תוכל|תוכלי|(?:אני )?(?:רוצה|מעדיפה|מעדיף|אשמח|הייתי רוצה)) (?:בבקשה )?/, "");
+  const heRequest = s.replace(/^(?:אשכרה|נו|רגע|טוב|יאללה) /, "").replace(/^(?:יש אפשרות|אפשר|אתה יכול|את יכולה|תוכל|תוכלי|(?:אני )?(?:רוצה|מעדיפה|מעדיף|אשמח|הייתי רוצה)) (?:בבקשה )?/, "");
+  const requested = heRequest.replace(/^(?:תביאו?|תביאי|תנו|תני|תן|תשים|תשימי|להביא|לקבל|לשמוע)(?: לי)? /,"");
+  if (/^(?:(?:מישהו אחר|מישהי אחרת|מורה אחר|מורה אחרת) )?קול (?:אחר|שונה)$/.test(requested)) return "toggle";
+  if (/^(?:מישהו אחר|מישהי אחרת|מורה אחר|מורה אחרת)$/.test(requested) && requested !== s) return "ask";
+  if (requested !== s && /^(?:מישהי|בת|אישה|מורה אישה|קול נשי|נועה|נעה)$/.test(requested)) return "noa";
+  if (requested !== s && /^(?:בן|גבר|מורה גבר|קול גברי|דניאל)$/.test(requested)) return "daniel";
   const change = /^(?:החלף|החליפי|להחליף|לשנות|לעבור|תעביר[וי]?|תחליפ[וי]|תחליף|תשנה|תשני|תשנו|תעבור|תעברי)(?: לי| אותי)? /;
   const talk = /^(?:לדבר|לתרגל|ללמוד|לשוחח) עם /;
   if (change.test(heRequest) && /^(?:את )?ה?קול(?: שלך)?$/.test(heRequest.replace(change, ""))) return "toggle";
@@ -42,6 +47,7 @@ export function teacherVoiceChoice(text: string): Choice | undefined {
   }
 }
 
+export const VOICE_CLARIFICATION = "להחליף את קול המורה? אפשר לומר נועה, דניאל, או פשוט קול אחר.";
 export const OFFER_NOA = "נוח לך יותר לתרגל עם נועה, המורה לאנגלית? אפשר להגיד כן או לא.";
 export function offerAnswer(text:string):"yes"|"no"|undefined {
   const answer=text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/[^\p{L}]+/gu," ").trim();
@@ -56,6 +62,7 @@ export function teacherVoiceReply(text: string, blue?: SchoolBlue): string | und
   if (!choice) return;
   const lang = /[א-ת]/.test(text) ? "he" : "en";
   if (!blue || blue.failed) return unavailable[lang];
+  if (choice==="ask") return VOICE_CLARIFICATION;
   blue.blueVoice = choice === "toggle" ? (blue.blueVoice === "noa" ? "daniel" : "noa") : choice;
   blue.chosen=true;
   blue.onChoice?.(blue.blueVoice);
