@@ -150,6 +150,7 @@ export class ServiceVoiceSession {
           // Durable intake is awaited before any receipt is spoken. If the
           // caller disconnects while the write completes, the case survives.
           const answer=await conversation.respond(heard);
+          if(conversation instanceof ServiceChat)await progress.logDiagnostic("service-faq",this.start.callId,"service_answer",{route:conversation.route}).catch(()=>{});
           if(this.abort.signal.aborted)break;
           if(answer.returnTo)target=answer.returnTo;
           await this.speak(synth,answer.text);lastVoice=Date.now();

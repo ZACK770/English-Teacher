@@ -89,3 +89,15 @@ it.each([["service",true],["service",false],["sales",true]] as const)("isolates 
   expect(speak).toHaveBeenCalledTimes(2);
   expect(socket.send).toHaveBeenCalledWith(JSON.stringify({type:"transfer_extension",target:source==="service"?"/4":"/3"}));
 });
+it("routes a provider outage once and keeps the next service turn on backup",async()=>{
+  request.mockResolvedValueOnce(new Response(null,{status:503}));
+  const ai={run:vi.fn().mockResolvedValue({response:"באזור האישי בוחרים מורה."})};
+  const c=new ServiceChat({...env,AI:ai} as unknown as Env,async()=>faq,new AbortController().signal);
+  expect((await c.respond("איך מתחילים שיעור באנגלית?")).text).toContain("הקישו אחת");
+  expect((await c.respond("איך מחליפים מורה?")).text).toContain("באזור האישי");
+  expect(request).toHaveBeenCalledOnce();
+});
+it("accepts menu key one written as a digit",async()=>{
+  request.mockResolvedValueOnce(result("לשיעור הקישו 1."));
+  expect((await chat().respond("איך מתחילים?")).text).toContain("הקישו 1");
+});
