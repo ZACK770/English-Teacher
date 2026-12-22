@@ -834,11 +834,13 @@ export class CascadeLive {
         }
         safeHistory += chunk;
         if (this.schoolScope) {
-          if (repeatedIntroduction && (!filteredText || /^(?:שלום|היי)[!,. ]*$/i.test(filteredText))) {
+          if (repeatedIntroduction) {
             const clean = repeatedSchoolGreeting(chunk);
             if (clean !== chunk.trim()) strippedIdentity = true;
             chunk = clean;
-            if (strippedIdentity && /^אני (?:יַנקי|ינקי)[.! ]*$/u.test(chunk)) return;
+            if (strippedIdentity) {
+              chunk = chunk.replace(/^אני י\p{M}*נקי[.!]\s*/u,"").trim();
+            }
             if (!chunk) return;
           }
           // Inspect complete speech chunks before either transcript or TTS.
@@ -971,6 +973,8 @@ export class CascadeLive {
         return;
       }
       if (pending) queueSpeech(pending);
+      if (strippedIdentity && !filteredText && !calls.size && !internalSpeechBlocked && !signal.aborted)
+        queueSpeech("נמשיך מאיפה שעצרנו?");
       await speech;
       if (signal.aborted) return;
       if (this.schoolScope) fullText = filteredText;

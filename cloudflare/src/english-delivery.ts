@@ -78,7 +78,10 @@ export class EnglishDelivery {
 }
 /** Strip only a known duplicated school introduction, never roleplay greetings or service answers. */
 export function repeatedSchoolGreeting(text: string) {
-  return text.replace(/^\s*(?:שלום[!,.:]?\s*|היי[!,.:]?\s*)?(?:כאן\s+ספיקול[!,.:]?\s*(?:אני\s+(?:יַנקי|ינקי)[!,.:]?\s*)?|אני\s+(?:יַנקי|ינקי)[, ]+(?:המורה\s+(?:שלך|שלכם)\s+)?מספיקול[!,.:]?\s*)/iu,"").trim();
+  // A streamed chunk may contain several sentences, including a closing
+  // reintroduction. Only remove the school's own introduction, never a
+  // generic greeting or a mention of the teacher in a learner exercise.
+  return text.replace(/(^|[.!?…,;:]\s*|\s+(?=(?:שלום|היי)[!,.: ]))(?:(?:שלום|היי)[!,.:]?\s*)?(?:כאן\s+ספיקול(?:[!,.:]?\s*אני\s+י\p{M}*נקי)?|אני\s+י\p{M}*נקי[, ]+(?:המורה\s+(?:שלך|שלכם)\s+)?מספיקול)(?=[!,.:?…\s]|$)[!,.:…]*\s*/gu,"$1").trim();
 }
 
 /** Only for persistence of an inferred (not volunteered) level, after hangup.

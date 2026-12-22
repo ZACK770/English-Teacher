@@ -24,6 +24,22 @@ function fixture(config: CascadeConfig, blue: () => Response) {
 }
 
 describe("BlueV3 school audio", () => {
+  it("sends embedded pacing feedback to the lesson and slows actual Blue requests until reset", async()=>{
+    const config = await schoolBlue({...base,schoolVad:true}, env,async()=>true);
+    const f=fixture(config,()=>pcm(1,2));
+    const directReply=vi.fn(async()=>new Response('data: {"choices":[{"delta":{"content":"Try this."}}]}\n'));
+    const engine=new CascadeLive(config,{},f.request,undefined,undefined,undefined,{directReply,report:vi.fn()});
+    try {
+      for(const phrase of ["אני לא מבין, תדבר לאט, פחות מילים","water","בקצב רגיל"]){
+        engine["hear"](phrase);
+        await vi.waitFor(()=>expect(engine.tutorBusy()).toBe(false));
+      }
+      expect(directReply).toHaveBeenCalledTimes(3);
+      expect(JSON.stringify(directReply.mock.calls[0])).toContain("פחות מילים");
+      expect(f.calls.map(c=>Object.hasOwn(c.body,"slow"))).toEqual([true,true,false]);
+      expect(f.calls[0].body).toMatchObject({slow:true});
+    } finally {engine.close();}
+  });
   it.each([true, false])("keeps the paid direct Gemini route regardless of slot availability (%s)", async reserved => {
     const config = await schoolBlue(base, env, async () => reserved);
     const f = fixture(config, () => pcm(1,2));

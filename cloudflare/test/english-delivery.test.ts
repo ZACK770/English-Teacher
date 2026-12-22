@@ -58,6 +58,9 @@ describe("adaptive English delivery", () => {
   it("removes narrowly scoped duplicate branding but leaves role-play greetings alone", () => {
     expect(repeatedSchoolGreeting("שלום, אני יַנקי מספיקול. Hello!")).toBe("Hello!");
     expect(repeatedSchoolGreeting("שלום, כאן ספיקול! אני ינקי. What would you like?")).toBe("What would you like?");
+    expect(repeatedSchoolGreeting("נכון. שלום, אני יַנקי מספיקול. How are you?")).toBe("נכון. How are you?");
+    expect(repeatedSchoolGreeting("Good job! שלום, אני ינקי מספיקול.")).toBe("Good job!");
+    expect(repeatedSchoolGreeting("איך אומרים אני ינקי באנגלית?")).toBe("איך אומרים אני ינקי באנגלית?");
     expect(repeatedSchoolGreeting("Hello! Pizza or soup?")).toBe("Hello! Pizza or soup?");
     expect(repeatedSchoolGreeting("שלום! מה תרצו להזמין?")).toBe("שלום! מה תרצו להזמין?");
   });
