@@ -7,7 +7,7 @@ export interface Env {
   SERVICE_BLUE_TTS?: "off" | "on";
   SCHOOL_VAD?: "off" | "on";
   SCHOOL_VOICE_OPTION?: "off" | "on";
-  SCHOOL_TRIAL_QWEN?: "off" | "on";
+  SCHOOL_TRIAL_LUNA?: "off" | "on";
   SERVICE_CHAT?: "off" | "on";
   YIDDISH_TOOLS_API_KEY?: string;
   YIDDISH_CHANNEL_TOKEN?: string;
