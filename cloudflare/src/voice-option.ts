@@ -10,7 +10,7 @@ export class VoiceOption {
   private ready=false;
   private last=0;
   private readonly until=Date.now()+60000;
-  constructor(private blue:SchoolBlue,private request:typeof fetch=fetch) {}
+  constructor(private blue:SchoolBlue,private request:typeof fetch=fetch, private estimate?:(result:"male"|"female")=>void) {}
   cancel(){this.done=true;this.ready=false;this.sample.fill(0);}
   take(){
     if(!this.ready || this.blue.failed || this.blue.chosen || this.blue.blueVoice!=="daniel" || Date.now()>this.until)return false;
@@ -20,7 +20,7 @@ export class VoiceOption {
   listen(frame:Uint8Array,signal:AbortSignal){
     if(this.done || signal.aborted)return;
     const now=Date.now();
-    if(this.blue.failed || this.blue.chosen || now>this.until)return this.cancel();
+    if(this.blue.failed || (this.blue.chosen && !this.estimate) || now>this.until)return this.cancel();
     if(frame.length!==320 || meanSquare(frame)<500**2)return;
     if(now-this.last>450)this.used=0;
     this.last=now;
@@ -38,6 +38,10 @@ export class VoiceOption {
         body:this.sample
       });
       this.ready=!signal.aborted && res.status===200 && res.headers.get("Content-Length")==="0";
+      const estimate=res.headers.get("X-Voice-Estimate");
+      if (!signal.aborted && ((estimate==="female" && this.ready) || (estimate==="male" && res.status===204))) {
+        this.estimate?.(estimate);
+      }
       void res.body?.cancel().catch(()=>{});
     }catch{ /* Optional. Speech stays available if the check fails. */ }
     finally{this.sample.fill(0);}

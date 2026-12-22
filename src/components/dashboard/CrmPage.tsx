@@ -27,7 +27,17 @@ type CardPayment = { available: boolean; orders: number; paid: number; latest_st
 type Person = Subscription & { verified_revenue_ils: number; latest_payment?: { id: string; amount_ils: number; at: string } | null; current_streak: number; practice_days_30: number; id: string; name: string; phone: string; email: string; notes: string; channels: string[]; first_seen: string; last_activity: string; ad_source: string; track: string; calls_count: number; minutes_used: number; total_cost_ils: number; revenue_ils: number; status: Status; status_label: string; card_payment: CardPayment };
 type Call = CallEngineDetails & { bot_id?: string; recording?: boolean; call_id: string; started_at: string; duration_seconds: number; teacher: string; summary_he: string; success_he: string; next_step_he: string; has_transcript: boolean; ai_cost_ils: number; telephony_cost_ils: number; total_cost_ils: number; input_text_tokens: number; input_audio_tokens: number; output_text_tokens: number; output_audio_tokens: number; thoughts_tokens: number };
 type Step = { id: string; kind: string; call_id: string | null; at: string; label: string; channel?: 'phone' | 'web' | 'unknown'; input?: Record<string, unknown>; destination?: string; campaign?: string; status?: string; amount_ils?: number; plan?: string; summary?: string; transcript?: string; scheduled_at?: string };
-type Card = Person & { practice: Practice; calls: Call[]; journey: Step[]; assumptions: { telephony_note: string; usd_ils: number; telephony_rate_ils: number } };
+type VoiceFacts = { voice_estimate?: 'male' | 'female' | null; teacher_voices?: ('noa' | 'daniel')[] };
+export function CustomerVoiceFacts({ voice_estimate, teacher_voices }: VoiceFacts) {
+  const estimate = voice_estimate === 'male' ? 'גבר' : voice_estimate === 'female' ? 'אישה' : 'לא ידוע';
+  const voices = [teacher_voices?.includes('noa') && 'נועה', teacher_voices?.includes('daniel') && 'דניאל'].filter(Boolean);
+  return <>
+    <dt>הערכת מגדר לפי קול</dt><dd>{estimate}<br/><small>השערה אוטומטית, לא זיהוי ודאי</small></dd>
+    <dt>קול המורה שנבחר</dt><dd>{voices.join(' · ') || 'לא נבחר'}</dd>
+  </>;
+}
+type ServiceRecording = { call_id: string; created_at: string; duration_ms: number };
+type Card = Person & VoiceFacts & { service_recordings?: ServiceRecording[]; practice: Practice; calls: Call[]; journey: Step[]; assumptions: { telephony_note: string; usd_ils: number; telephony_rate_ils: number } };
 type SortDirection = 'asc' | 'desc';
 
 const labels: Record<Status, string> = { new: 'חדשים', trial: 'בניסיון', callback_pending: 'מחכים לשיחה חוזרת', offer_no_buy: 'הגיעו להצעה ולא קנו', dropped: 'נפלו בדרך', paying: 'משלמים' };
@@ -190,6 +200,22 @@ function ActiveVoiceCalls({ customer }: { customer?: string }) {
   </section>;
 }
 
+export function ServiceRecordings({ recordings = [] }: { recordings?: ServiceRecording[] }) {
+  if (!recordings.length) return null;
+  return <section className="sc-record-panel">
+    <h2>הקלטות שיחות שירות</h2>
+    {recordings.map(recording => {
+      const seconds = Math.floor(recording.duration_ms / 1000);
+      const when = date(recording.created_at);
+      return <article key={recording.call_id} className="crm-between crm-call">
+        <span>{when} · <bdi dir="ltr">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</bdi></span>
+        <audio controls preload="none" aria-label={'שיחת שירות מתאריך ' + when}
+          src={prefix + '/v1/admin/crm/recordings/' + encodeURIComponent(recording.call_id) + '/audio'} />
+      </article>;
+    })}
+  </section>;
+}
+
 function CallCard({ call }: { call: Call }) {
   const [open, setOpen] = useState(false), [turns, setTurns] = useState<{ role?: string; text?: string }[] | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [details, setDetails] = useState<VoiceDetails | null>(null);
@@ -308,19 +334,19 @@ export function CrmPage() {
         <div className="sc-customer-content" key={tab}>
         {tab === 'overview' && <>
           <Kpis items={[["שיחות אנגלית",num(card.calls_count)],["דקות תרגול",num(card.minutes_used)],["הכנסה מאומתת",money(card.verified_revenue_ils)],["עלות משוערת",money(card.total_cost_ils)]]}/>
-          <div className="sc-overview-grid"><section className="sc-record-panel"><div className="crm-between"><h2>תמונת לקוח</h2><SubscriptionBadge person={card}/></div><dl className="sc-facts"><dt>מסלול</dt><dd>{card.subscription.plan_name || card.track || '—'}</dd><dt>פעילות אחרונה</dt><dd>{date(card.last_activity)}</dd><dt>הצטרפות</dt><dd>{date(card.first_seen)}</dd><dt>מקור</dt><dd>{card.ad_source}</dd><dt>ערוצי קשר</dt><dd>{card.channels.map(c=>c==='phone'?'טלפון':'אתר').join(' · ') || '—'}</dd><dt>חיוב אחרון מאומת</dt><dd>{card.latest_payment ? <a href={base+'?view=payments&kind=receipt&payment='+encodeURIComponent(card.latest_payment.id)}>{money(card.latest_payment.amount_ils)} · {date(card.latest_payment.at)} ←</a> : 'אין חיוב מאומת'}</dd><dt>מנוי</dt><dd><a href={tabLink('payments')}>מנוי, תשלומים והוראת קבע ←</a></dd></dl></section>
+          <div className="sc-overview-grid"><section className="sc-record-panel"><div className="crm-between"><h2>תמונת לקוח</h2><SubscriptionBadge person={card}/></div><dl className="sc-facts"><dt>מסלול</dt><dd>{card.subscription.plan_name || card.track || '—'}</dd><dt>פעילות אחרונה</dt><dd>{date(card.last_activity)}</dd><dt>הצטרפות</dt><dd>{date(card.first_seen)}</dd><dt>מקור</dt><dd>{card.ad_source}</dd><CustomerVoiceFacts voice_estimate={card.voice_estimate} teacher_voices={card.teacher_voices}/><dt>ערוצי קשר</dt><dd>{card.channels.map(c=>c==='phone'?'טלפון':'אתר').join(' · ') || '—'}</dd><dt>חיוב אחרון מאומת</dt><dd>{card.latest_payment ? <a href={base+'?view=payments&kind=receipt&payment='+encodeURIComponent(card.latest_payment.id)}>{money(card.latest_payment.amount_ils)} · {date(card.latest_payment.at)} ←</a> : 'אין חיוב מאומת'}</dd><dt>מנוי</dt><dd><a href={tabLink('payments')}>מנוי, תשלומים והוראת קבע ←</a></dd></dl></section>
           <section className="sc-record-panel"><div className="crm-between"><h2>השיחה האחרונה</h2><a href={tabLink('calls')}>כל השיחות ←</a></div>{card.calls[0] ? <><p className="crm-muted">{date(card.calls[0].started_at)} · {card.calls[0].teacher}</p><p className="sc-call-summary">{card.calls[0].summary_he || 'אין סיכום שמור לשיחה.'}</p>{card.calls[0].next_step_he && <p className="sc-next-step">{card.calls[0].next_step_he}</p>}<a className="crm-button" href={tabLink('calls')+'#call-'+encodeURIComponent(card.calls[0].call_id)}>תמלול ומדידות ←</a></> : <p className="crm-empty">עדיין אין שיחות שמורות.</p>}</section></div>
           <CarePanel customer={card.id} request={api} base={base}/>
           {card.notes && <section className="crm-notes"><div className="crm-between"><h2>הערות ניהוליות</h2><button className="crm-button" onClick={()=>setEditing(true)}>עריכה</button></div><p>{card.notes}</p></section>}
         </>}
-        {tab === 'calls' && <><ActiveVoiceCalls customer={card.id}/><div className="crm-between"><h2>היסטוריית שיחות</h2><span className="crm-muted">{card.calls.length} שיחות שמורות בתצוגה</span></div>{card.calls.length ? card.calls.map(call=><div key={call.call_id} id={'call-'+call.call_id}><CallCard call={call}/><details className="sc-call-route"><summary>מסלול והקשות</summary><CallPath callId={call.call_id} steps={card.journey}/></details></div>) : <p className="crm-empty">עדיין אין שיחות אנגלית שמורות.</p>}</>}
+        {tab === 'calls' && <><ActiveVoiceCalls customer={card.id}/><ServiceRecordings recordings={card.service_recordings}/><div className="crm-between"><h2>היסטוריית שיחות</h2><span className="crm-muted">{card.calls.length} שיחות שמורות בתצוגה</span></div>{card.calls.length ? card.calls.map(call=><div key={call.call_id} id={'call-'+call.call_id}><CallCard call={call}/><details className="sc-call-route"><summary>מסלול והקשות</summary><CallPath callId={call.call_id} steps={card.journey}/></details></div>) : <p className="crm-empty">עדיין אין שיחות אנגלית שמורות.</p>}</>}
         {tab === 'practice' && <><h2>לימוד ותרגול</h2><PracticeCard practice={card.practice}/><CustomerCosts calls={card.calls}/></>}
         {tab === 'payments' && <><section className="crm-subscription-bar"><div><h2>מנוי וגישה</h2><SubscriptionBadge person={card}/> <b>{card.subscription.plan_name}</b>{card.subscription.current_period_end && <p>תום תקופה: {date(card.subscription.current_period_end)}</p>}</div><div><h3>הוראת קבע</h3><NedarimStatus person={card}/>{card.nedarim.id && <p><a href={base+'?view=payments&kind=standing&payment='+encodeURIComponent(card.nedarim.id)}>פתיחת הוראת הקבע ←</a></p>}</div><AccessButton person={card} onUpdate={updatePerson}/></section>
           <PaymentsWorkspace base={base} customer={card.id}/>
           {identity?.role === 'owner' && <SubscriptionPanel key={card.id+':'+card.subscription.access} token="" customerId={card.id} manageAccess onRefresh={async()=>setRetry(v=>v+1)}/>}
           <details className="sc-record-panel"><summary>מצב סליקה בכרטיס</summary><p>{card.card_payment.available ? states[card.card_payment.latest_state] || card.card_payment.latest_state : 'החיבור אינו מוגדר במלואו'}</p><p>{card.card_payment.paid} תשלומים מאומתים · {card.card_payment.orders} ניסיונות תשלום</p></details>
         </>}
-        {tab === 'service' && <><CarePanel customer={card.id} request={api} base={base}/><VoicemailInbox customerId={card.id}/></>}
+        {tab === 'service' && <><ServiceRecordings recordings={card.service_recordings}/><CarePanel customer={card.id} request={api} base={base}/><VoicemailInbox customerId={card.id}/></>}
         {tab === 'journey' && <><div className="crm-between"><div><h2>ציר הזמן</h2><p className="crm-muted">אירועים מזוהים בלבד · לפי שעון ישראל</p></div><div className="crm-behavior-filters">
           <label>סוג אירוע <select aria-label="סינון ציר הזמן" value={timeline} onChange={event=>setTimeline(event.target.value)}><option value="all">כל האירועים</option><option value="calls">שיחות</option><option value="site">אתר</option><option value="service">שירות</option><option value="payments">מנוי ותשלומים</option></select></label>
           <label>ערוץ <select value={journeyChannel} onChange={event=>setJourneyChannel(event.target.value)}><option value="">כל הערוצים</option><option value="phone">טלפון</option><option value="web">אתר</option><option value="unknown">לא ידוע</option></select></label>

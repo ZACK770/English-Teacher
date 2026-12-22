@@ -5,10 +5,10 @@ import { CrmAiCostDetails, CrmCallMix } from "../../src/components/dashboard/Crm
 
 vi.mock("lucide-react", () => Object.fromEntries(["LayoutDashboard","Users","Phone","Wallet","AudioLines","BookOpen","BarChart3","Megaphone","MessageSquare","ListChecks","Search","Menu","ChevronLeft","Activity","SlidersHorizontal"].map(name=>[name,()=>null])));
 
-let CrmPage, Journey, CustomerCount, DeleteCustomer, AdminIdentityContext, resetErrorMessage, ResetConfirmationHint, CallReviewsReport, CallReviewCosts, TeacherSettingsPanel, parseTeacherSettings, ResetTrialButton;
+let CrmPage, CustomerVoiceFacts, ServiceRecordings, Journey, CustomerCount, DeleteCustomer, AdminIdentityContext, resetErrorMessage, ResetConfirmationHint, CallReviewsReport, CallReviewCosts, TeacherSettingsPanel, parseTeacherSettings, ResetTrialButton;
 beforeAll(async () => {
   vi.stubGlobal("location", { pathname: "/dashboard/crm" });
-  ({ CrmPage, Journey, CustomerCount, DeleteCustomer, resetErrorMessage, ResetConfirmationHint } = await import("../../src/components/dashboard/CrmPage"));
+  ({ CrmPage, CustomerVoiceFacts, ServiceRecordings, Journey, CustomerCount, DeleteCustomer, resetErrorMessage, ResetConfirmationHint } = await import("../../src/components/dashboard/CrmPage"));
   ({ CallReviewsReport, CallReviewCosts } = await import("../../src/components/dashboard/CallReviewsPanel"));
   ({ AdminIdentityContext } = await import("../../src/components/dashboard/AdminAuthGate"));
   ({ TeacherSettingsPanel, parseTeacherSettings } = await import("../../src/components/dashboard/TeacherSettingsPanel"));
@@ -17,6 +17,27 @@ beforeAll(async () => {
 afterAll(() => vi.unstubAllGlobals());
 const step = (id, kind, call_id) => ({ id, kind, call_id, at: "2026-11-19T10:00:00Z", label: id });
 const renderJourney = steps => renderToStaticMarkup(createElement(Journey, { steps }));
+
+it("clearly separates the uncertain voice estimate from explicit teacher choices", () => {
+  const render = props => renderToStaticMarkup(createElement(CustomerVoiceFacts, props));
+  expect(render({})).toContain("לא ידוע");
+  expect(render({})).toContain("לא נבחר");
+  const html = render({ voice_estimate: "female", teacher_voices: ["daniel"] });
+  expect(html).toContain("הערכת מגדר לפי קול</dt><dd>אישה");
+  expect(html).toContain("השערה אוטומטית, לא זיהוי ודאי");
+  expect(html).toContain("קול המורה שנבחר</dt><dd>דניאל");
+  expect(render({ voice_estimate: "male", teacher_voices: ["noa", "daniel"] })).toContain("נועה · דניאל");
+});
+
+it("offers lazy authenticated playback for separate service recordings without a lesson", () => {
+  const render = recordings => renderToStaticMarkup(createElement(ServiceRecordings, { recordings }));
+  expect(render([])).toBe("");
+  const html = render([{ call_id: "service-faq:2:call1", created_at: "2026-01-01T00:00:00Z", duration_ms: 65000 }]);
+  expect(html).toContain("הקלטות שיחות שירות");
+  expect(html).toContain('preload="none"');
+  expect(html).toContain("1:05");
+  expect(html).toContain("/v1/admin/crm/recordings/service-faq%3A2%3Acall1/audio");
+});
 
 describe("CRM voice mix and costs", () => {
   it("shows the known providers and reveals available component costs without treating missing costs as zero", () => {

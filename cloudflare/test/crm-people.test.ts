@@ -1100,6 +1100,22 @@ describe("CRM read-only endpoints", () => {
     expect((await (await request("people?q=yael&source=pirsumofon-news&status=trial")).json() as any).items).toHaveLength(1);
     expect((await (await request("people?q=missing")).json() as any).items).toEqual([]);
   });
+  it("limits the voice estimate and distinct teacher choices to the requested admin card", async () => {
+    customer(); customer("person2", "0500000002");
+    const save = (body: unknown) => sql.prepare("INSERT OR REPLACE INTO console_settings VALUES ('ivr:preferences:person1',?)").run(JSON.stringify(body));
+    const card = async (id = "person1") => await (await request("people/" + id)).json() as any;
+    save({ voice_estimate: "male", teacher_voices: { private_profile: "daniel", other: "noa", third: "daniel", unknown: "invalid" }, secret: "never-display" });
+    const first = await card();
+    expect(first).toMatchObject({ voice_estimate: "male", teacher_voices: ["noa", "daniel"] });
+    expect(JSON.stringify(first)).not.toMatch(/private_profile|never-display/);
+    expect(await card("person2")).toMatchObject({ voice_estimate: null, teacher_voices: [] });
+    expect(await (await request("people")).text()).not.toMatch(/voice_estimate|teacher_voices|private_profile/);
+    expect((await request("people/person1", false)).ok).toBe(false);
+    save({ voice_estimate: "female", teacher_voices: { basic: "daniel" } });
+    expect(await card()).toMatchObject({ voice_estimate: "female", teacher_voices: ["daniel"] });
+    save({ voice_estimate: "noa", teacher_voices: ["daniel"] });
+    expect(await card()).toMatchObject({ voice_estimate: null, teacher_voices: [] });
+  });
   it("falls back to saved preference email for cards and search without replacing profile email", async () => {
     customer();
     sql.prepare("INSERT INTO console_settings VALUES ('ivr:preferences:person1',?)").run(JSON.stringify({ email: "phone@example.test" }));
@@ -1138,6 +1154,32 @@ describe("CRM read-only endpoints", () => {
     for (const id of ["web", "unknown"]) expect(card.calls.find((c: any) => c.call_id === id)).toMatchObject({ telephony_cost_ils: 0, telephony_rate_ils: 0, total_cost_ils: 0.4 });
     expect(card.total_cost_ils).toBe(1.6);
     expect((await (await request("people")).json() as any).items[0].total_cost_ils).toBe(1.6);
+  });
+  it("lists only this customer's service recordings separately from lessons and plays the encoded id as authenticated WAV", async () => {
+    customer();
+    const recording = (id: string, owner = "person1", profile = "service-faq") =>
+      insert("call_recordings", { call_id: id, profile_id: profile, customer_id: owner, r2_key: id + ".ulaw", bytes: 8000, duration_ms: 1000, created_at: now });
+    recording("service-faq:1:call1"); recording("service-faq:2:call1");
+    recording("service-faq:1:other", "person2"); recording("call1", "person1", "teacher1");
+    const card = await (await request("people/person1")).json() as any;
+    expect(card.service_recordings).toEqual([2,1].map(run => ({ call_id: "service-faq:" + run + ":call1", created_at: now, duration_ms: 1000 })));
+    expect(card.calls).toEqual([]);
+    expect(card.calls_count).toBe(0);
+    expect(card.minutes_used).toBe(0);
+    expect(await (await request("people")).text()).not.toContain("service_recordings");
+    const path = "recordings/" + encodeURIComponent(card.service_recordings[0].call_id) + "/audio";
+    expect((await request(path, false)).status).toBe(401);
+    const get = vi.fn(async () => ({body: new Response(new Uint8Array(8000)).body}));
+    env.VOICEMAIL_AUDIO = { get } as unknown as R2Bucket;
+    vi.stubGlobal("FixedLengthStream", class extends TransformStream { constructor() { super(); } });
+    try {
+      const audio = await request(path);
+      expect(audio.status).toBe(200);
+      expect(audio.headers.get("Content-Type")).toBe("audio/wav");
+      expect(audio.headers.get("Cache-Control")).toBe("no-store");
+      expect((await audio.arrayBuffer()).byteLength).toBe(16044);
+      expect(get).toHaveBeenCalledWith("service-faq:2:call1.ulaw", { range: { offset: 0, length: 8000 } });
+    } finally { vi.unstubAllGlobals(); }
   });
   it("exposes saved recordings in the calls list and requires admin playback authentication", async () => {
     customer(); session();

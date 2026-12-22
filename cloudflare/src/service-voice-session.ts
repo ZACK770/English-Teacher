@@ -1,3 +1,6 @@
+import {VoiceOption} from "./voice-option";
+import {saveVoiceEstimate} from "./teacher-voice-store";
+import {ServiceRecording,safeTurn} from "./service-recording";
 import {planSpeech} from "./plan-speech";
 import {reserveBlue} from "./blue-slots";
 import {ServiceChat} from "./service-chat";
@@ -36,6 +39,7 @@ export class ServiceVoiceSession {
   private input=new AsyncQueue<Uint8Array>(v=>v.byteLength);
   private disconnected=false;
   private busy=false;
+  private recording?: ServiceRecording;
   private blueEnabled=false;
   constructor(private socket:WebSocket,private env:Env,private s:Settings,private ownerId:string,
     private start:StartFrame,private admission:ServiceVoiceAdmission){}
@@ -54,22 +58,32 @@ export class ServiceVoiceSession {
   private async speak(synth:BasicTranslator,text:string){
     this.busy=true;
     try{
-      let pcm=await approvedServiceVoiceRecording(text,this.env).catch(()=>null);
-      if(!pcm&&this.blueEnabled){
+      let pcm: Uint8Array | null = null;
+      let provider = "blue-daniel";
+      if(this.blueEnabled){
         pcm=await serviceBlue(text,this.env,this.abort.signal);
         if(!pcm)this.blueEnabled=false;
       }
       this.abort.signal.throwIfAborted();
-      pcm??=await synth.speak(planSpeech(text),"he-IL","Standard-B");
+      if (!pcm) {
+        pcm=await approvedServiceVoiceRecording(text,this.env).catch(()=>null);
+        provider=pcm ? "recording" : "google";
+        pcm??=await synth.speak(planSpeech(text),"he-IL","Standard-B");
+      }
+      void new ProgressStore(this.env.DB).logDiagnostic("service-faq",this.start.callId,"service_tts",{
+        provider, source:this.admission.source, greeting:text===SERVICE_VOICE_GREETING||text===SALES_VOICE_GREETING
+      }).catch(()=>{});
       this.abort.signal.throwIfAborted();
       for(let offset=0;offset<pcm.length;offset+=FRAME_BYTES){
         const frame=new Uint8Array(FRAME_BYTES);frame.set(pcm.subarray(offset,offset+FRAME_BYTES));
-        this.socket.send(frame);await sleep(FRAME_MS,this.abort.signal);
+        this.socket.send(frame);this.recording?.send(frame,text);await sleep(FRAME_MS,this.abort.signal);
       }
     }finally{this.input.discard(()=>true);this.busy=false;}
   }
   async run(_raw:string,_profile:string|null,_shared:boolean){
     const progress=new ProgressStore(this.env.DB),b=new BusinessStore(this.env.DB);
+    let estimate:VoiceOption|undefined;
+    let estimateWrite=Promise.resolve();
     let claimed=false;
     let serviceFailed=false;
     let target=this.admission.source;
@@ -82,11 +96,19 @@ export class ServiceVoiceSession {
       claimed=await progress.claimCall(this.start.callId,"service-faq",this.ownerId);
       if(this.abort.signal.aborted)return;
       if(!claimed||!this.env.AI)throw new Error("service_unavailable");
+      this.recording=new ServiceRecording(this.env,this.start.callId,this.admission);
       timeout=setTimeout(()=>this.stop("service_time_limit"),SERVICE_VOICE_MAX_MS);
       heartbeat=setInterval(()=>{void progress.renewCall(this.start.callId,this.ownerId).then(ok=>{if(!ok)this.stop("service_lease_lost");}).catch(()=>this.stop("service_lease_failed"));},5000);
-      if(target==="service"&&this.env.SERVICE_BLUE_TTS==="on"){
+      if(this.env.SERVICE_BLUE_TTS==="on"){
         this.blueEnabled=await reserveBlue(this.env,this.start.callId,this.ownerId).catch(()=>false);
         this.abort.signal.throwIfAborted();
+      }
+      const {BLUE_TTS_URL:blueUrl,BLUE_TTS_TOKEN:blueToken}=this.env;
+      if(this.blueEnabled && blueUrl && blueToken && this.env.SCHOOL_VOICE_OPTION==="on"){
+        estimate=new VoiceOption({blueVoice:"daniel",chosen:true,failed:false,blueUrl,blueToken},fetch,value=>{
+          estimateWrite=saveVoiceEstimate(this.env.DB,this.admission.customerId,"service-faq",value)
+            .catch(()=>console.warn("voice_estimate_not_saved"));
+        });
       }
       const intakeOwner = { customerId:this.admission.customerId, callId:this.start.callId };
       const loadFaq=async()=>{
@@ -147,6 +169,11 @@ export class ServiceVoiceSession {
             continue;
           }
           if(!heard)continue;
+          this.recording?.receive(utterance,heard);
+          if(estimate && safeTurn(heard,true)){
+            for(let i=0;i+FRAME_BYTES<=utterance.length;i+=FRAME_BYTES)
+              estimate.listen(utterance.subarray(i,i+FRAME_BYTES),this.abort.signal);
+          }
           turns++;
           // Durable intake is awaited before any receipt is spoken. If the
           // caller disconnects while the write completes, the case survives.
@@ -177,6 +204,9 @@ export class ServiceVoiceSession {
       }
       if(!this.disconnected)try{this.socket.send(transferCommand(extensionPath(this.admission.base,target==="sales"?"/3":"/4")));}catch{}
       try{this.socket.close(1000,"service ended");}catch{}
+      estimate?.cancel();
+      await estimateWrite;
+      await this.recording?.finish().catch(()=>console.warn("service_recording_unavailable"));
     }
   }
 }

@@ -37,3 +37,12 @@ export async function saveTeacherVoice(db: Env["DB"], customerId: string, profil
     .bind(scope.key, scope.path, voice, scope.path, voice).run();
   if (result.meta.changes !== 1) throw new Error("teacher_voice_not_saved");
 }
+
+// Latest conclusive classifier output only. Never infer this from the teacher.
+export async function saveVoiceEstimate(db: Env["DB"], customerId: string, profileId: string, estimate: "male"|"female") {
+  const scope = preference(customerId,profileId);
+  if (!scope || (estimate !== "male" && estimate !== "female")) return;
+  await db.prepare(`INSERT INTO console_settings(id,body) VALUES (?,json_object('voice_estimate',?))
+    ON CONFLICT(id) DO UPDATE SET body=json_set(console_settings.body,'$.voice_estimate',?)
+    WHERE json_type(console_settings.body)='object'`).bind(scope.key,estimate,estimate).run();
+}
