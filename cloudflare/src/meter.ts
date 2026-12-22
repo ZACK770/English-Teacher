@@ -24,6 +24,7 @@ export class SessionMeter {
   private cascadeLlm = 0;
   private cascadeTts = 0;
   private missingLlmCost = false;
+  private trialBackup = false;
   private cascadeStt: number | null = null;
   private cascadeSttProvider: "soniox" | "microsoft" = "soniox";
 
@@ -37,6 +38,7 @@ export class SessionMeter {
       const cost = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
       if ("cascade_llm_usd" in usage && (typeof usage.cascade_llm_usd !== "number" ||
         !Number.isFinite(usage.cascade_llm_usd) || usage.cascade_llm_usd < 0)) this.missingLlmCost = true;
+      if (usage.trial_backup === true) this.trialBackup = true;
       this.cascadeLlm += cost(usage.cascade_llm_usd);
       this.cascadeTts += cost(usage.cascade_tts_usd);
       const stt = usage.cascade_stt_usd;
@@ -100,6 +102,7 @@ export class SessionMeter {
   cascadeCosts() {
     const sttEstimated = this.cascadeSttProvider === "soniox" ? this.inputAudioBytes * 0.12 / (32000 * 3600) : 0;
     return { stt_provider: this.cascadeSttProvider, stt_estimated_usd: sttEstimated, stt_reported_usd: this.cascadeStt,
+      ...(this.trialBackup ? {trial_backup:true} : {}),
       ...(this.missingLlmCost ? {llm_partial:true} : {}), llm_reported_usd: this.cascadeLlm, tts_estimated_usd: this.cascadeTts,
       total: sttEstimated + (this.cascadeStt ?? 0) + this.cascadeLlm + this.cascadeTts };
   }

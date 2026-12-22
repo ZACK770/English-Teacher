@@ -1,3 +1,4 @@
+import { trialEnabled, trialModel } from "./trial-model";
 import { navigationTuning, navigationEndpointMs } from "./vad/school";
 import { reserveBlue } from "./blue-slots";
 import { schoolBlue } from "./school-blue";
@@ -529,6 +530,11 @@ export class TutorSession {
       if (schoolVoiceRequired && this.cascadeConfig && allowance.mode !== "basic") {
         const selected = this.cascadeConfig = await schoolBlue(this.cascadeConfig, this.env,
           () => reserveBlue(this.env, this.leaseCallId, this.ownerId));
+        if (trialEnabled(allowance.mode, phoneLesson?.language, this.env.SCHOOL_TRIAL_QWEN === "on",
+          {offer:!!this.offerCall,qa:qaPhoneTrial,test:!!testChannel || !!this.pilotBrowser,direct:!!this.schoolDirectKey})) {
+          selected.model = trialModel;
+          selected.trialRoute = true;
+        }
         selected.schoolVad = this.env.SCHOOL_VAD === "on";
         await this.latency("school_voice_selected",{model:selected.model,voice:selected.blue?.blueVoice ?? selected.voice,tier:voiceTier,
           speech:selected.blue ? "BlueV3" : selected.speech==="soniox"?"Soniox":selected.googleKey ? "Google "+googleVoiceModel(selected.voice) : "Inworld"});

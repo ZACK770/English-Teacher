@@ -1,3 +1,4 @@
+import { modelRoute } from "./trial-model";
 import {teacherPacing} from "./teacher-pacing";
 import { SchoolVad, navigationTuning, navigationEndpointMs } from "./vad/school";
 import { TelephoneTurns } from "./vad/telephone";
@@ -29,6 +30,8 @@ import type { GeminiPart, SchoolDirectInput } from "./school-direct-gemini";
 type Message = Record<string, unknown>;
 export type CascadeConfig = {
   schoolVad?: boolean;
+  trialRoute?: boolean;
+  trialFallback?: boolean;
   blue?: SchoolBlue;
   sonioxKey: string;
   microsoftTranscriptionKey?: string;
@@ -755,7 +758,7 @@ export class CascadeLive {
     const utterance = { role: "user", content: text };
     this.history.push(utterance);
     let spokenText = "";
-    let attempt: "primary" | "fallback" = "primary";
+    let attempt: "primary" | "fallback" = this.config.trialRoute && this.config.trialFallback && this.fallback?.reply ? "fallback" : "primary";
     let limitedSince: number | null = null;
     // A learning observation is bookkeeping, not an audible answer. Some
     // upstream routes reject a further request containing the tool envelope.
@@ -782,7 +785,7 @@ export class CascadeLive {
         body: JSON.stringify({
           ...input, model: attempt === "primary" ? this.config.model
             : this.config.model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini",
-          stream: true, stream_options: { include_usage: true }, provider: { sort: "latency", allow_fallbacks: true },
+          stream: true, stream_options: { include_usage: true }, ...modelRoute(this.config, attempt === "primary"),
         }),
       });
       const calls = new Map<number, GeneratedTool>();
@@ -863,6 +866,7 @@ export class CascadeLive {
             }),
           } : input;
           response = await this.fallback.reply(fallbackInput, signal);
+          if (this.config.trialRoute) this.events.push({ type:"usage", usage:{cascade_llm_usd:null, trial_backup:true} });
         } else response = await openRouter();
         providerError = true;
         if (!response.ok) {
@@ -918,6 +922,7 @@ export class CascadeLive {
         if (attempt === "primary") {
           if (!providerError && !this.fallback?.reply) throw error;
           if (!fullText && (!direct || (!!this.fallback?.reply && !spokenText.trim()))) {
+            if (this.config.trialRoute && this.fallback?.reply) this.config.trialFallback = true;
             limitedSince = failedAt;
             attempt = "fallback";
             continue;
@@ -943,6 +948,7 @@ export class CascadeLive {
         this.events.push({ type: "cascade_llm_diagnostic", attempt, kind: "empty_spoken_continuation", step, learningContinuation });
         if (attempt === "primary" && (!direct || (!!this.fallback?.reply && !spokenText.trim()))) {
           attempt = "fallback";
+          if (this.config.trialRoute && this.fallback?.reply) this.config.trialFallback = true;
           limitedSince = Date.now();
           continue;
         }

@@ -4,6 +4,7 @@ export type CallEngineDetails = {
   llm_model?: string | null;
   llm_provider?: 'openrouter' | 'gemini_direct' | null;
   llm_partial?: boolean;
+  trial_backup?: boolean;
   tts_provider: 'blue' | 'blue_inworld' | 'soniox' | 'google_standard' | 'inworld' | null;
   ai_cost_usd: number;
   cost_basis: string;
@@ -47,6 +48,7 @@ export function CrmAiCostDetails({ call }: { call: CallEngineDetails }) {
   return <div className="crm-muted">
     <small>{call.cost_basis === 'none' ? 'לא נמדדה עלות AI' : <><bdi>{usd(call.ai_cost_usd)}</bdi> · {call.cost_basis === 'gemini_usage_metadata' ? 'אומדן לפי אסימונים' : partial ? 'סכום חלקי' : 'סה״כ AI משוער'}</>}</small>
     {breakdown && <div><small>מודל בלבד · {model(call)} · {source} {llm == null ? 'לא דווח' : <bdi>{usd(llm)}</bdi>}</small></div>}
+    {call.trial_backup && <div><small>הופעל גיבוי Workers AI. עלות הגיבוי לא דווחה.</small></div>}
     {breakdown && <details>
       <summary>פירוט עלות AI</summary>
       {components.map(([label, value, missing = 'לא זמין']) => <div key={label}><small>{label}: {value == null ? missing : <bdi>{usd(value)}</bdi>}</small></div>)}

@@ -967,3 +967,25 @@ describe("isolated Technoline cascade", () => {
     expect((await pilot.fetch(new Request(route), env)).status).toBe(426);
   });
 });
+
+it("pins a free lesson to backup after a Qwen failure and flags unreported cost",async()=>{
+  const run = vi.fn().mockResolvedValue({choices:[{message:{content:"Welcome."}}]});
+  const {engine,requests}=fixture(false,false,undefined,0,undefined,new Response(null,{status:503}),
+    {run} as unknown as Ai,{trialRoute:true,model:"qwen/qwen3.5-35b-a3b"});
+  await engine.connect();
+  try {
+    const meter=new SessionMeter();
+    meter.useCascade();
+    for(const text of ["Hello","Another exercise"]){
+      engine.startGreeting(text);
+      for(let i=0;i<12;i++){
+        const event=await engine.next();
+        if(event.type==="usage")meter.recordUsage(event.usage);
+        if(event.type==="turn_complete")break;
+      }
+    }
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(requests.filter(r=>r.url.startsWith("https://openrouter"))).toHaveLength(1);
+    expect(meter.cascadeCosts()).toMatchObject({llm_partial:true,trial_backup:true});
+  }finally{engine.close()}
+});

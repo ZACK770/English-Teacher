@@ -355,7 +355,7 @@ function afterSchoolApply() {
 function showSchool() {
   const { production, productionEffective, productionCanRollback } = version;
   showSchoolDraft();
-  write('school-effective', currentSchoolMix());
+  write('school-effective', currentSchoolMix() + (version.trialQwen ? ' · בשיעורי ניסיון באנגלית בלבד המודל הוא Qwen3.5 35B A3B דרך OpenRouter' : ''));
   write('school-after', afterSchoolApply());
   write('school-status', productionEffective ? 'תמהיל Cascade מוגדר לשלוחה 1.' : production ? 'התמהיל שפורסם אינו זמין.' : 'לא הוחל תמהיל על שלוחה 1.');
   $('school-promote').disabled = false;
