@@ -1,3 +1,5 @@
+import { navigationEndpointMs, navigationTuning } from "./vad/school";
+import { microsoftTranscriptionKey } from "./microsoft-transcription";
 import { TutorSession } from "./session";
 import { visiblePhone } from "./phone";
 import { ServiceVoiceSession } from "./service-voice-session";
@@ -237,6 +239,9 @@ export class CallSession {
     const production = mix ? resolveVoiceMix(mix) : null;
     return {
       production,
+      schoolVad: this.env.SCHOOL_VAD === "on" ? {
+        ...navigationTuning(!!microsoftTranscriptionKey(this.env, "lesson")), endpointMs:navigationEndpointMs,
+      } : null,
       productionEffective: production && this.effectiveMix(production, googleKey),
       productionCanRollback: !!previous?.mix,
       productionFallbackVoices: await storage.get<FallbackVoice[] | null>(SCHOOL_FALLBACKS) ?? null,

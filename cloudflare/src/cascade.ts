@@ -1,5 +1,7 @@
 import {teacherPacing} from "./teacher-pacing";
-import { SchoolVad, hesitationOnly } from "./vad/school";
+import { SchoolVad, navigationTuning, navigationEndpointMs } from "./vad/school";
+import { TelephoneTurns } from "./vad/telephone";
+import { LessonBarge } from "./vad/barge";
 import { failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
 import { streamSchoolBlue, type SchoolBlue } from "./school-blue";
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
@@ -184,7 +186,8 @@ export class CascadeLive {
   private learnerEndMs = 0;
   private speechFrames = 0;
   private readonly vad?: SchoolVad;
-  private bufferedVoice = false;
+  private readonly barge?: LessonBarge;
+  private telephone?: TelephoneTurns;
   private audioUntil = 0;
   private learnerActive = false;
   private pauseStarted: number | null = null;
@@ -211,7 +214,7 @@ export class CascadeLive {
   }
 
   playbackPaused(now = Date.now()) {
-    if (this.pauseStarted !== null && (now - this.lastLoud >= this.tuning.resumeSilenceMs || now - this.pauseStarted >= 1100)) {
+    if (this.pauseStarted !== null && (now - this.lastLoud >= (this.vad ? navigationTuning(this.bufferedTranscription).resumeSilenceMs : this.tuning.resumeSilenceMs) || now - this.pauseStarted >= 1100)) {
       this.events.push({ type: "pilot_interruption", phase: "resumed", elapsed_ms: now - this.pauseStarted });
       this.pauseStarted = null;
     }
@@ -232,7 +235,7 @@ export class CascadeLive {
     private readonly schoolFaq?: SchoolFaq,
   ) {
     this.setup = setup.setup ?? {};
-    if (config.schoolVad) this.vad = new SchoolVad();
+    if (config.schoolVad) { this.vad = new SchoolVad(); this.barge = new LessonBarge(); }
     this.tuning = resolveTurnTuning(config.tuning);
   }
 
@@ -275,7 +278,7 @@ export class CascadeLive {
       ?.map((language) => language.toLowerCase().split("-")[0])
       .filter((language) => /^[a-z]{2}$/.test(language));
     const terms = this.setup.inputAudioTranscription?.customVocabulary?.slice(0, 100);
-    const silenceMs = this.config.endpointMs ?? this.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs ?? 500;
+    const silenceMs = this.vad ? navigationEndpointMs : this.config.endpointMs ?? this.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs ?? 500;
     socket.send(JSON.stringify({
       model: "stt-rt-v6", audio_format: "pcm_s16le", num_channels: 1, sample_rate: 16000,
       language_hints: languages?.length ? [...new Set(languages)] : ["he", "en"],
@@ -349,11 +352,16 @@ export class CascadeLive {
   }
 
   private captureTranscriptionTurn(pcm: Uint8Array) {
-    if (this.vad) this.bufferedVoice = this.vad.bufferedSpeech(pcm, this.whisperBytes + pcm.byteLength, clip => {
-      if (this.whisperPending >= 2) return;
-      this.events.push({ type: "voice_activity", activity: "end", offset_ms: null });
-      this.enqueueTranscription([clip]);
-    });
+    if (this.vad) {
+      this.telephone ??= new TelephoneTurns(clip => {
+        if (this.whisperPending < 2) this.enqueueTranscription([clip]);
+      }, active => {
+        this.learnerActive = active;
+        this.events.push({ type:"voice_activity", activity:active ? "start" : "end", offset_ms:null });
+      });
+      this.telephone.push(pcm);
+      return;
+    }
     if (meanSquare(pcm) > this.tuning.energyThreshold ** 2) {
       this.whisperSpeechBytes += pcm.byteLength;
       this.whisperSilenceBytes = 0;
@@ -374,7 +382,7 @@ export class CascadeLive {
     this.whisperBytes = this.whisperSpeechBytes = this.whisperSilenceBytes = 0;
     this.learnerActive = false;
     this.events.push({ type: "voice_activity", activity: "end", offset_ms: null });
-    if (this.vad?.end() || speechBytes < 3200 || this.whisperPending >= 2) return;
+    if (speechBytes < 3200 || this.whisperPending >= 2) return;
     this.enqueueTranscription(audio);
   }
 
@@ -419,7 +427,7 @@ export class CascadeLive {
   }
 
   private async askToRepeat(since: number) {
-    if (this.generation || Date.now() < this.audioUntil) this.interrupt();
+    if (this.tutorBusy()) this.interrupt();
     const generation = new AbortController();
     this.generation = generation;
     this.events.push({ type: "cascade_unavailable", since });
@@ -456,13 +464,14 @@ export class CascadeLive {
     }
     const sampleSeconds = pcm.byteLength / 32000;
     if (this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
-        (this.generation || Date.now() < this.audioUntil)) {
-      const speech = !this.vad || (this.bufferedTranscription ? this.bufferedVoice : this.vad.playbackSpeech(pcm));
-      this.speechFrames = speech && meanSquare(pcm) > this.tuning.energyThreshold ** 2 ? this.speechFrames + sampleSeconds : 0;
+        this.tutorBusy()) {
+      const tuning = this.vad ? navigationTuning(this.bufferedTranscription) : this.tuning;
+      const speech = !this.vad || this.vad.playbackSpeech(pcm);
+      this.speechFrames = speech && meanSquare(pcm) >= tuning.energyThreshold ** 2 ? this.speechFrames + sampleSeconds : 0;
       const now = Date.now();
-      if (this.speechFrames === 0) this.candidateSuppressed = false;
+      if (this.speechFrames === 0) { if (!this.vad) this.candidateSuppressed = false; }
       else this.lastLoud = now;
-      const minimum = this.adaptive ? this.tuning.minSoundMs / 1000 : RECOGNIZED_SPEECH_SECONDS;
+      const minimum = this.adaptive ? tuning.minSoundMs / 1000 : RECOGNIZED_SPEECH_SECONDS;
       if (this.speechFrames + 1e-9 < minimum) return;
       if (!this.adaptive && this.config.interruption !== "observe") {
         this.interrupt();
@@ -485,7 +494,7 @@ export class CascadeLive {
   }
   addContext(text: string) { this.context.push(text); }
   prompt(text: string) { this.launch(text); }
-  tutorBusy() { return this.generation !== null || Date.now() < this.audioUntil; }
+  tutorBusy(): boolean { return this.generation !== null || Date.now() < this.audioUntil || (!!this.vad && !this.holdOutputForInterrupt && !this.tutorPlaybackDrained()); }
   updateCoachDelivery(plan: Pick<LessonPlan, "level" | "conversation_mode" | "correction_policy">) { this.coach?.updateDelivery(plan); if(this.schoolScope) this.schoolScope.level=plan.level; }
   deliveryFluent() { return this.coach?.deliveryFluent() ?? false; }
   fluentByDeclaration() { return this.coach?.fluentByDeclaration() ?? false; }
@@ -523,8 +532,8 @@ export class CascadeLive {
     this.events.push({ type: "interrupted", pause_ms: pauseMs });
   }
 
-  private incidental(text: string) {
-    return !!this.vad && this.tutorBusy() && hesitationOnly(text);
+  private incidental(text: string, final = true) {
+    return this.barge?.ignore(text, {playing:this.tutorBusy(), final}) ?? false;
   }
 
   private transcription(event: { error_code?: number; error_type?: string; tokens?: { text?: string; is_final?: boolean; end_ms?: number }[] }) {
@@ -538,10 +547,10 @@ export class CascadeLive {
     for (const token of event.tokens ?? []) {
       const text = token.text ?? "";
       const recognizedInterruption = this.speechFrames >= RECOGNIZED_SPEECH_SECONDS &&
-        (this.generation !== null || Date.now() < this.audioUntil);
-      if (this.adaptive && this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
+        this.tutorBusy();
+      if (!this.vad && this.adaptive && this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
           (this.pauseStarted !== null || recognizedInterruption) &&
-          !ENDPOINTS.has(text) && !this.incidental(this.learnerText + partial + text) && /[\p{L}\p{N}]/u.test(text)) {
+          !ENDPOINTS.has(text) && !this.incidental(this.learnerText + partial + text, false) && /[\p{L}\p{N}]/u.test(text)) {
         this.interrupt();
       }
       if (text && !ENDPOINTS.has(text) && !this.learnerActive) {
@@ -563,7 +572,14 @@ export class CascadeLive {
       }
       else partial += text;
     }
-    if (partial && !this.incidental(this.learnerText + partial)) this.events.push({ type: "interim_transcript", text: this.learnerText + partial });
+    // Review the whole recognition update, not the first word of an aside.
+    // A finalized endpoint above has already cleared learnerText.
+    const draft = this.learnerText + partial;
+    if (this.vad && this.adaptive && this.tutorBusy() &&
+        this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
+        (this.pauseStarted !== null || this.speechFrames + 1e-9 >= navigationTuning(false).minSoundMs/1000) &&
+        /[\p{L}\p{N}]/u.test(draft) && !this.incidental(draft, false)) this.interrupt();
+    if (partial && !this.incidental(draft, false)) this.events.push({ type: "interim_transcript", text: this.learnerText + partial });
   }
 
   private scopeRedirects = 0;
@@ -581,7 +597,8 @@ export class CascadeLive {
 
   private launch(text: string, learner = false) {
     if (!text.trim() || this.closed) return;
-    if (this.generation || Date.now() < this.audioUntil) this.interrupt();
+    if (this.tutorBusy()) this.interrupt();
+    if (this.vad) this.candidateSuppressed = false;
     // The recognizer has finalized the turn, and the next LLM request has not begun.
     // No extra provider call or delay; the coach consumes only the previous complete turn.
     let decision: CoachDecision | undefined;
@@ -1034,7 +1051,9 @@ export class CascadeLive {
   }
 
   private async speak(text: string, signal: AbortSignal, notice = false) {
+    let noted = false;
     const emitAudio = (pcm24k: Uint8Array) => {
+      if (!noted && pcm24k.byteLength) { this.barge?.spoken(text); noted = true; }
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
       this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     };
