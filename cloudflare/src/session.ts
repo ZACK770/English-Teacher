@@ -1,3 +1,5 @@
+import { reserveBlue } from "./blue-slots";
+import { schoolBlue } from "./school-blue";
 import { persistNextPreparation, type NextLessonPreparation } from "./next-lesson-prep";
 import { saveRecapLexicalEvidence } from "./lesson-recap-evidence";
 import { RECAP_EMAIL_GUIDANCE, RECAP_OFFER, directRecapEmailRequest, recapOfferConsent, recapRefusal, isRecapOffer, queueRecapEmail, flushRecapEmail } from "./lesson-recap-email";
@@ -523,10 +525,11 @@ export class TutorSession {
             learner_instructions:this.controls.learner_instructions?.replace("refer to yourself in feminine Hebrew forms.","refer to yourself in masculine Hebrew forms.")};
         }
       }
-      if (schoolVoiceRequired && this.cascadeConfig) {
-        const selected = this.cascadeConfig;
-        await this.latency("school_voice_selected",{model:selected.model,voice:selected.voice,tier:voiceTier,
-          speech:selected.speech==="soniox"?"Soniox":selected.googleKey ? "Google "+googleVoiceModel(selected.voice) : "Inworld"});
+      if (schoolVoiceRequired && this.cascadeConfig && allowance.mode !== "basic") {
+        const selected = this.cascadeConfig = await schoolBlue(this.cascadeConfig, this.env,
+          () => reserveBlue(this.env, this.leaseCallId, this.ownerId));
+        await this.latency("school_voice_selected",{model:selected.model,voice:selected.blue?.blueVoice ?? selected.voice,tier:voiceTier,
+          speech:selected.blue ? "BlueV3" : selected.speech==="soniox"?"Soniox":selected.googleKey ? "Google "+googleVoiceModel(selected.voice) : "Inworld"});
       }
       if (schoolVoiceRequired && !this.cascadeConfig && allowance.mode !== "basic") {
         this.reason = "call_failed";

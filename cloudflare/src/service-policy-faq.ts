@@ -12,6 +12,10 @@ const personalBalance = "כדי לברר כמה דקות נשארו לכם צר�
 export function servicePolicyReply(raw: string, faq: SchoolFaq, planName?: string, readiness = { cycleExpiry: faq.monthlyGrantReset === true, timelyCancellation: false }): string | undefined {
   const text = raw.normalize("NFKC").replace(/[\u0591-\u05bd\u05bf-\u05c7]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
   if (!text) return;
+  // Mirror the approved root menu without routing the caller or starting a lesson.
+  if (/^(?:שלום )?איך (?:מתחילים|אפשר להתחיל|אני מתחיל(?:ה)?) שיעור(?: ב?אנגלית)?$/.test(text)) {
+    return "בתפריט הראשי של ספיקול הקישו אחת לשיעור אנגלית.";
+  }
   const plan = faq.plans.find(item => item.name === planName);
   const namedStart = /סטארט|סטרט|\bstart\b/.test(text) || planName === "סטארט";
   // The public catalog cannot answer an individual account question, even
