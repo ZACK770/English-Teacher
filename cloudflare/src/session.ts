@@ -102,6 +102,8 @@ export class TutorSession {
   private lastHuman = Date.now();
   private lastTutorAudio = Date.now();
   private silenceNudges = 0;
+  private openingInterrupted = false;
+  private lastSpeechActivity = 0;
   private nudgedAt = 0;
   private clockPrevious = this.startedAt.getTime();
   private meteredAt: number | null = null;
@@ -993,8 +995,11 @@ export class TutorSession {
         await this.latency("lesson_coach_semantic", event.details).catch(() => {});
       } else if (event.type === "pilot_interruption") {
         await this.latency("pilot_interruption_" + event.phase, { elapsed_ms: event.elapsed_ms }).catch(() => {});
-      } else if (event.type === "voice_activity" && this.cascadeConfig && event.activity === "end") {
-        this.pilotTurnEndedAt = Date.now();
+      } else if (this.cascadeConfig && (event.type === "voice_activity" || event.type === "interim_transcript")) {
+        // An incidental transcript can have a start but no matching end. Defer
+        // silence checks on recent recognition without keeping the call alive.
+        this.lastSpeechActivity = Date.now();
+        if (event.type === "voice_activity" && event.activity === "end") this.pilotTurnEndedAt = this.lastSpeechActivity;
       } else if (event.type === "audio") {
         this.safety?.tutorAudio(event.pcm24k);
         if (this.safetyMuted) continue;
@@ -1028,7 +1033,15 @@ export class TutorSession {
             clearSent = true;
           } catch { /* Peer disconnected. */ }
         }
-        if (this.ai instanceof CascadeLive) this.ai.acknowledgeInterrupt();
+        if (this.ai instanceof CascadeLive) {
+          this.ai.acknowledgeInterrupt();
+          if (this.schoolCascade && !this.firstSent) {
+            // The connecting clip is not a tutor turn. The opening generation
+            // may have been cancelled before any tutor frame reached the phone.
+            this.openingInterrupted = true;
+            this.lastSpeechActivity = Date.now();
+          }
+        }
         await this.latency("tutor_interrupted", this.cascadeConfig ? { ...queued, clear_sent: clearSent, candidate_ms: event.pause_ms ?? null } : queued);
       } else if (event.type === "transcript") {
         if (this.safety?.transcript(event.role, event.rawText ?? event.text, event.finished) && !this.safetyMuted) {
@@ -1742,24 +1755,33 @@ export class TutorSession {
   }
 
   private maybeNudgeSilence(now: number) {
-    if(this.ai instanceof CascadeLive && this.ai.waitingForLearner(now))return;
-    if (!this.ai || !this.controls?.lesson || this.pendingEmail || !this.firstSent || this.reconnecting || this.closingSent || this.finalSent || this.output.length) return;
-    if (this.voiceOption && this.ai instanceof CascadeLive && !this.ai.tutorBusy() &&
+    if (!this.ai || !this.controls?.lesson || this.pendingEmail || this.reconnecting || this.closingSent || this.finalSent ||
+        this.output.length || this.reason || this.abort.signal.aborted || this.safetyMuted || this.privatePaymentAudio) return;
+    if (!this.firstSent && !this.openingInterrupted) return;
+    // Cascade.prompt interrupts the current generation. Never use a silence
+    // check to cancel a reply that is still being generated or played.
+    if (this.ai instanceof CascadeLive && (this.ai.waitingForLearner(now) || this.ai.tutorBusy() || this.ai.playbackPaused(now))) return;
+    const lastSpeech = Math.max(this.lastHuman, this.lastSpeechActivity);
+    if (this.firstSent && this.voiceOption && this.ai instanceof CascadeLive &&
         !this.safetyMuted && !this.privatePaymentAudio && !this.salesWindowOpen && !this.directVoiceTest &&
-        this.meter.learnerTurns>0 && now-Math.max(this.lastHuman,this.lastTutorAudio)>=3000 &&
+        this.meter.learnerTurns>0 && now-Math.max(lastSpeech,this.lastTutorAudio)>=3000 &&
         this.voiceOption.take() && this.ai.offerNoa()) {
       this.lastTutorAudio=now;
       return;
     }
-    if (this.lastHuman > this.nudgedAt) this.silenceNudges = 0;
-    if (!silenceNudgeDue(now, this.lastHuman, this.lastTutorAudio, this.silenceNudges)) return;
+    // Until playback actually starts, further interruptions must not replenish
+    // the retry budget. Afterwards use the usual per-silence limit.
+    if (this.firstSent && this.lastHuman > this.nudgedAt) this.silenceNudges = 0;
+    if (!silenceNudgeDue(now, lastSpeech, this.lastTutorAudio, this.silenceNudges)) return;
     this.silenceNudges++;
     this.nudgedAt = this.lastTutorAudio = now;
-    this.ai.prompt(this.controls.trial_phone && (this.trialEnglish || (this.ai instanceof CascadeLive && this.ai.deliveryFluent()))
+    this.ai.prompt(!this.firstSent
+      ? 'APPLICATION NOTE: No teacher audio has reached the caller yet. Ask briefly in Hebrew whether they can hear you and wait. Do not assume they heard a question, ask for a name, or restart the lesson.'
+      : this.controls.trial_phone && (this.trialEnglish || (this.ai instanceof CascadeLive && this.ai.deliveryFluent()))
       ? 'APPLICATION NOTE: briefly check whether the learner can hear you. If the learner did not understand the last English sentence, translate that sentence into Hebrew and wait. Keep the same structured English exchange; do not restart intake or switch the lesson back to Hebrew.'
       : this.controls.trial_phone || (this.schoolCascade && this.controls.sales)
       ? AD_SCHOOL_SILENCE_NUDGE_NOTE : this.controls.phone_lesson ? PHONE_SILENCE_NUDGE_NOTE : SILENCE_NUDGE_NOTE);
-    void this.progress.logDiagnostic(this.profileId, this.callId, "silence_nudge", { nudge: this.silenceNudges }).catch(() => {});
+    void this.progress.logDiagnostic(this.profileId, this.callId, "silence_nudge", { nudge: this.silenceNudges, before_first_audio: !this.firstSent }).catch(() => {});
   }
 
   private maybeOpenSalesWindow(now: number) {
