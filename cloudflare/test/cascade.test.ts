@@ -968,10 +968,10 @@ describe("isolated Technoline cascade", () => {
   });
 });
 
-it("pins a free lesson to backup after a Qwen failure and flags unreported cost",async()=>{
+it("pins a free lesson to backup after a Luna failure and flags unreported cost",async()=>{
   const run = vi.fn().mockResolvedValue({choices:[{message:{content:"Welcome."}}]});
   const {engine,requests}=fixture(false,false,undefined,0,undefined,new Response(null,{status:503}),
-    {run} as unknown as Ai,{trialRoute:true,model:"qwen/qwen3.5-35b-a3b"});
+    {run} as unknown as Ai,{trialRoute:true,model:"openai/gpt-6-luna",temperature:0.6});
   await engine.connect();
   try {
     const meter=new SessionMeter();
@@ -986,6 +986,10 @@ it("pins a free lesson to backup after a Qwen failure and flags unreported cost"
     }
     expect(run).toHaveBeenCalledTimes(2);
     expect(requests.filter(r=>r.url.startsWith("https://openrouter"))).toHaveLength(1);
+    const sent = requests.find(r => r.url.startsWith("https://openrouter"))!.body;
+    expect(sent).not.toHaveProperty("temperature");
+    expect(sent).toMatchObject({model:"openai/gpt-6-luna",stream:true,reasoning:{enabled:false}});
+    expect(sent.tools[0].function.name).toBe("record_lesson_summary");
     expect(meter.cascadeCosts()).toMatchObject({llm_partial:true,trial_backup:true});
   }finally{engine.close()}
 });

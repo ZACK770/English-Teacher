@@ -534,7 +534,7 @@ export class TutorSession {
       if (schoolVoiceRequired && this.cascadeConfig && allowance.mode !== "basic") {
         const selected = this.cascadeConfig = await schoolBlue(this.cascadeConfig, this.env,
           () => reserveBlue(this.env, this.leaseCallId, this.ownerId));
-        if (trialEnabled(allowance.mode, phoneLesson?.language, this.env.SCHOOL_TRIAL_QWEN === "on",
+        if (trialEnabled(allowance.mode, phoneLesson?.language, this.env.SCHOOL_TRIAL_LUNA === "on",
           {offer:!!this.offerCall,qa:qaPhoneTrial,test:!!testChannel || !!this.pilotBrowser,direct:!!this.schoolDirectKey})) {
           selected.model = trialModel;
           selected.trialRoute = true;
