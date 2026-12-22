@@ -1,3 +1,4 @@
+import {googleOnlyIvr} from "../src/speakcall-google-ivr";
 import { menuRecording } from "./menu-recording-fixture";
 import {beforeEach,afterEach,describe,expect,it,vi} from "vitest";
 import {DatabaseSync} from "node:sqlite";
@@ -81,8 +82,17 @@ describe("dedicated inbound information and service admission",()=>{
   expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"4"})).toMatchObject({goTo:"/4"});
   expect(await callback("quota","map-quota",{PBXextensionPath:"/88",isaacQuota:"2"})).toMatchObject({type:"simpleMenu",enabledKeys:"0,1,4"});
  });
+ it("renders the /4 information prompt through Google and never falls back to the outdated case-filing recording",async()=>{
+  const live=(id:string)=>handleCallback(new Request("https://example.test/v1/technoline/ivr/service?key=cb&PBXnum=0765673575&PBXextensionPath=/4&PBXphone="+phone+"&PBXcallId="+id),env,settings(env),"service",undefined,googleOnlyIvr);
+  const speak=vi.spyOn(BasicTranslator.prototype,"speak").mockRejectedValueOnce(new Error("offline")).mockResolvedValue(new Uint8Array(640).fill(2));
+  expect(await live("audio-down")).toMatchObject({type:"goTo",goTo:"/4/1"});
+  const result=await live("audio-up");
+  expect(result).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1,2",files:[{fileLink:expect.stringContaining("/fixed-google/")}]});
+  expect(speak).toHaveBeenCalledWith("להשארת הודעה, הקישו אחת. למידע בשיחה עם נציג שירות וירטואלי, הקישו שתיים. לתפריט הראשי, הקישו אפס.","he-IL","Chirp3-HD-Charon",false);
+  expect(await callback("service","audio-up",{isaacServiceMode:"0"})).toMatchObject({type:"goTo",goTo:"/"});
+ });
  it("retains existing voicemail recording at /4 and provides service conversation on key 2",async()=>{
-  expect(await callback("service","vm")).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1,2",files:[menuRecording("ivr-approved-service","https://example.test")]});
+  expect(await callback("service","vm")).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1,2",files:[{text:"להשארת הודעה, הקישו אחת. למידע בשיחה עם נציג שירות וירטואלי, הקישו שתיים. לתפריט הראשי, הקישו אפס."}]});
   await b.saveContext("failed-rep",{service_voice_failed:true});
   expect(await callback("service","failed-rep")).toMatchObject({type:"record",name:"isaacMessage"});
   expect(await callback("service","vm",{isaacServiceMode:"1"})).toMatchObject({type:"record",name:"isaacMessage"});
@@ -280,4 +290,18 @@ describe("Microsoft voicemail transcription",()=>{
     status:"ready",audio_ready:1,transcript:fail?"חזרה לתפריט":"הודעה סינתטית",
   });
  });
+});
+
+import { consumeTutorAdmission, issueTutorAdmission } from "../src/service-voice-admission";
+it("requires a fresh same-caller menu transition for each shared lesson stream", async () => {
+  const frame = callFrame("lesson");
+  expect(await consumeTutorAdmission(env, frame)).toBe(false);
+  await issueTutorAdmission(env, frame.callId, phone);
+  expect(await consumeTutorAdmission(env, callFrame("other"))).toBe(false);
+  expect(await consumeTutorAdmission(env, callFrame("lesson", CH14_OWNER_PHONE))).toBe(false);
+  expect(await consumeTutorAdmission(env, frame)).toBe(true);
+  expect(await consumeTutorAdmission(env, frame)).toBe(false);
+  await issueTutorAdmission(env, frame.callId, phone);
+  db.sql.exec("UPDATE console_records SET body=json_set(body,'$.expires',0) WHERE kind='tutor-admission'");
+  expect(await consumeTutorAdmission(env, frame)).toBe(false);
 });

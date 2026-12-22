@@ -73,7 +73,7 @@ async function subscribe(letter = "a", customerId = "owner", standing = true, pl
 }
 
 describe("phone subscription cancellation", () => {
-  it("routes paymentResponse 8→3 through confirmation, cancellation and back to the service submenu", async () => {
+  it("routes paymentResponse 8→3 through confirmation, cancellation and back to customer support", async () => {
     const sub = await subscribe();
     const configured = { ...env, SALES_MENU_MODE: "single", NEDARIM_PHONE_ENABLED: "true", NEDARIM_PHONE_TERMINAL: "test", NEDARIM_WEBHOOK_SECRET: "test" } as Env;
     const params = { PBXcallId: "menu-call", PBXphone: "0501111111", isaacSinglePackage: "8", isaacSalesService: "3" };
@@ -85,14 +85,14 @@ describe("phone subscription cancellation", () => {
       .toContain("ביטול המנוי הושלם");
     expect((await store.get(sub.id)).status).toBe("cancelled");
     expect(await paymentResponse(pay, configured, "/", { ...params, isaacCancelSubscription: "0" }, "owner", ["school-step"]))
-      .toMatchObject({ type: "goTo", goTo: "/3", removeParams: ["isaacSalesService", "isaacCancelSubscription"] });
+      .toMatchObject({ type: "goTo", goTo: "/4", removeParams: ["isaacSinglePackage", "isaacSalesService", "isaacCancelSubscription"] });
   });
-  it("speaks Hebrew when no subscription exists, then returns to the service submenu", async () => {
+  it("speaks Hebrew when no subscription exists, then returns to customer support", async () => {
     const response = await respond();
     expect(response).toMatchObject({ type: "simpleMenu", name: "isaacCancelSubscription", enabledKeys: "0" });
     expect(messages(response)).toContain("לא נמצא מנוי פעיל");
     expect(await respond({ isaacCancelSubscription: "0" })).toEqual({
-      type: "goTo", goTo: "/3", removeParams: ["isaacSalesService", "isaacCancelSubscription"],
+      type: "goTo", goTo: "/4", removeParams: ["isaacSinglePackage", "isaacSalesService", "isaacCancelSubscription"],
     });
     expect(fetch).not.toHaveBeenCalled();
     const events = await b.list("ivr-events");
@@ -161,6 +161,16 @@ describe("phone subscription cancellation", () => {
     expect((await store.get(first.id)).status).toBe("cancelled");
     expect((await store.get(second.id)).status).toBe("cancelled");
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it("routes to support on zero after a failed cancellation, without retrying", async () => {
+    const sub = await subscribe();
+    await respond();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("ERROR"));
+    expect(messages(await respond({ isaacCancelSubscription: "1" }))).toContain("לחזרה לשירות לקוחות");
+    expect(messages(await respond())).toContain("לחזרה לשירות לקוחות");
+    expect(await respond({ isaacCancelSubscription: "0" }, "owner", "/99")).toMatchObject({ goTo: "/99/4" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((await store.get(sub.id)).status).toBe("active");
   });
   it("reports provider failure honestly and permits an idempotent retry", async () => {
     const sub = await subscribe();

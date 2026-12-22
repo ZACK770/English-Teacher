@@ -2,7 +2,7 @@ import { buyerQuoteName, markPublicSalesMenu, publicPackageForSalesAudio, verifi
 import { buyerQuoteSpeech } from "./buyer-quote-speech";
 import { type Env, extensionPath, paymentsConfigured, randomHex, nowIso } from "./env";
 import { PackageSchema } from "./business";
-import { type SchoolFaq, schoolFaqMonthlyDetails } from "./school-faq";
+import { type SchoolFaq, schoolFaqMonthlyDetails, schoolPlanPrice } from "./school-faq";
 import { buyerQuoteText, canPurchaseByPhone, PaymentStore, paymentResponse, SCHOOL_SALES_PACKAGE_IDS } from "./payments";
 import { START_PACKAGE, START_INTRO_PRICE, startIntroAvailability } from "./start-intro";
 import { subscriptionCancellationResponse } from "./subscription-cancel";
@@ -124,7 +124,12 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
   };
   const renderInfo=async(kind:InfoKind)=>{
     if(kind==="plans"){
-      const text=schoolFaqMonthlyDetails({...await loadFaq(),startIntroAvailable:false});
+      const catalog=await loadFaq();
+      const plans=catalog.plans.filter(p=>SCHOOL_SALES_PACKAGE_IDS.includes(p.id));
+      const monthly=schoolFaqMonthlyDetails({...catalog,plans,startIntroAvailable:false});
+      const courses=plans.filter(p=>p.billing==="one_time"&&p.duration_months)
+        .map(p=>`${p.name}: ${schoolPlanPrice(p)}, עד ${p.monthly_minutes||p.minutes} דקות בחודש. ניתן לפרוס עד ${p.max_payments} תשלומים.`);
+      const text=[monthly,...courses,...(courses.length?["הקורסים אינם מתחדשים אוטומטית."]:[])].join(" ");
       const spoken=strictGoogleAudio?buyerQuoteSpeech(text.replace(/(\d),(?=\d{3}\b)/g,"$1").replaceAll(' ש"ח'," שקלים")):text;
       return spoken?info(spoken,true,kind):toService();
     }
@@ -176,6 +181,7 @@ export async function buyerSalesResponse(store:PaymentStore,env:Env,base:string,
     const result=await subscriptionCancellationResponse(b,env,base,p,customerId);
     if(result.type==="goTo"){
       if(result.goTo===extensionPath(base,"/3"))return enterStage("accounting");
+      if(result.goTo===extensionPath(base,"/4"))return toService();
       return {...result,removeParams:clear};
     }
     return {...result,removeParams:[...new Set([...(result.removeParams??[]),MENU,ACCOUNT,FAQ,FAQ_BACK])]};
