@@ -89,7 +89,7 @@ export class ServiceChat {
         const estimate = Math.ceil(new TextEncoder().encode(body).byteLength / 3);
         cost = (1.5 * estimate + 9 * limit) / 1e6;
         const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",{
-          method:"POST",redirect:"error",signal,headers:{"x-goog-api-key":key,"Content-Type":"application/json"},body,
+          method:"POST",redirect:"manual",signal,headers:{"x-goog-api-key":key,"Content-Type":"application/json"},body,
         });
         if (!response.ok) {
           await response.body?.cancel().catch(()=>{});

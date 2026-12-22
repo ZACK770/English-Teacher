@@ -1,3 +1,4 @@
+import {planSpeech} from "./plan-speech";
 // Keep punctuation/spacing with the preceding words; switch only on script.
 export function speechRuns(text:string):{language:"he"|"en";text:string}[]{
   const runs:{language:"he"|"en";text:string}[]=[];
@@ -15,6 +16,7 @@ export function speechRuns(text:string):{language:"he"|"en";text:string}[]{
   return runs;
 }
 export const inworldSpeechText=(text:string,model:string,language:string|undefined)=>{
+  text=planSpeech(text);
   if(language!=="mixed"||model!=="inworld-tts-2")return text;
   const escape=(s:string)=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
   return speechRuns(text).map(r=>'<lang lang="'+(r.language==="he"?"he-IL":"en-US")+'">'+escape(r.text)+"</lang>").join("");

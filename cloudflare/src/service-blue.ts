@@ -1,3 +1,4 @@
+import {blueSpeech} from "./plan-speech";
 import {concat,downsample24kTo8k} from "./audio";
 import type {Env} from "./env";
 type Config=Pick<Env,"BLUE_TTS_URL"|"BLUE_TTS_TOKEN"|"SERVICE_BLUE_TTS">;
@@ -15,9 +16,9 @@ export async function serviceBlue(text:string,env:Config,signal:AbortSignal):Pro
     const u=new URL(url);
     if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash)return null;
     const response=await fetch(url,{
-      method:"POST",redirect:"error",signal:controller.signal,
+      method:"POST",redirect:"manual",signal:controller.signal,
       headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
-      body:JSON.stringify({text,voice:"daniel"})
+      body:JSON.stringify({text:blueSpeech(text),voice:"daniel"})
     });
     if(response.status!==200||response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="audio/pcm"||!response.body)return null;
     const reader=response.body.getReader();

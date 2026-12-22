@@ -1,3 +1,4 @@
+import {planSpeech} from "./plan-speech";
 import {reserveBlue} from "./blue-slots";
 import {ServiceChat} from "./service-chat";
 import {serviceBlue} from "./service-blue";
@@ -59,7 +60,7 @@ export class ServiceVoiceSession {
         if(!pcm)this.blueEnabled=false;
       }
       this.abort.signal.throwIfAborted();
-      pcm??=await synth.speak(text,"he-IL","Standard-B");
+      pcm??=await synth.speak(planSpeech(text),"he-IL","Standard-B");
       this.abort.signal.throwIfAborted();
       for(let offset=0;offset<pcm.length;offset+=FRAME_BYTES){
         const frame=new Uint8Array(FRAME_BYTES);frame.set(pcm.subarray(offset,offset+FRAME_BYTES));
