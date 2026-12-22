@@ -1,7 +1,7 @@
 import {servicePolicyReply} from "./service-policy-faq";
 import type {Env} from "./env";
 import {acquireGeminiBudget} from "./gemini-budget";
-import {schoolPlanComparison, type SchoolFaq} from "./school-faq";
+import {schoolFaqReply, schoolPlanComparison, type SchoolFaq} from "./school-faq";
 import {serviceGuide} from "./service-guide";
 import type {ServiceTurn} from "./service-voice-conversation";
 
@@ -13,6 +13,10 @@ type Result = {
   candidates?: {finishReason?: string; content?: {parts?: {thought?: boolean; text?: string}[]}}[];
   usageMetadata?: {promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number};
 };
+
+function spokenWords(answer:string) {
+  return continueService(answer).normalize("NFKD").replace(/\p{M}/gu,"").replace(/[^\p{L}\p{N}]+/gu," ").trim();
+}
 
 function safeReply(answer: string, guide: string): boolean {
   const text = answer.normalize("NFKC").replace(/[\u0591-\u05c7\u200b-\u200f]/g,"");
@@ -37,17 +41,27 @@ function continueService(answer:string):string {
 /** One service admission only. No tools, caller metadata, persistence or account mutations. */
 export class ServiceChat {
   private backupOnly=false;
+  private failedAnswer=false;
+  private rejection(answer:string,guide:string) {
+    if(!answer.trim())return "empty";
+    if(!safeReply(answer,guide))return "unverified";
+    const words=spokenWords(answer);
+    if(!words.includes(" ") || /^(?:אין|לא|כן|איני)(?: (?:אין|לא|כן|איני))*$/.test(words) || /^(?:אין לי|אין לי מושג|לא יודע|לא יודעת|אני לא יודע|אני לא יודעת)$/.test(words))return "fragment";
+    const previous=this.history.at(-1);
+    if(previous?.role==="model" && spokenWords(previous.parts[0].text)===words)return "duplicate";
+  }
   route="none";
   private history: Turn[] = [];
   constructor(private env: Env, private load: () => Promise<SchoolFaq>, private parent: AbortSignal) {}
 
   async respond(raw: string): Promise<ServiceTurn> {
     this.parent.throwIfAborted();
+    this.route="input";
     const exit = raw.normalize("NFKC").replace(/[\u0591-\u05c7]/g,"").replace(/[^\p{L}\p{N}]+/gu," ").trim().toLowerCase();
     if (/^(?:חזרה(?: לתפריט(?: החבילות| השירות)?)?|לתפריט(?: החבילות| השירות)?|סיימתי|זה הכל|תודה רבה שלום|return to menu|goodbye)$/.test(exit))
       return {text:"תודה, חוזרים לתפריט.",returnTo:exit.includes("חבילות") ? "sales" : "service"};
     const key = this.env.GEMINI_API_KEY?.trim();
-    if (!key || !raw.trim() || raw.length > 500) return {text:fallback};
+    if (!raw.trim() || raw.length > 500) return {text:fallback};
     const text = raw.replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi,"[מייל]").replace(/\+?(?:\d[ .()-]*){6,}/g,"[מספר]");
     const user: Turn = {role:"user",parts:[{text}]};
     const stop = new AbortController();
@@ -57,38 +71,40 @@ export class ServiceChat {
       const faq=await this.load();
       const guide=serviceGuide(faq)+"\nברכת הפתיחה כבר הושמעה. המשך ישירות בלי ברכה, הצגה עצמית או חזרה על שאלת הפתיחה.";
       const remember=(answer:string)=>{
+        this.failedAnswer=false;
         answer=continueService(answer);
         this.history=[...this.history.slice(-4),user,{role:"model" as const,parts:[{text:answer}]}];
         return {text:answer};
       };
+      if (/(?:שלוחה|מקש|הקשה על|מקישה? על|לוחץ על|לוחצת על) (?:מספר )?(?:אחת|אחד|1)(?: |$)/.test(exit)
+          && /בחינם|חינם|ניסיון|נסיון|ללא תשלום/.test(exit) && !/חויב|חיוב|ביטל|לבטל|שילמ|החזר|כרטיס/.test(exit)){
+        this.route="lesson_access";
+        return remember("במקש אחת בתפריט הראשי מתחילים שיעור. אם נשאר לכם זמן ניסיון, אפשר לתרגל בחינם במסגרת הזמן הזה. אין לי גישה ליתרה האישית שלכם.");
+      }
       const comparison=schoolPlanComparison(text,faq);
       if(comparison){this.route="catalog";return remember(comparison.text);}
-      const backup=async(reason:string)=>{
+      const backup=(reason:string)=>{
         this.parent.throwIfAborted();
-        this.backupOnly=true;
+        // Reject one bad completion without turning it into a call-long outage.
+        // During actual outages use verified answers only. Never ask another
+        // model to invent policy or feed its answer into later context.
+        if(/^(?:http_|transport$|guard$|unavailable$)/.test(reason))this.backupOnly=true;
         this.route=reason+"_guide";
-        const known=servicePolicyReply(text,faq);
+        const known=servicePolicyReply(text,faq)
+          ?? (/^איך (?:מחליפים|בוחרים) מורה$/.test(exit) ? "באזור האישי מקישים אחת לבחירת מורה." : undefined)
+          ?? schoolFaqReply(text,faq);
         if(known)return remember(known);
-        if(!this.env.AI)return {text:fallback};
-        const deadline=AbortSignal.any([this.parent,AbortSignal.timeout(2600)]);
-        try{
-          const out=await Promise.race([
-            this.env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast",{
-              messages:[{role:"system",content:guide},...[...this.history,user].map(t=>({role:t.role==="model"?"assistant":"user",content:t.parts[0].text}))],
-              temperature:0.1,max_tokens:140
-            },{signal:deadline}),
-            new Promise<null>(resolve=>deadline.addEventListener("abort",()=>resolve(null),{once:true}))
-          ]) as {response?:string,choices?:{message?:{content?:string}}[]}|null;
-          this.parent.throwIfAborted();
-          const reply=out?.response??out?.choices?.[0]?.message?.content;
-          if(typeof reply==="string"&&safeReply(reply,guide)){
-            this.route=reason+"_ai";
-            return remember(reply.trim());
-          }
-        }catch{this.parent.throwIfAborted();}
         this.route=reason+"_voicemail";
+        if(this.failedAnswer)return {text:"לא הצלחתי לברר את זה. חוזרים לתפריט השירות, שם אפשר להקיש אחת להשארת הודעה.",returnTo:"service" as const};
+        this.failedAnswer=true;
         return {text:fallback};
       };
+      const previous=this.history.at(-1);
+      if(!this.failedAnswer && previous?.role==="model" && /^(?:עוד פעם|שוב|תחזור על זה|אפשר לחזור על זה)(?: בבקשה)?$/.test(exit)){
+        this.route="requested_repeat";
+        return {text:previous.parts[0].text};
+      }
+      if(!key)return backup("unavailable");
       if(this.backupOnly)return backup("pinned");
       const body = JSON.stringify({
         systemInstruction:{parts:[{text:guide}]},contents:[...this.history,user],
@@ -116,7 +132,8 @@ export class ServiceChat {
         const candidate = result.candidates?.[0];
         if (candidate?.finishReason !== "STOP") return backup("incomplete");
         const answer = candidate.content?.parts?.filter(p=>!p.thought).map(p=>p.text ?? "").join("").trim();
-        if (!answer || !safeReply(answer,guide)) return backup("invalid");
+        const rejected=this.rejection(answer??"",guide);
+        if (rejected || !answer) return backup(rejected??"empty");
         this.route="gemini";
         return remember(answer);
       } catch {

@@ -20,6 +20,8 @@ it("removes a repeated spoken welcome and remembers only the useful answer",asyn
   const c=chat();
   expect((await c.respond("איך מתחילים שיעור?")).text).toBe(answer);
   expect((await c.respond("עוד פעם בבקשה")).text).toBe(answer);
+  expect(request).toHaveBeenCalledOnce();
+  await c.respond("ואחר כך?");
   const payload=JSON.parse(request.mock.calls[1][1].body);
   expect(payload.systemInstruction.parts[0].text).toContain("ברכת הפתיחה כבר הושמעה");
   expect(payload.contents[1].parts[0].text).toBe(answer);
@@ -30,11 +32,11 @@ it("keeps the conversation open if the model only repeated the welcome",async()=
   expect(await chat().respond("שלום")).toEqual({text:"אני מקשיב. מה השאלה?"});
 });
 
-it("also suppresses a second greeting on the backup model",async()=>{
+it("never passes an outage to the free-form backup model",async()=>{
   vi.stubGlobal("fetch",vi.fn().mockResolvedValue(new Response(null,{status:503})));
   const run=vi.fn().mockResolvedValue({response:"שלום שוב! איך אפשר לעזור לך היום? באיזה שלב נתקעתם?"});
-  expect((await chat({run}).respond("משהו לא עובד")).text).toBe("באיזה שלב נתקעתם?");
-  expect(run.mock.calls[0][1].messages[0].content).toContain("ברכת הפתיחה כבר הושמעה");
+  expect((await chat({run}).respond("משהו לא עובד")).text).toContain("להשארת הודעה");
+  expect(run).not.toHaveBeenCalled();
 });
 
 it("preserves ordinary questions and does not bypass safety checks",async()=>{

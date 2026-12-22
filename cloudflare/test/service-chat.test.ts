@@ -39,8 +39,9 @@ it("only includes public plans and verified promotions",()=>{
 it("answers freely from the service sheet with bounded masked history and metering",async()=>{
   const c=chat();
   const answer="באיזה שלב נתקעתם?";
-  request.mockImplementation(async()=>result(answer));
-  for(let i=0;i<6;i++)expect(await c.respond("אני לא מסתדר 0501234567 me@example.com")).toEqual({text:answer});
+  let turn=0;
+  request.mockImplementation(async()=>result(turn++%2 ? answer : "מה ניסיתם לעשות?"));
+  for(let i=0;i<6;i++)expect(await c.respond("אני לא מסתדר 0501234567 me@example.com")).toEqual({text:i%2 ? answer : "מה ניסיתם לעשות?"});
   const body=JSON.parse(request.mock.calls[5][1].body);
   expect(body.contents).toHaveLength(7);
   expect(body.systemInstruction.parts[0].text).toContain("ספיקול");
@@ -126,4 +127,53 @@ it("uses the verified catalog for direct pricing comparisons before generation",
  expect(result.text).not.toContain("spoof");
  expect(c.route).toBe("catalog");
  expect(request).not.toHaveBeenCalled();
+});
+
+it("explains key one without promising personal free access",async()=>{
+ const c=chat();
+ const a=await c.respond("אם אני נכנסת לשלוחה אחת זה בחינם?");
+ expect(a.text).toContain("אם נשאר לכם זמן ניסיון");
+ expect(request).not.toHaveBeenCalled();
+});
+it.each(["אֵין.","כן, אין","אין אין"])("does not speak or remember a hollow answer %s or pin a rejected completion",async response=>{
+ const ai={run:vi.fn().mockResolvedValue({response})};
+ const c=new ServiceChat({...env,AI:ai} as unknown as Env,async()=>faq,new AbortController().signal);
+ request.mockResolvedValueOnce(result("אין.")).mockResolvedValueOnce(result("אפשר לבחור מורה באזור האישי."));
+ expect((await c.respond("איך זה עובד?")).text).toContain("להשארת הודעה");
+ expect((await c.respond("איך מחליפים מורה?")).text).toContain("באזור האישי");
+ expect(JSON.parse(request.mock.calls[1][1].body).contents).toHaveLength(1);
+});
+it("never voices unverified outage responses and offers a clear exit",async()=>{
+ const ai={run:vi.fn().mockResolvedValue({response:"אין לי גישה לחשבון."})};
+ const c=new ServiceChat({...env,AI:ai} as unknown as Env,async()=>faq,new AbortController().signal);
+ request.mockResolvedValueOnce(new Response(null,{status:503}));
+ expect((await c.respond("יש לי מנוי?")).text).toContain("להשארת הודעה");
+ expect(ai.run).not.toHaveBeenCalled();
+ expect((await c.respond("סליחה?")).returnTo).toBe("service");
+ expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("answers the free lesson question after a rejected Gemini answer without a backup dialogue",async()=>{
+ const ai={run:vi.fn().mockResolvedValue({response:"אין."})};
+ const c=new ServiceChat({...env,AI:ai} as unknown as Env,async()=>faq,new AbortController().signal);
+ request.mockResolvedValueOnce(result("החיוב בוצע")).mockResolvedValueOnce(result("באיזה שלב נתקעתם?"));
+ expect((await c.respond("בדקתם את החשבון?")).text).toContain("להשארת הודעה");
+ expect((await c.respond("אם נכנסים לשלוחה אחת האם זה בחינם")).text).toContain("אם נשאר לכם זמן ניסיון");
+ expect((await c.respond("עוד פעם בבקשה")).text).toContain("אם נשאר לכם זמן ניסיון");
+ expect((await c.respond("עכשיו יש לי בעיה")).text).toContain("באיזה שלב");
+ expect(request).toHaveBeenCalledTimes(2);
+ expect(ai.run).not.toHaveBeenCalled();
+});
+it.each([["","empty"],["אין.","fragment"],["החיוב בוצע","unverified"]])("reports only the rejection category for %s",async(answer,reason)=>{
+ const c=chat();
+ request.mockResolvedValueOnce(result(answer));
+ await c.respond("אני צריכה עזרה");
+ expect(c.route).toBe(reason+"_voicemail");
+});
+it("distinguishes a loop from an explicit repeat request",async()=>{
+ const c=chat();
+ request.mockImplementation(async()=>result("באיזה שלב נתקעתם?"));
+ await c.respond("עזרה בבקשה");
+ await c.respond("לא הבנתי");
+ expect(c.route).toBe("duplicate_voicemail");
 });
