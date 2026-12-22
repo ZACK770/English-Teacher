@@ -1,3 +1,4 @@
+import {teacherPacing} from "./teacher-pacing";
 import { SchoolVad, hesitationOnly } from "./vad/school";
 import { failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
 import { streamSchoolBlue, type SchoolBlue } from "./school-blue";
@@ -566,6 +567,8 @@ export class CascadeLive {
   }
 
   private scopeRedirects = 0;
+  private waitUntil = 0;
+  waitingForLearner(now:number){return now<this.waitUntil;}
 
   private syncTeacherVoice() {
     const blue = this.config.blue;
@@ -589,6 +592,14 @@ export class CascadeLive {
     if (mixedStop) text = "Please end the call now.";
     const scopeTopic = mixedStop ? undefined : restricted;
     const canRespond = learner && !scopeTopic && !mixedStop && !explicitLearnerStop(text);
+    if(learner)this.waitUntil=0;
+    const pacing=canRespond && this.config.schoolVad ? teacherPacing(text) : undefined;
+    if(pacing==="wait"){
+      this.waitUntil=Date.now()+15000;
+      this.coach?.tutorInterrupted();
+      return;
+    }
+    if(pacing && this.config.blue && !this.config.blue.failed)this.config.blue.slow=pacing==="slow";
     const voiceReply = canRespond && (this.config.blue || this.schoolScope || this.schoolFaq)
       ? teacherVoiceReply(text, this.config.blue) : undefined;
     this.syncTeacherVoice();
