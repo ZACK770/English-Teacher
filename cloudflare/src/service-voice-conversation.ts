@@ -1,6 +1,6 @@
 import {visiblePhone} from "./phone";
 import {servicePolicyReply} from "./service-policy-faq";
-import {schoolFaqReply,schoolFaqMonthlyDetails, type SchoolFaq} from "./school-faq";
+import {schoolPlanComparison,schoolFaqReply,schoolFaqMonthlyDetails, type SchoolFaq} from "./school-faq";
 
 type Kind="complaint"|"service"|"cancel_request";
 export type ServiceIntake = (input:{kind:Kind;details?:string;callback?:boolean;callbackPhone?:string})=>Promise<{id:string;state:"open"|"closed";callbackQueued:boolean}>;
@@ -99,7 +99,7 @@ export class ServiceVoiceConversation {
     if(this.awaiting==="reason"&&this.intakeKind){
       if(negative.test(text)){this.awaiting=null;return{text:"אין חובה להסביר. הבקשה שכבר נקלטה נשארת לטיפול."};}
       // A direct pricing question remains a question, not complaint details.
-      if(!/מחיר|כמה עולה|כמה דקות|כמה זמן|איך משלמים|מתחדש|מבצע/.test(text)){
+      if(!/מחיר|כמה עולה|כמה דקות|כמה זמן|איך משלמים|מתחדש|מבצע|הבדל בין החבילות|הכי זול/.test(text)){
         const r=await this.save({kind:this.intakeKind,details:raw.slice(0,1000)});this.awaiting=null;
         return{text:r.state==="closed"?"הבקשה כבר נסגרה לטיפול.":"תודה, הפרטים נוספו לבקשה הקיימת. אפשר לשאול שאלה נוספת או לחזור לתפריט."};
       }
@@ -108,6 +108,8 @@ export class ServiceVoiceConversation {
     if(service)return this.open("service",request?raw.slice(0,600):undefined);
     const named=PLAN_NAMES.find(([pattern])=>pattern.test(text)); if(named)this.plan=named[1];
     const faq=await this.load();
+    const comparison=schoolPlanComparison(raw,faq);
+    if(comparison){this.plan=comparison.plan??"";return {text:comparison.text};}
     const follow=/^(?:ו?מה (?:המחיר|העלות|מקבלים)|ו?כמה (?:זה עולה|עולה|דקות|זמן|משלמים)|ו?מה (?:אחרי|לאחר) חודש|ו?איך (?:משלמים|מבטלים)|ו?זה מתחדש|ו?אחרי החודש הראשון|חודש הבא)/.test(text);
     const contextual=this.plan&&follow&&!named?raw+" במנוי "+this.plan:raw;
     if(/^(?:כמה עולה|מה המחיר|תן לי מחירים|מה החבילות|מה המחירים|כמה דקות יש)$/.test(text)&&!this.plan)return{text:schoolFaqMonthlyDetails(faq)};

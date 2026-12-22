@@ -24,6 +24,7 @@ import type { LessonPlan } from "./learning";
 import { assessSemantic, semanticDirective, type SemanticInput } from "./lesson-semantic-observer";
 import { noticePcm } from "./phone-notice";
 import { restrictedSchoolTopic, schoolScopeQuestion, schoolScopeEndRequest } from "./school-scope";
+import {schoolConversationHelp, stockSchoolRefusal, refusalRecovery} from "./school-conversation-repair";
 import { SCHOOL_SCOPE_FINAL } from "./content-rules";
 import type { GeminiPart, SchoolDirectInput } from "./school-direct-gemini";
 
@@ -587,6 +588,13 @@ export class CascadeLive {
   }
 
   private scopeRedirects = 0;
+  private previousSchoolReply():string {
+    for (let i=this.history.length-1;i>=0;i--) {
+      const turn=this.history[i];
+      if (turn.role==="assistant" && typeof turn.content==="string" && turn.content.trim()) return turn.content.trim();
+    }
+    return "";
+  }
   private optionExpires = 0;
   private voiceQuestionExpires = 0;
   offerNoa() {
@@ -640,7 +648,8 @@ export class CascadeLive {
           ? "אפשר "+text.trim() : answeringVoiceQuestion && offerAnswer(text)==="yes" ? "קול אחר" : text, this.config.blue) : undefined;
     this.syncTeacherVoice();
     // The same local reply path as an FAQ: no grading, LLM, or tool action.
-    const faq = voiceReply ?? (canRespond && this.schoolFaq ? schoolFaqReply(text, this.schoolFaq) : undefined);
+    const faq = voiceReply ?? (canRespond && this.schoolFaq ? schoolFaqReply(text, this.schoolFaq) : undefined)
+      ?? (canRespond && this.schoolScope ? schoolConversationHelp(text,this.previousSchoolReply()) : undefined);
     if (scopeTopic || faq) this.coach?.tutorInterrupted();
     if (learner) this.schoolScope?.trialInvite?.observe(text);
     if (learner && this.coach && !scopeTopic && !faq) {
@@ -810,6 +819,7 @@ export class CascadeLive {
       let speech = Promise.resolve();
       let filteredText = "";
       let scopeBlocked = false;
+      let repairedRefusal = false;
       let strippedIdentity = false;
       let internalSpeechBlocked = false;
       let safeHistory = "";
@@ -839,6 +849,16 @@ export class CascadeLive {
             this.events.push({type:"school_scope_redirect",direction:"output",topic});
             chunk = schoolScopeEndRequest(text) || /APPLICATION (?:CLOCK|NOTE):.*(?:ending|goodbye)/i.test(text)
               ? "להתראות!" : schoolScopeQuestion(this.scopeRedirects++,this.schoolScope.level);
+          }
+          if (!topic && stockSchoolRefusal(chunk)) {
+            // Drop the rest of the stale redirect, including any exercise
+            // it would repeat. Keep explicit end controls available.
+            scopeBlocked = true;
+            repairedRefusal = true;
+            if (filteredText.trim()) return;
+            chunk = schoolScopeEndRequest(text) || /APPLICATION (?:CLOCK|NOTE):.*(?:ending|goodbye)/i.test(text)
+              ? "להתראות!" : refusalRecovery(text,this.previousSchoolReply())
+                ?? schoolScopeQuestion(this.scopeRedirects++,this.schoolScope.level);
           }
           filteredText += (filteredText ? " " : "") + chunk.trim();
         }
@@ -955,7 +975,7 @@ export class CascadeLive {
       if (signal.aborted) return;
       if (this.schoolScope) fullText = filteredText;
       else if (lessonSpeech) fullText = safeHistory;
-      if (scopeBlocked) utterance.content = "[Continue a neutral English exercise.]";
+      if (scopeBlocked && !repairedRefusal) utterance.content = "[Continue a neutral English exercise.]";
       if (learningContinuation && !fullText.trim()) {
         // A successful HTTP response containing only protocol text or no
         // audible answer is not a successful learner turn. Give the existing
