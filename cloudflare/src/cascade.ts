@@ -3,7 +3,7 @@ import {teacherPacing} from "./teacher-pacing";
 import { SchoolVad, navigationTuning, navigationEndpointMs } from "./vad/school";
 import { TelephoneTurns } from "./vad/telephone";
 import { LessonBarge } from "./vad/barge";
-import { failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
+import { OFFER_NOA, offerAnswer, failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
 import { streamSchoolBlue, type SchoolBlue } from "./school-blue";
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
@@ -587,6 +587,14 @@ export class CascadeLive {
   }
 
   private scopeRedirects = 0;
+  private optionExpires = 0;
+  offerNoa() {
+    const blue=this.config.blue;
+    if(!blue || blue.failed || blue.chosen || blue.blueVoice!=="daniel" || this.closed ||
+       this.tutorBusy() || this.learnerActive || this.waitingForLearner(Date.now()))return false;
+    this.launch(OFFER_NOA,false,true);
+    return true;
+  }
   private waitUntil = 0;
   waitingForLearner(now:number){return now<this.waitUntil;}
 
@@ -599,7 +607,7 @@ export class CascadeLive {
       part.text ? { ...part, text: teacherVoicePersona(part.text, voice) } : part) };
   }
 
-  private launch(text: string, learner = false) {
+  private launch(text: string, learner = false, offering = false) {
     if (!text.trim() || this.closed) return;
     if (this.tutorBusy()) this.interrupt();
     if (this.vad) this.candidateSuppressed = false;
@@ -613,6 +621,8 @@ export class CascadeLive {
     if (mixedStop) text = "Please end the call now.";
     const scopeTopic = mixedStop ? undefined : restricted;
     const canRespond = learner && !scopeTopic && !mixedStop && !explicitLearnerStop(text);
+    const consent=canRespond && Date.now()<this.optionExpires ? offerAnswer(text) : undefined;
+    this.optionExpires=0;
     if(learner)this.waitUntil=0;
     const pacing=canRespond && this.config.schoolVad ? teacherPacing(text) : undefined;
     if(pacing==="wait"){
@@ -621,7 +631,8 @@ export class CascadeLive {
       return;
     }
     if(pacing && this.config.blue && !this.config.blue.failed)this.config.blue.slow=pacing==="slow";
-    const voiceReply = canRespond && (this.config.blue || this.schoolScope || this.schoolFaq)
+    const voiceReply = offering ? OFFER_NOA : consent==="yes" ? teacherVoiceReply("אפשר לדבר עם נועה?", this.config.blue)
+      : consent==="no" ? "בסדר, נמשיך עם אותו קול." : canRespond && (this.config.blue || this.schoolScope || this.schoolFaq)
       ? teacherVoiceReply(text, this.config.blue) : undefined;
     this.syncTeacherVoice();
     // The same local reply path as an FAQ: no grading, LLM, or tool action.
@@ -694,11 +705,11 @@ export class CascadeLive {
     }
     if (faq && !signal.aborted) {
       // A verified service FAQ must never trigger tools or count as practice.
-      this.history.push({role:"user",content:text});
+      if(faq!==OFFER_NOA) this.history.push({role:"user",content:text});
       this.events.push({type:"transcript",role:"tutor",text:faq,rawText:faq});
       await this.speak(faq,signal);
       if (signal.aborted) return;
-      this.history.push({role:"assistant",content:faq});
+      if(faq!==OFFER_NOA) this.history.push({role:"assistant",content:faq});
       this.events.push({type:"transcript",role:"tutor",text:"",finished:true});
       this.events.push({type:"turn_complete"});
       return;
@@ -1060,6 +1071,7 @@ export class CascadeLive {
   private async speak(text: string, signal: AbortSignal, notice = false) {
     let noted = false;
     const emitAudio = (pcm24k: Uint8Array) => {
+      if (!noted && pcm24k.byteLength && text===OFFER_NOA) this.optionExpires=Date.now()+14000;
       if (!noted && pcm24k.byteLength) { this.barge?.spoken(text); noted = true; }
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
       this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
