@@ -1,3 +1,4 @@
+import {servicePolicyReply} from "./service-policy-faq";
 import type {Env} from "./env";
 import {acquireGeminiBudget} from "./gemini-budget";
 import type {SchoolFaq} from "./school-faq";
@@ -19,11 +20,14 @@ function safeReply(answer: string, guide: string): boolean {
   // A text-only model cannot provide receipts, inspect an account or promise follow-up.
   if (/נרשמ|נקלט|נפתח|נשלח|העברתי|העברנו|פתחתי|רשמתי|עדכנתי|הוספתי|טיפלתי|בוצע|חויב|זוכ[יה]|בוטל|ביטלתי|אושר|נשארו ל|יתרתך|אחזור אל|נחזור אל|יחזור אל|ייצור קשר|מספר (?:כרטיס|אשראי|טלפון|זהות)|סיסמ|קוד אימות/.test(text)) return false;
   const numbers = new Set(guide.match(/\d+(?:[.,]\d+)*/g));
-  return (text.match(/\d+(?:[.,]\d+)*/g) ?? []).every(n => numbers.has(n));
+  const normalized=text.replace(/(הקישו|הקש|שלוחה|מקש|לחצו) [0-5](?![\d.,]*\d)/g,"$1");
+  return (normalized.match(/\d+(?:[.,]\d+)*/g) ?? []).every(n => numbers.has(n));
 }
 
 /** One service admission only. No tools, caller metadata, persistence or account mutations. */
 export class ServiceChat {
+  private backupOnly=false;
+  route="none";
   private history: Turn[] = [];
   constructor(private env: Env, private load: () => Promise<SchoolFaq>, private parent: AbortSignal) {}
 
@@ -40,13 +44,46 @@ export class ServiceChat {
     const signal = AbortSignal.any([this.parent,stop.signal,AbortSignal.timeout(5000)]);
     let cost = 0;
     try {
-      const guide = serviceGuide(await this.load());
+      const faq=await this.load();
+      const guide=serviceGuide(faq);
+      const remember=(answer:string)=>{
+        this.history=[...this.history.slice(-4),user,{role:"model" as const,parts:[{text:answer}]}];
+        return {text:answer};
+      };
+      const backup=async(reason:string)=>{
+        this.parent.throwIfAborted();
+        this.backupOnly=true;
+        this.route=reason+"_guide";
+        const known=servicePolicyReply(text,faq);
+        if(known)return remember(known);
+        if(!this.env.AI)return {text:fallback};
+        const deadline=AbortSignal.any([this.parent,AbortSignal.timeout(2600)]);
+        try{
+          const out=await Promise.race([
+            this.env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast",{
+              messages:[{role:"system",content:guide},...[...this.history,user].map(t=>({role:t.role==="model"?"assistant":"user",content:t.parts[0].text}))],
+              temperature:0.1,max_tokens:140
+            },{signal:deadline}),
+            new Promise<null>(resolve=>deadline.addEventListener("abort",()=>resolve(null),{once:true}))
+          ]) as {response?:string,choices?:{message?:{content?:string}}[]}|null;
+          this.parent.throwIfAborted();
+          const reply=out?.response??out?.choices?.[0]?.message?.content;
+          if(typeof reply==="string"&&safeReply(reply,guide)){
+            this.route=reason+"_ai";
+            return remember(reply.trim());
+          }
+        }catch{this.parent.throwIfAborted();}
+        this.route=reason+"_voicemail";
+        return {text:fallback};
+      };
+      if(this.backupOnly)return backup("pinned");
       const body = JSON.stringify({
         systemInstruction:{parts:[{text:guide}]},contents:[...this.history,user],
         generationConfig:{temperature:0.2,maxOutputTokens:limit,thinkingConfig:{thinkingLevel:"MINIMAL"}},
       });
       signal.throwIfAborted();
-      const release = await acquireGeminiBudget(this.env,() => cost,() => stop.abort());
+      const release = await acquireGeminiBudget(this.env,() => cost,() => stop.abort()).catch(()=>null);
+      if(!release)return backup("guard");
       try {
         signal.throwIfAborted();
         const estimate = Math.ceil(new TextEncoder().encode(body).byteLength / 3);
@@ -56,7 +93,7 @@ export class ServiceChat {
         });
         if (!response.ok) {
           await response.body?.cancel().catch(()=>{});
-          return {text:fallback};
+          return backup("http_"+response.status);
         }
         const result = await response.json<Result>();
         signal.throwIfAborted();
@@ -64,11 +101,14 @@ export class ServiceChat {
         cost = (1.5 * (usage?.promptTokenCount ?? estimate) +
           9 * ((usage?.candidatesTokenCount ?? limit) + (usage?.thoughtsTokenCount ?? 0))) / 1e6;
         const candidate = result.candidates?.[0];
-        if (candidate?.finishReason !== "STOP") return {text:fallback};
+        if (candidate?.finishReason !== "STOP") return backup("incomplete");
         const answer = candidate.content?.parts?.filter(p=>!p.thought).map(p=>p.text ?? "").join("").trim();
-        if (!answer || !safeReply(answer,guide)) return {text:fallback};
+        if (!answer || !safeReply(answer,guide)) return backup("invalid");
+        this.route="gemini";
         this.history = [...this.history.slice(-4),user,{role:"model",parts:[{text:answer}]}];
         return {text:answer};
+      } catch {
+        return backup("transport");
       } finally {
         await release();
       }
