@@ -20,7 +20,9 @@ export async function localChat(request:Request,env:Env):Promise<Response>{
   while(turns.length>1 && turns.reduce((sum,m)=>sum+m.content.length,0)>2900)turns.splice(0,2);
   const key=await sha256Hex("local-chat-v1:"+env.BLUE_TTS_TOKEN.trim());
   const cancel=new AbortController();
-  const response=await fetch(url,{method:"POST",redirect:"error",
+  // workerd rejects redirect:"error" before opening a connection. Return 3xx
+  // to the non-OK check below without forwarding the gateway credential.
+  const response=await fetch(url,{method:"POST",redirect:"manual",
     signal:AbortSignal.any([request.signal,AbortSignal.timeout(145000),cancel.signal]),
     headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
     body:JSON.stringify({stream:true,max_tokens:200,temperature:0.25,top_p:0.85,
