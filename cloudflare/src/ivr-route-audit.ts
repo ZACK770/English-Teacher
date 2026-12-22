@@ -28,21 +28,20 @@ function verifiedOwner(row:Row): boolean {
 }
 
 async function readRoutes(apiKey:string):Promise<Route[]> {
-  const signal = AbortSignal.timeout(15000);
+  const signal = AbortSignal.timeout(25000);
   const get = async (id?:string):Promise<Row> => {
     const url = new URL("https://api.tlivr.com/ivrFilesApi.php");
     url.searchParams.set("apiKey",apiKey);
     url.searchParams.set("action",id ? "folderSettings" : "foldersList");
     if (id) url.searchParams.set("extensionId",id);
-    const res = await fetch(url,{method:"GET",redirect:"manual",signal});
+    const res = await fetch(url,{method:"GET",redirect:"manual",headers:{Accept:"application/json","User-Agent":"speakcall-callbacks/1.0"},signal});
     if (!res.ok) throw Error();
     const data:unknown = await res.json();
     if (!record(data) || String(data.status).toUpperCase()==="ERROR") throw Error();
     return data;
   };
   const root = (await get())[ROOT];
-  if (!record(root) || (root.id != null && String(root.id)!==ROOT) ||
-      (root.num != null && String(root.num)!==SPEAKCALL_PHONE)) throw Error();
+  if (!record(root) || (root.id != null && String(root.id)!==ROOT)) throw Error();
   const routes:Route[] = [{path:"/",type:kind(root.type)}];
   const seen = new Set<string>();
   let reads = 0;
@@ -51,7 +50,14 @@ async function readRoutes(apiKey:string):Promise<Route[]> {
     if (!record(parent.children) && !Array.isArray(parent.children)) throw Error();
     for (const [key,node] of Object.entries(parent.children)) {
       if (!record(node)) throw Error();
-      const digit = String(node.extension);
+      const id = String(node.id ?? key);
+      let details:Row|undefined;
+      if (node.extension == null && /^[1-9]\d{0,11}$/.test(id)) {
+        if (++reads>40) throw Error();
+        details=await get(id);
+        if(String(details.id)!==id || String(details.belowExtension)!==parentId) throw Error();
+      }
+      const digit = String(node.extension ?? details?.extension);
       // Suppress nonnumeric aliases, phone-length strings and arbitrary text.
       if (!/^[0-9]{1,3}$/.test(digit)) {
         if (isOwnerPrivatePath("/",base)) throw Error();
@@ -60,11 +66,10 @@ async function readRoutes(apiKey:string):Promise<Route[]> {
       const path = base + "/" + digit;
       if (seen.has(path) || seen.size >= 256 || path.split("/").length>9) throw Error();
       seen.add(path);
-      const id = String(node.id ?? key);
-      const route:Route = {path,type:kind(node.type)};
+      const route:Route = {path,type:kind(details?.type ?? node.type)};
       if (isOwnerPrivatePath("/",path)) {
-        if (++reads>16 || !/^[1-9]\d{0,11}$/.test(id)) throw Error();
-        const row = await get(id);
+        if ((!details && ++reads>40) || !/^[1-9]\d{0,11}$/.test(id)) throw Error();
+        const row = details ?? await get(id);
         if (String(row.id)!==id || String(row.extension)!==digit || String(row.belowExtension)!==parentId) throw Error();
         route.type = kind(row.type);
         route.ownerOnly = verifiedOwner(row);
@@ -84,7 +89,7 @@ export async function auditIvrRoutes(env:Env):Promise<void> {
   if (await db.prepare("SELECT 1 FROM console_settings WHERE id=?").bind(REPORT).first()) return;
   // Atomic claim before any network I/O. One retry on a later cron tick,
   // even if this invocation is lost. Never store provider errors or credentials.
-  const slot = Math.floor(Date.now()/600000);
+  const slot = Math.floor(Date.now()/300000);
   const claimed = await db.prepare("INSERT INTO console_settings(id,body) SELECT ?,json_object('count',1,'slot',?) WHERE NOT EXISTS (SELECT 1 FROM console_settings WHERE id=?) " +
     "ON CONFLICT(id) DO UPDATE SET body=json_object('count',2,'slot',?) WHERE json_extract(body,'$.count')=1 AND json_extract(body,'$.slot')<?")
     .bind(ATTEMPTS,slot,REPORT,slot,slot).run();

@@ -56,6 +56,7 @@ describe("adaptive English delivery", () => {
     expect(result).toContain("Scores: independent first.");
   });
   it("removes narrowly scoped duplicate branding but leaves role-play greetings alone", () => {
+    expect(repeatedSchoolGreeting("שלום, אני יַנקי מספיקול. Hello!")).toBe("Hello!");
     expect(repeatedSchoolGreeting("שלום, כאן ספיקול! אני ינקי. What would you like?")).toBe("What would you like?");
     expect(repeatedSchoolGreeting("Hello! Pizza or soup?")).toBe("Hello! Pizza or soup?");
     expect(repeatedSchoolGreeting("שלום! מה תרצו להזמין?")).toBe("שלום! מה תרצו להזמין?");

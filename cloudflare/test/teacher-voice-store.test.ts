@@ -58,3 +58,13 @@ it("tolerates invalid data on read and reports failed writes without replacing i
   expect(await loadTeacherVoice(db, "account-a", "basic")).toBeUndefined();
   await expect(saveTeacherVoice(db, "account-a", "basic", "noa")).rejects.toThrow();
 });
+
+it("stores only the model estimate separately from chosen teacher", async()=>{
+  const {saveVoiceEstimate}=await import("../src/teacher-voice-store");
+  const {db,sql}=fixture();
+  await saveTeacherVoice(db,"account-a","basic","noa");
+  await saveVoiceEstimate(db,"account-a","basic","male");
+  await saveVoiceEstimate(db,"anonymous-x","basic","female");
+  expect(sql.prepare("SELECT json_extract(body,'$.voice_estimate') AS value FROM console_settings").all()).toEqual([{value:"male"}]);
+  expect(await loadTeacherVoice(db,"account-a","basic")).toBe("noa");
+});

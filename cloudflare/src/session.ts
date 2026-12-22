@@ -1,4 +1,4 @@
-import { loadTeacherVoice, saveTeacherVoice } from "./teacher-voice-store";
+import { loadTeacherVoice, saveTeacherVoice, saveVoiceEstimate } from "./teacher-voice-store";
 import { VoiceOption } from "./voice-option";
 import { trialEnabled, trialModel } from "./trial-model";
 import { navigationTuning, navigationEndpointMs } from "./vad/school";
@@ -545,8 +545,12 @@ export class TutorSession {
           if (saved) {
             selected.blue.blueVoice=saved;
             selected.blue.chosen=true;
-          } else if(this.env.SCHOOL_VOICE_OPTION==="on" && selected.blue.blueVoice==="daniel") {
-            this.voiceOption=new VoiceOption(selected.blue);
+          }
+          if(this.env.SCHOOL_VOICE_OPTION==="on") {
+            this.voiceOption=new VoiceOption(selected.blue,fetch,estimate=>{
+              this.voiceWrite=this.voiceWrite.then(()=>saveVoiceEstimate(this.env.DB,this.customerId,profileId,estimate))
+                .catch(()=>{console.warn("voice_estimate_not_saved");});
+            });
           }
           selected.blue.onChoice=voice=>{
             this.voiceOption?.cancel();

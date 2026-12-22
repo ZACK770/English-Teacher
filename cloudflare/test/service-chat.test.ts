@@ -84,8 +84,8 @@ it.each([["service",true],["service",false],["sales",true]] as const)("isolates 
   session.receive(new Int16Array(3200).fill(2000).buffer);
   session.receive(new Uint8Array(12800).buffer);
   await run;
-  expect(reserveBlue).toHaveBeenCalledTimes(source==="service"?1:0);
-  expect(serviceBlue).toHaveBeenCalledTimes(source==="service"&&slot?1:0);
+  expect(reserveBlue).toHaveBeenCalledTimes(1);
+  expect(serviceBlue).toHaveBeenCalledTimes(slot?1:0);
   expect(speak).toHaveBeenCalledTimes(2);
   expect(socket.send).toHaveBeenCalledWith(JSON.stringify({type:"transfer_extension",target:source==="service"?"/4":"/3"}));
 });
@@ -100,4 +100,20 @@ it("routes a provider outage once and keeps the next service turn on backup",asy
 it("accepts menu key one written as a digit",async()=>{
   request.mockResolvedValueOnce(result("לשיעור הקישו 1."));
   expect((await chat().respond("איך מתחילים?")).text).toContain("הקישו 1");
+});
+
+it("uses local Daniel even for the recorded welcome while capacity is reserved",async()=>{
+  const asset=vi.fn();
+  const config={...env,ASSETS:{fetch:asset}} as unknown as Env;
+  const socket={send:vi.fn()} as unknown as WebSocket;
+  const session=new ServiceVoiceSession(socket,config,{} as never,"synthetic",{callId:"fake",caller:""} as never,{source:"service",base:"/"} as never);
+  const {SERVICE_VOICE_GREETING}=await import("../src/service-voice-conversation");
+  vi.mocked(serviceBlue).mockResolvedValue(new Uint8Array(320));
+  const synth={speak:vi.fn()};
+  Object.assign(session,{blueEnabled:true});
+  await session["speak"](synth as never,SERVICE_VOICE_GREETING);
+  expect(serviceBlue).toHaveBeenCalledOnce();
+  expect(asset).not.toHaveBeenCalled();
+  expect(synth.speak).not.toHaveBeenCalled();
+  expect(socket.send).toHaveBeenCalledOnce();
 });

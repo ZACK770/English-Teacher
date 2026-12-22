@@ -265,11 +265,11 @@ export default {
       return;
     }
     if (controller.cron === "*/5 * * * *") {
+      ctx.waitUntil(auditIvrRoutes(env).catch(() => undefined));
       ctx.waitUntil(dispatchPracticeReminders(env).catch(() => console.warn("Practice reminders failed")));
       return;
     }
     if (controller.cron !== "*/10 * * * *") return;
-    ctx.waitUntil(auditIvrRoutes(env).catch(() => undefined));
     ctx.waitUntil(new SubscriptionStore(env.DB, env).tick().catch(() => undefined));
     ctx.waitUntil(processMenuPreviewQueue(env).catch(() => console.warn("Menu narration preview job failed")));
     ctx.waitUntil(processBuyerQuoteAudioWarmQueue(env).catch(() => console.warn("Buyer quote audio warm job failed")));

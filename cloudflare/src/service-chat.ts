@@ -24,6 +24,16 @@ function safeReply(answer: string, guide: string): boolean {
   return (normalized.match(/\d+(?:[.,]\d+)*/g) ?? []).every(n => numbers.has(n));
 }
 
+// ServiceVoiceSession plays the welcome before listening. Both response
+// models may otherwise treat the first utterance as a fresh conversation.
+function continueService(answer:string):string {
+  const rest = answer.trim()
+    .replace(/^(?:(?:שלום(?: רב| שוב)?|היי|הי|בוקר טוב|ערב טוב)(?:[!,.:־–—\s]+|$))+/u,"")
+    .replace(/^(?:אני|כאן) נציג (?:ה)?שירות (?:ה)?וו?ירטואלי של ספיקול[.!,:־–—\s]+/u,"")
+    .replace(/^(?:איך|כיצד|במה) (?:אפשר|אוכל|ניתן) (?:לעזור|לסייע)(?: ל(?:ך|כם|כן))?(?: היום)?(?:[?!.]+\s*|$)/u,"");
+  return rest.trim() || "אני מקשיב. מה השאלה?";
+}
+
 /** One service admission only. No tools, caller metadata, persistence or account mutations. */
 export class ServiceChat {
   private backupOnly=false;
@@ -45,8 +55,9 @@ export class ServiceChat {
     let cost = 0;
     try {
       const faq=await this.load();
-      const guide=serviceGuide(faq);
+      const guide=serviceGuide(faq)+"\nברכת הפתיחה כבר הושמעה. המשך ישירות בלי ברכה, הצגה עצמית או חזרה על שאלת הפתיחה.";
       const remember=(answer:string)=>{
+        answer=continueService(answer);
         this.history=[...this.history.slice(-4),user,{role:"model" as const,parts:[{text:answer}]}];
         return {text:answer};
       };
@@ -105,8 +116,7 @@ export class ServiceChat {
         const answer = candidate.content?.parts?.filter(p=>!p.thought).map(p=>p.text ?? "").join("").trim();
         if (!answer || !safeReply(answer,guide)) return backup("invalid");
         this.route="gemini";
-        this.history = [...this.history.slice(-4),user,{role:"model",parts:[{text:answer}]}];
-        return {text:answer};
+        return remember(answer);
       } catch {
         return backup("transport");
       } finally {

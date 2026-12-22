@@ -63,7 +63,7 @@ export async function registerPirsumfonEntry(b: BusinessStore, callId: string, c
 export function adOpening(context: Record<string, any>, sceneOpening = "", nameKnown = false): string | null {
   if (context.entry !== "ad") return null;
   if (context.ad_new_caller) {
-    return 'Say warmly and briefly in Hebrew: "שלום, כאן ספיקול!" Introduce yourself by name. ' + (nameKnown ? "A known learner name is optional; use it sparingly without asking for it. " : "") + "Do not ask for name, level or other intake details. Begin practice immediately. Do not mention a duration, menu or registration in the opening. " + (sceneOpening || "Ask one achievable question in the active lesson.");
+    return 'Use exactly one introduction: "שלום, אני יַנקי מספיקול." If your configured name differs, substitute that name. Do not repeat the greeting in the example. ' + (nameKnown ? "A known learner name is optional; use it sparingly without asking for it. " : "") + "Do not ask for name, level or other intake details. Begin practice immediately. Do not mention a duration, menu or registration in the opening. " + (sceneOpening || "Ask one achievable question in the active lesson.");
   }
   return sceneOpening
     ? "This returning learner pressed 1 at the end of a SpeakCall ad. Welcome them back briefly in Hebrew by name if known, without the new-caller introduction or intake. " + sceneOpening

@@ -26,3 +26,13 @@ it("skips silence, past choices and failed speech",()=>{
  }
  expect(request).not.toHaveBeenCalled();
 });
+it.each([[204,"male"],[200,"female"],[204,""],[503,"male"]] as const)("uses only explicit classifier output %s %s",async(status,value)=>{
+ const save=vi.fn();
+ const option=new VoiceOption({...config,chosen:true},async()=>new Response(null,{status,headers:{"Content-Length":"0","X-Voice-Estimate":value}}),save);
+ const signal=new AbortController().signal;
+ for(let i=0;i<60;i++)option.listen(frame,signal);
+ await Promise.resolve();
+ if(status===503||!value)expect(save).not.toHaveBeenCalled();
+ else expect(save).toHaveBeenCalledWith(value);
+ expect(option.take()).toBe(false);
+});

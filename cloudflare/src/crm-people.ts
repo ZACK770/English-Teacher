@@ -31,7 +31,17 @@ const stamp = (r: Row) => r.at || r.created_at || r.started_at || "";
 const phoneKey = (value: string) => visiblePhone(value || "") || value;
 const safe = (value: number) => Math.round(value * 10000) / 10000;
 
-async function load(env: Env) {
+function voiceFacts(prefs?: Row) {
+  const estimate = prefs?.voice_estimate;
+  const byProfile = prefs?.teacher_voices;
+  const selected = byProfile && typeof byProfile === "object" && !Array.isArray(byProfile) ? Object.values(byProfile) : [];
+  return {
+    voice_estimate: estimate === "male" || estimate === "female" ? estimate : null,
+    teacher_voices: ["noa", "daniel"].filter(voice => selected.includes(voice)),
+  };
+}
+
+async function load(env: Env, cardId?: string) {
   // Fixed-size set of batched reads; transcripts are deliberately excluded.
   const queries = [
     "SELECT * FROM customers",
@@ -102,9 +112,13 @@ async function load(env: Env) {
     else events.push({ ...body, id: r.id, kind: r.kind, at: r.kind === "sales-offers" ? r.created_at : body.at || r.created_at });
   }
   for (const p of phones) { aliases.set(phoneKey(p.phone), p.customer_id); const person = people.get(p.customer_id); if (person && !person.phone) person.phone = p.phone; }
+  // Keep profile identifiers and raw preferences out of customer summaries and exports.
+  let cardVoice = voiceFacts();
   for (const row of preferences) {
     const person = people.get(row.id.slice("ivr:preferences:".length));
-    const email = parse(row.body).email;
+    const prefs = parse(row.body);
+    if (cardId && row.id === "ivr:preferences:" + cardId) cardVoice = voiceFacts(prefs);
+    const email = prefs?.email;
     if (person && !person.email && typeof email === "string") person.email = email;
   }
   for (const p of people.values()) if (p.phone) aliases.set(phoneKey(p.phone), p.id);
@@ -116,7 +130,7 @@ async function load(env: Env) {
     const sub = subscriptions.find(s => s.id === member.subscription_id);
     if (sub) familySubscriptions.set(member.customer_id, [...(familySubscriptions.get(member.customer_id) || []), sub]);
   }
-  return { practice, activePackages, familySubscriptions, people, economics, bots: new Map(bots.map(b => [b.id, b.label])), sessions: group(sessions, "student_id"), receipts: group(receipts, "customer_id"), subscriptions: group(subscriptions, "customer_id"), callbacks: group(callbacks, "customer_id"), callbacksById: new Map(callbacks.map(c => [c.id, c])), voicemails: group(voicemails, "customer_id"), events: group(events, "customer_id"), analytics: group(analytics, "customer_id"), paymentOrders: group(paymentOrders, "customer_id"), allPaymentOrders: group(results[19].results, "customer_id"), cardPaymentAvailable };
+  return { cardVoice, practice, activePackages, familySubscriptions, people, economics, bots: new Map(bots.map(b => [b.id, b.label])), sessions: group(sessions, "student_id"), receipts: group(receipts, "customer_id"), subscriptions: group(subscriptions, "customer_id"), callbacks: group(callbacks, "customer_id"), callbacksById: new Map(callbacks.map(c => [c.id, c])), voicemails: group(voicemails, "customer_id"), events: group(events, "customer_id"), analytics: group(analytics, "customer_id"), paymentOrders: group(paymentOrders, "customer_id"), allPaymentOrders: group(results[19].results, "customer_id"), cardPaymentAvailable };
 }
 type Data = Awaited<ReturnType<typeof load>>;
 const schoolEvents = (data: Data, id: string) => (data.events.get(id) || []).filter(e => {
@@ -398,7 +412,7 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
   if (path === "/v1/admin/crm/analytics" && new URL(request.url).searchParams.get("report") === "behavior") {
     return ok(await crmBehavior(request, env.DB));
   }
-  const data = await load(env);
+  const data = await load(env, match[2] && request.method === "GET" ? decodeURIComponent(match[2]) : undefined);
   const excluded = await qaCustomerIds(env.DB);
   if (path === "/v1/admin/crm/returning") {
     const items = [...data.people.values()].flatMap(p => {
@@ -455,11 +469,14 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
     const id = decodeURIComponent(match[2]), p = data.people.get(id);
     if (!p) throw new HttpError(404, "הלקוח לא נמצא");
     if (request.method === "DELETE") return resetCustomer(request, env, person(data, p), actor);
-    const [practice, calls] = await Promise.all([
+    const [practice, calls, service] = await Promise.all([
       practiceInternal(env.DB, id),
       withCallMix(env.DB, (data.sessions.get(id) || []).map(s => costCall(data, s)).sort((a, b) => b.started_at.localeCompare(a.started_at))),
+      // Service conversations are recordings only, never lessons or practice minutes.
+      env.DB.prepare(`SELECT call_id, created_at, duration_ms FROM call_recordings
+        WHERE customer_id=? AND profile_id='service-faq' ORDER BY created_at DESC, call_id DESC`).bind(id).all(),
     ]);
-    return ok({ ...person(data, p), practice, journey: journey(data, id), calls, assumptions: { usd_ils: data.economics.usd_ils, telephony_rate_ils: data.economics.forecast_cost_per_minute, telephony_note: "אומדן לפי עלות הדקה החזויה בהנחות העסק; אינו חיוב ספק מאומת" } });
+    return ok({ ...person(data, p), ...data.cardVoice, service_recordings: service.results, practice, journey: journey(data, id), calls, assumptions: { usd_ils: data.economics.usd_ils, telephony_rate_ils: data.economics.forecast_cost_per_minute, telephony_note: "אומדן לפי עלות הדקה החזויה בהנחות העסק; אינו חיוב ספק מאומת" } });
   }
   const params = new URL(request.url).searchParams;
   const subscriptionAccess = params.get("access") || "";
