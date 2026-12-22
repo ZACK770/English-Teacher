@@ -97,3 +97,28 @@ export async function auditIvrRoutes(env:Env):Promise<void> {
   const report = await readRoutes(env.TLIVR_SYSTEM_API_KEY);
   await db.prepare("INSERT OR IGNORE INTO console_settings(id,body) VALUES (?,?)").bind(REPORT,JSON.stringify(report)).run();
 }
+
+// When the provider cannot enumerate the tree, verify the private entrance
+// independently by its exact path. A failed read is not evidence of access.
+export async function checkOwnerEntrance(env:Env) {
+  const apiKey=env.TLIVR_SYSTEM_API_KEY;
+  if(!apiKey || !settings(env).systems.some(s=>s.phone===SPEAKCALL_PHONE && s.base==="/"))return;
+  const id="ivr-owner-entrance:v1";
+  const claim=await env.DB.prepare("INSERT OR IGNORE INTO console_settings(id,body) SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM console_settings WHERE id IN (?,?))")
+    .bind(id,'{"status":"started"}',REPORT,id).run();
+  if(claim.meta.changes!==1)return;
+  let status="unavailable";
+  try {
+    const params=new URLSearchParams({apiKey,action:"folderSettings",path:"/0"});
+    const response=await fetch("https://api.tlivr.com/ivrFilesApi.php?"+params,{
+      redirect:"manual",signal:AbortSignal.timeout(12000),headers:{Accept:"application/json","User-Agent":"speakcall-callbacks/1.0"}
+    });
+    if(response.ok){
+      const row:unknown=await response.json();
+      if(record(row) && String(row.belowExtension)===ROOT && String(row.extension)==="0"){
+        status=verifiedOwner(row)?"owner_only":"unverified";
+      } else status="unexpected_route";
+    } else status="http_"+response.status;
+  } catch { /* Do not log URLs or provider data. */ }
+  await env.DB.prepare("UPDATE console_settings SET body=? WHERE id=?").bind(JSON.stringify({status}),id).run();
+}

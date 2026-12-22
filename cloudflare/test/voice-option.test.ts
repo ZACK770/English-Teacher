@@ -36,3 +36,15 @@ it.each([[204,"male"],[200,"female"],[204,""],[503,"male"]] as const)("uses only
  else expect(save).toHaveBeenCalledWith(value);
  expect(option.take()).toBe(false);
 });
+it("does not bind the Worker fetch receiver and accepts an explicit result without content length",async()=>{
+ const save=vi.fn();
+ const request=async function(this:unknown){
+  if(this!==undefined) throw Error("illegal invocation");
+  return new Response(null,{status:200,headers:{"X-Voice-Estimate":"female"}});
+ };
+ const option=new VoiceOption({...config},request,save);
+ const signal=new AbortController().signal;
+ for(let i=0;i<60;i++)option.listen(frame,signal);
+ await Promise.resolve();
+ expect(save).toHaveBeenCalledWith("female");
+});

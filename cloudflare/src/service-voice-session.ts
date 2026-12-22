@@ -108,7 +108,7 @@ export class ServiceVoiceSession {
         estimate=new VoiceOption({blueVoice:"daniel",chosen:true,failed:false,blueUrl,blueToken},fetch,value=>{
           estimateWrite=saveVoiceEstimate(this.env.DB,this.admission.customerId,"service-faq",value)
             .catch(()=>console.warn("voice_estimate_not_saved"));
-        });
+        },status=>{void progress.logDiagnostic("service-faq",this.start.callId,"voice_option_status",{status}).catch(()=>{});});
       }
       const intakeOwner = { customerId:this.admission.customerId, callId:this.start.callId };
       const loadFaq=async()=>{

@@ -11,7 +11,8 @@ export async function serviceBlue(text:string,env:Config,signal:AbortSignal):Pro
   const controller=new AbortController();
   const stop=()=>controller.abort();
   signal.addEventListener("abort",stop,{once:true});
-  const timer=setTimeout(stop,2500);
+  const began=Date.now();
+  let timer=setTimeout(stop,2500);
   try{
     const u=new URL(url);
     if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash)return null;
@@ -30,7 +31,12 @@ export async function serviceBlue(text:string,env:Config,signal:AbortSignal):Pro
       if(done)break;
       size+=value.length;
       if(size>48000*60)return null;
-      if(value.length)parts.push(value);
+      if(value.length){
+        parts.push(value);
+        // Keep the short first-audio deadline, then bound stalls separately.
+        clearTimeout(timer);
+        timer=setTimeout(stop,Math.min(1800,Math.max(1,5500-(Date.now()-began))));
+      }
     }
     return size<4800||size%2?null:downsample24kTo8k(concat(parts))[0];
   }catch{

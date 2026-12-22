@@ -4,7 +4,7 @@ import {afterEach,expect,it,vi} from "vitest";
 import {SPEAKCALL_PHONE} from "../src/callbacks";
 import {CH14_OWNER_PHONE} from "../src/pbx";
 import type {Env} from "../src/env";
-import {auditIvrRoutes} from "../src/ivr-route-audit";
+import {auditIvrRoutes,checkOwnerEntrance} from "../src/ivr-route-audit";
 
 const root=readFileSync("../scripts/private-owner-ivr-plan.py","utf8").match(/"root": "(\d+)"/)![1];
 const key="ivr-route-audit:v1";
@@ -22,7 +22,7 @@ function fixture(){
     })};
   }} as unknown as Env["DB"];
   const env={DB,TLIVR_SYSTEM_API_KEY:"synthetic",TLIVR_SYSTEM_PHONE:SPEAKCALL_PHONE,TLIVR_PROJECT_PATH:"/"} as Env;
-  return {env,read:()=>sql.prepare("SELECT body FROM console_settings WHERE id=?").get(key)?.body};
+  return {env,sql,read:()=>sql.prepare("SELECT body FROM console_settings WHERE id=?").get(key)?.body};
 }
 const rule={securityType:"whitelist",securityYes:"enter",securityNone:"back",whitelist:[CH14_OWNER_PHONE],foreignAllowed:false,whitelistTemplate:[]};
 const tree={[root]:{type:"menu",children:{
@@ -87,4 +87,13 @@ it("rejects a different provider tree before reading any settings",async()=>{
   await expect(auditIvrRoutes(env)).rejects.toThrow();
   expect(mock).toHaveBeenCalledTimes(1);
   expect(read()).toBeUndefined();
+});
+
+it("checks only /0 once when the full report is unavailable",async()=>{
+ const {env,sql}=fixture();
+ const request=vi.fn(async()=>Response.json({extension:"0",belowExtension:root,security:[rule]}));
+ vi.stubGlobal("fetch",request);
+ await checkOwnerEntrance(env);await checkOwnerEntrance(env);
+ expect(request).toHaveBeenCalledOnce();
+ expect(sql.prepare("SELECT body FROM console_settings WHERE id='ivr-owner-entrance:v1'").get()?.body).toBe('{"status":"owner_only"}');
 });

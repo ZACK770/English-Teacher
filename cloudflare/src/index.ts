@@ -8,7 +8,7 @@ import { type Env, bearer, secureEqual, settings, HttpError } from "./env";
 import { ingestEvent } from "./analytics";
 import { dispatchPracticeReminders } from "./practice-reminders";
 import { handleCallback } from "./pbx";
-import { auditIvrRoutes } from "./ivr-route-audit";
+import { auditIvrRoutes, checkOwnerEntrance } from "./ivr-route-audit";
 import { handleAdmin, handlePortal, handleStatic, publicNarration } from "./api";
 import { handleWebhook } from "./payments";
 import { listKevas, syncKevas } from "./keva-sync";
@@ -266,6 +266,7 @@ export default {
     }
     if (controller.cron === "*/5 * * * *") {
       ctx.waitUntil(auditIvrRoutes(env).catch(() => undefined));
+      ctx.waitUntil(checkOwnerEntrance(env).catch(()=>undefined));
       ctx.waitUntil(dispatchPracticeReminders(env).catch(() => console.warn("Practice reminders failed")));
       return;
     }
