@@ -8,6 +8,7 @@ export type SchoolBlue = {
   blueUrl: string;
   blueToken: string;
   failed: boolean;
+  slow?: boolean;
 };
 
 export async function schoolBlue(config: CascadeConfig, env: Pick<Env, "BLUE_TTS_URL" | "BLUE_TTS_TOKEN">,
@@ -42,7 +43,7 @@ export async function streamSchoolBlue(request: typeof fetch, config: SchoolBlue
     const res = await request(blueUrl, {
       method: "POST", signal: combined, redirect: "manual",
       headers: {Authorization: "Bearer " + blueToken, "Content-Type": "application/json"},
-      body: JSON.stringify({text: blueSpeech(text), voice: blueVoice})
+      body: JSON.stringify({text: blueSpeech(text), voice: blueVoice, ...(config.slow ? {slow:true} : {})})
     });
     const type = (res.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
     if (res.status !== 200 || !res.body || !["audio/pcm", "application/octet-stream", "audio/raw"].includes(type)) {
