@@ -113,10 +113,12 @@ async function load(env: Env, cardId?: string) {
   }
   for (const p of phones) { aliases.set(phoneKey(p.phone), p.customer_id); const person = people.get(p.customer_id); if (person && !person.phone) person.phone = p.phone; }
   // Keep profile identifiers and raw preferences out of customer summaries and exports.
+  const estimates = new Map<string, string | null>();
   let cardVoice = voiceFacts();
   for (const row of preferences) {
     const person = people.get(row.id.slice("ivr:preferences:".length));
     const prefs = parse(row.body);
+    if (person) estimates.set(person.id, voiceFacts(prefs).voice_estimate);
     if (cardId && row.id === "ivr:preferences:" + cardId) cardVoice = voiceFacts(prefs);
     const email = prefs?.email;
     if (person && !person.email && typeof email === "string") person.email = email;
@@ -130,7 +132,7 @@ async function load(env: Env, cardId?: string) {
     const sub = subscriptions.find(s => s.id === member.subscription_id);
     if (sub) familySubscriptions.set(member.customer_id, [...(familySubscriptions.get(member.customer_id) || []), sub]);
   }
-  return { cardVoice, practice, activePackages, familySubscriptions, people, economics, bots: new Map(bots.map(b => [b.id, b.label])), sessions: group(sessions, "student_id"), receipts: group(receipts, "customer_id"), subscriptions: group(subscriptions, "customer_id"), callbacks: group(callbacks, "customer_id"), callbacksById: new Map(callbacks.map(c => [c.id, c])), voicemails: group(voicemails, "customer_id"), events: group(events, "customer_id"), analytics: group(analytics, "customer_id"), paymentOrders: group(paymentOrders, "customer_id"), allPaymentOrders: group(results[19].results, "customer_id"), cardPaymentAvailable };
+  return { estimates, cardVoice, practice, activePackages, familySubscriptions, people, economics, bots: new Map(bots.map(b => [b.id, b.label])), sessions: group(sessions, "student_id"), receipts: group(receipts, "customer_id"), subscriptions: group(subscriptions, "customer_id"), callbacks: group(callbacks, "customer_id"), callbacksById: new Map(callbacks.map(c => [c.id, c])), voicemails: group(voicemails, "customer_id"), events: group(events, "customer_id"), analytics: group(analytics, "customer_id"), paymentOrders: group(paymentOrders, "customer_id"), allPaymentOrders: group(results[19].results, "customer_id"), cardPaymentAvailable };
 }
 type Data = Awaited<ReturnType<typeof load>>;
 const schoolEvents = (data: Data, id: string) => (data.events.get(id) || []).filter(e => {
@@ -367,11 +369,14 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
       const customer = live[1] ? decodeURIComponent(live[1]) : null;
       const { results } = await env.DB.prepare(`
         SELECT c.call_id, c.customer_id, c.created_at AS started_at,
-          COALESCE(b.label, c.bot_id) AS teacher, u.name
+          COALESCE(b.label, c.bot_id) AS teacher, u.name,
+          CASE WHEN json_valid(v.body) THEN CASE json_extract(v.body,'$.voice_estimate')
+            WHEN 'male' THEN 'male' WHEN 'female' THEN 'female' END END AS voice_estimate
         FROM active_calls a
         JOIN call_customers c ON c.call_id=a.call_id OR
           (instr(c.call_id, a.call_id || '~')=1 AND c.created_at>=strftime('%Y-%m-%dT%H:%M:%fZ', a.acquired_at, 'unixepoch'))
         LEFT JOIN bots b ON b.id=c.bot_id LEFT JOIN customers u ON u.id=c.customer_id
+        LEFT JOIN console_settings v ON v.id='ivr:preferences:' || c.customer_id
         WHERE a.lease_expires_at>? AND c.channel='phone' AND (? IS NULL OR c.customer_id=?)
           AND EXISTS (SELECT 1 FROM latency_events e WHERE e.call_id=c.call_id AND e.event_name='session_started'
             AND e.created_at>=strftime('%Y-%m-%dT%H:%M:%fZ', a.acquired_at, 'unixepoch'))
@@ -431,7 +436,7 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
     const to = params.get("to") || new Date().toISOString().slice(0, 10);
     const validDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
     if (!validDate(from) || !validDate(to) || from > to) throw new HttpError(422, "טווח תאריכים לא תקין");
-    const all = [...data.sessions.entries()].filter(([id]) => !excluded.has(id)).flatMap(([id, sessions]) => sessions.map(s => ({ ...costCall(data, s), customer_id: id, customer_name: data.people.get(id)?.name || "ללא שם" })))
+    const all = [...data.sessions.entries()].filter(([id]) => !excluded.has(id)).flatMap(([id, sessions]) => sessions.map(s => ({ ...costCall(data, s), customer_id: id, voice_estimate: data.estimates.get(id) ?? null, customer_name: data.people.get(id)?.name || "ללא שם" })))
       .filter(s => s.started_at.slice(0, 10) >= from && s.started_at.slice(0, 10) <= to).sort((a, b) => b.started_at.localeCompare(a.started_at) || a.call_id.localeCompare(b.call_id));
     const totals = { calls: all.length, minutes: safe(all.reduce((v, s) => v + n(s.duration_seconds) / 60, 0)), ai_cost_ils: safe(all.reduce((v, s) => v + s.ai_cost_ils, 0)), telephony_cost_ils: safe(all.reduce((v, s) => v + s.telephony_cost_ils, 0)), total_cost_ils: safe(all.reduce((v, s) => v + s.total_cost_ils, 0)) };
     const aggregate = (key: "customer_id" | "teacher") => {
@@ -499,6 +504,6 @@ export async function crmPeople(request: Request, env: Env, path: string, actor?
   if (status) rows = rows.filter(p => p.status === status);
   const offset = cursor ? rows.findIndex(p => p.id === cursor) + 1 : 0;
   if (cursor && !offset) throw new HttpError(422, "סמן עמוד לא תקין");
-  const items = rows.slice(offset, offset + limit);
+  const items = rows.slice(offset, offset + limit).map(row => ({...row, voice_estimate: data.estimates.get(row.id) ?? null}));
   return ok({ items, counts, total, cursor: offset + limit < rows.length ? items.at(-1)?.id : null });
 }
