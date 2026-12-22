@@ -564,6 +564,7 @@ export class CascadeLive {
         if (this.learnerEndMs > 0) this.pruneAudioBackup(this.learnerEndMs);
         this.learnerEndMs = 0;
         if (!utterance || this.incidental(utterance)) continue;
+        if (this.vad && this.adaptive && this.tutorBusy() && this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION") this.interrupt();
         this.events.push({ type: "voice_activity", activity: "end", offset_ms: null });
         this.hear(utterance);
       } else if (token.is_final) {
