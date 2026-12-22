@@ -50,6 +50,21 @@ function fixture(mode?: CoachMode, semantic?: { model: string; mode: CoachMode }
   return { engine, modelRequests, requests, spoken, input, complete };
 }
 describe("pre-generation hook in the actual CascadeLive engine", () => {
+  it("keeps the first introduction and identity answers, but removes later branding before transcript, TTS and history",async()=>{
+    const f=fixture(undefined,undefined,plan,["Good job! ","שלום, אני יַ","נקי מספיקול. ","Try again. שלום, אני ינקי מספיקול."],true,true);
+    await f.engine.connect();
+    try {
+      f.engine.startGreeting("Start now");await f.complete();
+      expect(f.spoken.join(" ")).toContain("ספיקול");
+      f.spoken.length=0;
+      f.input("אני לא מבין, תדבר לאט, פחות מילים");const events=await f.complete();
+      expect(f.spoken).toEqual(["Good job!","Try again."]);
+      expect(JSON.stringify(events)).not.toContain("ספיקול");
+      f.input("מי אתה?");await f.complete();
+      expect(f.spoken.join(" ")).toContain("ספיקול");
+      expect(f.modelRequests.at(-1).messages.at(-2).content).toBe("Good job! Try again.");
+    } finally {f.engine.close();}
+  });
   it("repairs anonymized short caller turns without repeating the old refusal in audio, transcript or history",async()=>{
     const f=fixture(undefined,undefined,plan,["אני כאן רק כדי ","לתרגל אנגלית. ","What do you like to eat?"],true,true);
     await f.engine.connect();
