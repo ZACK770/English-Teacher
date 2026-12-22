@@ -528,6 +528,7 @@ export class TutorSession {
       if (schoolVoiceRequired && this.cascadeConfig && allowance.mode !== "basic") {
         const selected = this.cascadeConfig = await schoolBlue(this.cascadeConfig, this.env,
           () => reserveBlue(this.env, this.leaseCallId, this.ownerId));
+        selected.schoolVad = this.env.SCHOOL_VAD === "on";
         await this.latency("school_voice_selected",{model:selected.model,voice:selected.blue?.blueVoice ?? selected.voice,tier:voiceTier,
           speech:selected.blue ? "BlueV3" : selected.speech==="soniox"?"Soniox":selected.googleKey ? "Google "+googleVoiceModel(selected.voice) : "Inworld"});
       }

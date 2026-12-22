@@ -1,3 +1,4 @@
+import {blueSpeech} from "./plan-speech";
 import type { CascadeConfig } from "./cascade";
 import type { Env } from "./env";
 
@@ -41,7 +42,7 @@ export async function streamSchoolBlue(request: typeof fetch, config: SchoolBlue
     const res = await request(blueUrl, {
       method: "POST", signal: combined, redirect: "manual",
       headers: {Authorization: "Bearer " + blueToken, "Content-Type": "application/json"},
-      body: JSON.stringify({text: blueText(text), voice: blueVoice})
+      body: JSON.stringify({text: blueSpeech(text), voice: blueVoice})
     });
     const type = (res.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
     if (res.status !== 200 || !res.body || !["audio/pcm", "application/octet-stream", "audio/raw"].includes(type)) {
@@ -80,7 +81,4 @@ export async function streamSchoolBlue(request: typeof fetch, config: SchoolBlue
     if (!done) cancel();
     reader?.releaseLock();
   }
-}
-function blueText(s: string){
- return s.replace(/<\/?en>/gi,"").replace(/[A-Za-z]+(?:['’][A-Za-z]+)*(?:[ \t]+[A-Za-z]+(?:['’][A-Za-z]+)*)*/g,"<en>$&</en>");
 }
