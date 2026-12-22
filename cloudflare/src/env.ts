@@ -6,6 +6,7 @@ export interface Env {
   BLUE_TTS_TOKEN?: string;
   SERVICE_BLUE_TTS?: "off" | "on";
   SCHOOL_VAD?: "off" | "on";
+  SCHOOL_VOICE_OPTION?: "off" | "on";
   SCHOOL_TRIAL_QWEN?: "off" | "on";
   SERVICE_CHAT?: "off" | "on";
   YIDDISH_TOOLS_API_KEY?: string;

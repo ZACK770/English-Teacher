@@ -42,6 +42,12 @@ export function teacherVoiceChoice(text: string): Choice | undefined {
   }
 }
 
+export const OFFER_NOA = "נוח לך יותר לתרגל עם נועה, המורה לאנגלית? אפשר להגיד כן או לא.";
+export function offerAnswer(text:string):"yes"|"no"|undefined {
+  const answer=text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/[^\p{L}]+/gu," ").trim();
+  if (/^(?:כן|כן בטח|כן בבקשה|אשמח|בטח|בשמחה|yes|yes please|sure)$/.test(answer))return "yes";
+  if (/^(?:לא|לא תודה|לא צריך|no|no thanks)$/.test(answer))return "no";
+}
 const sample = { he: "איך נשמע הקול הזה? נמשיך בשיעור?", en: "How does this voice sound? Shall we continue?" };
 const unavailable = { he: "כרגע אין אפשרות להחליף קול. נמשיך בשיעור?", en: "I can't switch voices right now. Shall we continue?" };
 
@@ -51,10 +57,13 @@ export function teacherVoiceReply(text: string, blue?: SchoolBlue): string | und
   const lang = /[א-ת]/.test(text) ? "he" : "en";
   if (!blue || blue.failed) return unavailable[lang];
   blue.blueVoice = choice === "toggle" ? (blue.blueVoice === "noa" ? "daniel" : "noa") : choice;
+  blue.chosen=true;
+  blue.onChoice?.(blue.blueVoice);
   return sample[lang];
 }
 
 export function failedVoiceReply(text: string) {
+  if(text===OFFER_NOA)return "נמשיך בשיעור?";
   return text === sample.he ? unavailable.he : text === sample.en ? unavailable.en : text;
 }
 

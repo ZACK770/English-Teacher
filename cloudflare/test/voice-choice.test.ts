@@ -56,7 +56,7 @@ function fixture(local: "active" | "failed" | "missing") {
     }
     throw Error("missing turn completion");
   }
-  return {turn, calls, config, persona:()=>setup.systemInstruction.parts[0].text};
+  return {turn, calls, config, engine, persona:()=>setup.systemInstruction.parts[0].text};
 }
 
 describe("live teacher voice", () => {
@@ -82,4 +82,16 @@ describe("live teacher voice", () => {
     expect(f.calls).toHaveLength(n+1);
     expect(f.calls.at(-1)?.voiceId).toBe("Amos");
   });
+});
+
+it.each(["כן","לא"])("asks before switching, and only remembers an explicit yes (%s)",async answer=>{
+  const f=fixture("active"), saved:string[]=[];
+  f.config.blue!.onChoice=v=>saved.push(v);
+  expect(f.engine.offerNoa()).toBe(true);
+  while((await f.engine.next()).type!=="turn_complete"){}
+  expect(f.calls[0].text).toContain("נועה");
+  expect(saved).toEqual([]);
+  await f.turn(answer);
+  expect(f.calls.at(-1)?.voice).toBe(answer==="כן"?"noa":"daniel");
+  expect(saved).toEqual(answer==="כן"?["noa"]:[]);
 });

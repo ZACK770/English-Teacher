@@ -1,3 +1,5 @@
+import { loadTeacherVoice, saveTeacherVoice } from "./teacher-voice-store";
+import { VoiceOption } from "./voice-option";
 import { trialEnabled, trialModel } from "./trial-model";
 import { navigationTuning, navigationEndpointMs } from "./vad/school";
 import { reserveBlue } from "./blue-slots";
@@ -144,6 +146,8 @@ export class TutorSession {
     return this.pbxBase && this.pbxBase !== primary && withinBase(primary, target) ? this.extension(primary === "/" ? (target === "/" ? "" : target) : target.slice(primary.length)) : target;
   }
   private callId = "";
+  private voiceOption?: VoiceOption;
+  private voiceWrite: Promise<void> = Promise.resolve();
   private customerId = "";
   private callerPhone = "";
   private leaseCallId = "";
@@ -535,6 +539,21 @@ export class TutorSession {
           selected.model = trialModel;
           selected.trialRoute = true;
         }
+        if (selected.blue && !this.offerCall && !testChannel && !this.pilotBrowser &&
+            !qaPhoneTrial && visiblePhone(this.callerPhone) && !this.customerId.startsWith("anonymous-")) {
+          const saved = await loadTeacherVoice(this.env.DB,this.customerId,profileId);
+          if (saved) {
+            selected.blue.blueVoice=saved;
+            selected.blue.chosen=true;
+          } else if(this.env.SCHOOL_VOICE_OPTION==="on" && selected.blue.blueVoice==="daniel") {
+            this.voiceOption=new VoiceOption(selected.blue);
+          }
+          selected.blue.onChoice=voice=>{
+            this.voiceOption?.cancel();
+            this.voiceWrite=this.voiceWrite.then(()=>saveTeacherVoice(this.env.DB,this.customerId,profileId,voice))
+              .catch(()=>{console.warn("teacher_voice_not_saved");});
+          };
+        }
         selected.schoolVad = this.env.SCHOOL_VAD === "on";
         await this.latency("school_voice_selected",{model:selected.model,voice:selected.blue?.blueVoice ?? selected.voice,tier:voiceTier,
           speech:selected.blue ? "BlueV3" : selected.speech==="soniox"?"Soniox":selected.googleKey ? "Google "+googleVoiceModel(selected.voice) : "Inworld"});
@@ -679,7 +698,9 @@ export class TutorSession {
       this.abort.abort(new Error("session_finished"));
       this.input.end();
       this.ai?.close();
+      this.voiceOption?.cancel();
       const budgetRelease = releaseBudget?.();
+      await this.voiceWrite;
       let willCallWithSummary = false;
       try {
         if (!this.disconnected) {
@@ -905,6 +926,12 @@ export class TutorSession {
       if (!audio) return;
       if (!this.firstPbx) { this.firstPbx = true; await this.latency("first_pbx_audio", { bytes: audio.byteLength }); }
       if (meanSquare(audio) >= this.controls!.idle_audio_threshold ** 2) this.lastHuman = Date.now();
+      if(this.voiceOption && !this.safetyMuted && !this.privatePaymentAudio && !this.reconnecting &&
+         !this.reason && this.firstSent && !this.output.length && Date.now()-this.lastTutorAudio>250 &&
+         !this.salesWindowOpen && !this.pendingEmail && !this.directVoiceTest){
+        for (let off=0;off+FRAME_BYTES<=audio.byteLength;off+=FRAME_BYTES)
+          this.voiceOption.listen(audio.subarray(off,off+FRAME_BYTES),this.abort.signal);
+      }
       batch.push(audio);
       if (batch.length < this.controls!.input_batch_frames) continue;
       const pcm = upsample8kTo16k(concat(batch));
@@ -1713,6 +1740,13 @@ export class TutorSession {
   private maybeNudgeSilence(now: number) {
     if(this.ai instanceof CascadeLive && this.ai.waitingForLearner(now))return;
     if (!this.ai || !this.controls?.lesson || this.pendingEmail || !this.firstSent || this.reconnecting || this.closingSent || this.finalSent || this.output.length) return;
+    if (this.voiceOption && this.ai instanceof CascadeLive && !this.ai.tutorBusy() &&
+        !this.safetyMuted && !this.privatePaymentAudio && !this.salesWindowOpen && !this.directVoiceTest &&
+        this.meter.learnerTurns>0 && now-Math.max(this.lastHuman,this.lastTutorAudio)>=3000 &&
+        this.voiceOption.take() && this.ai.offerNoa()) {
+      this.lastTutorAudio=now;
+      return;
+    }
     if (this.lastHuman > this.nudgedAt) this.silenceNudges = 0;
     if (!silenceNudgeDue(now, this.lastHuman, this.lastTutorAudio, this.silenceNudges)) return;
     this.silenceNudges++;

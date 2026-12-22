@@ -9,6 +9,8 @@ export type SchoolBlue = {
   blueToken: string;
   failed: boolean;
   slow?: boolean;
+  chosen?: boolean;
+  onChoice?: (voice: "daniel" | "noa") => void;
 };
 
 export async function schoolBlue(config: CascadeConfig, env: Pick<Env, "BLUE_TTS_URL" | "BLUE_TTS_TOKEN">,
