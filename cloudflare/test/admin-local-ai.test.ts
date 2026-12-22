@@ -27,3 +27,10 @@ it("never leaks origin errors",async()=>{
  vi.stubGlobal("fetch",vi.fn().mockResolvedValue(new Response("private",{status:401})));
  await expect(localChat(req({messages}),env)).rejects.toMatchObject({status:503});
 });
+it("uses the Workers redirect mode and never follows a gateway redirect with credentials",async()=>{
+ const mock=vi.fn().mockResolvedValue(new Response(null,{status:307,headers:{Location:"https://other.example/"}}));
+ vi.stubGlobal("fetch",mock);
+ await expect(localChat(req({messages}),env)).rejects.toMatchObject({status:503});
+ expect(mock).toHaveBeenCalledOnce();
+ expect(mock.mock.calls[0][1].redirect).toBe("manual");
+});
