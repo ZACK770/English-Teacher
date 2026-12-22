@@ -1,0 +1,60 @@
+.local-ai-shell .sc-account-bar { top: 19px; left: 20px; }
+.local-ai-shell .sc-account-bar button { color: #476069; font-size: 12px; }
+.local-ai {
+  --teal: #096759;
+  --quiet: #556c73;
+  --line: #dbe6e5;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  color: #15343a;
+  color-scheme: light;
+  background: linear-gradient(#f4faf8, #f9fafb);
+  font: 16px/1.55 Assistant, Arial, sans-serif;
+}
+.local-ai > header { display: flex; align-items: center; min-height: 54px; padding-inline: 22px; background: white; border-bottom: 1px solid var(--line); }
+.local-ai button, .local-ai a, .lai-meta, .lai-meta small { display: inline-flex; align-items: center; gap: 7px; }
+.local-ai button, .local-ai a { color: var(--teal); font-size: 14px; font-weight: 600; cursor: pointer; }
+.local-ai :focus-visible { outline: 3px solid #398c85; outline-offset: 3px; }
+.lai-bar, .lai-thread, .local-ai footer, .lai-start { width: min(780px, 92%); margin-inline: auto; }
+.lai-bar, .local-ai form > div { display: flex; justify-content: space-between; align-items: center; }
+.lai-bar { padding-block: 20px; border-bottom: 1px solid var(--line); }
+.lai-bar strong { display: block; font: 700 18px Arial,sans-serif; text-align: right; }
+.lai-bar span { font-size: 12px; color: var(--teal); padding: 3px 6px; border-radius: 6px; background: #d7eee6; vertical-align: middle; }
+.lai-bar small, .local-ai footer small, .lai-meta small { color: var(--quiet); font-weight: 400; font-size: 13px; }
+.lai-bar button, .lai-start button { border-radius: 14px; padding: 10px 15px; border: 1px solid var(--line); background: white; }
+.lai-bar button:hover, .lai-start button:hover { border-color: #72aca0; background: #f1faf6; }
+.lai-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; overscroll-behavior: contain; }
+.lai-start { margin-block: auto; padding-block: 28px; text-align: center; }
+.lai-start > svg { margin: auto; color: var(--teal); }
+.lai-start h1 { font-size: clamp(29px,4vw,40px); font-weight: 700; letter-spacing: -1px; }
+.lai-start p, .lai-start span { color: var(--quiet); font-weight: 400; }
+.lai-start > div { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 26px auto 0; max-width: 620px; }
+.lai-start button { display: grid; grid-template-columns: auto 1fr; text-align: right; padding: 18px; gap: 7px 10px; }
+.lai-start span { grid-column: 1/-1; line-height: 1.55; }
+.lai-thread article { padding: 22px 4px; display: flex; flex-direction: column; gap: 10px; }
+.lai-thread p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
+.lai-user { align-self: flex-start; max-width: 90%; padding: 10px 17px; background: #ddefea; border-radius: 18px 4px 18px 18px; margin-bottom: 16px; }
+.lai-meta { color: var(--teal); font-weight: bold; gap: 10px; }
+.lai-note { color: #864724; font-size: 14px; }
+.lai-note button { text-decoration: underline; margin-inline-start: 10px; }
+.local-ai footer { text-align: center; padding-block: 12px max(16px,env(safe-area-inset-bottom)); }
+.local-ai form { background: white; border: 1px solid #c3d7d4; padding: 14px 16px 12px; border-radius: 20px; box-shadow: 0 6px 24px #0a3a3310; margin-bottom: 8px; }
+.local-ai form:focus-within { border-color: var(--teal); }
+.local-ai form textarea { width: 100%; display: block; resize: none; outline: none; font: inherit; color: inherit; background: transparent; border: 0; min-height: 52px; max-height: 24vh; field-sizing: content; }
+.local-ai form span { font-size: 13px; color: var(--quiet); }
+.local-ai form button { background: var(--teal); color: white; padding: 9px 16px; border-radius: 18px; }
+.local-ai form button:disabled { color: #52686a; background: #e4eeed; cursor: default; }
+.local-ai > p { margin: auto; }
+@media(max-width: 580px) {
+  .local-ai > header { padding-inline: 12px; min-height: 48px; }
+  .local-ai-shell .sc-account-bar { left: 10px; top: 16px; }
+  .local-ai-shell .sc-account-bar button { font-size: 10px; }
+  .lai-bar { padding-block: 12px; }
+  .lai-start { padding-block: 14px; }
+  .lai-start > div { grid-template-columns: 1fr; gap: 9px; margin-top: 16px; }
+  .lai-start button { padding: 12px; gap: 4px 9px; }
+  .local-ai footer small { display: block; font-size: 12px; }
+  .local-ai form { padding: 10px 12px; }
+}

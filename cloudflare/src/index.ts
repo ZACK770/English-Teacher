@@ -1,3 +1,4 @@
+import { localChat } from "./admin-local-ai";
 import {verifiedFixedDownload} from "./verified-fixed-google";
 import {googleOnlyIvr,fixedGoogleDownload} from "./speakcall-google-ivr";
 import { buyerQuoteAudioAdmin, processBuyerQuoteAudioWarmQueue } from "./buyer-quote-audio-admin";
@@ -96,6 +97,10 @@ async function handle(request: Request, env: Env, ctx?: ExecutionContext): Promi
     const identity = await adminIdentity(request, env);
     if (!identity) throw new HttpError(401, "Unauthorized");
     if (!identity.bearer && request.method !== "GET") requireOrigin(request);
+    if(path==="/v1/admin/local-ai"){
+      if(identity.role!=="owner")throw new HttpError(403,"Owner required");
+      return localChat(request,env);
+    }
     if(path==="/v1/admin/buyer-quote-audio"){
       if(identity.role!=="owner")throw new HttpError(403,"Owner required");
       return buyerQuoteAudioAdmin(request,env,s,ctx);
@@ -250,7 +255,7 @@ export default {
     catch (error) {
       response = error instanceof HttpError ? Response.json({ detail: error.detail }, { status: error.status }) : Response.json({ detail: "Request failed" }, { status: 500 });
     }
-    if (/^\/dashboard(?:\/crm(?:\/|$)|\/?$)/.test(path) && response.headers.get("Content-Type")?.includes("text/html")) {
+    if (/^\/dashboard(?:\/(?:crm|local-ai)(?:\/|$)|\/?$)/.test(path) && response.headers.get("Content-Type")?.includes("text/html")) {
       const html = (await response.text()).replace(/<link\b[^>]*href=["']https:\/\/fonts\.(?:googleapis|gstatic)\.com[^>]*>/g, "");
       const headers = new Headers(response.headers);
       headers.delete("Content-Length");
