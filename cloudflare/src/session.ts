@@ -1,3 +1,4 @@
+import { navigationTuning, navigationEndpointMs } from "./vad/school";
 import { reserveBlue } from "./blue-slots";
 import { schoolBlue } from "./school-blue";
 import { persistNextPreparation, type NextLessonPreparation } from "./next-lesson-prep";
@@ -612,9 +613,10 @@ export class TutorSession {
           stt_provider: this.cascadeConfig.microsoftTranscriptionKey ? "microsoft" : "soniox",
           llm_provider: this.schoolDirectKey ? "gemini_direct" : "openrouter",
           llm_model: this.schoolDirectKey ? SCHOOL_DIRECT_MODEL : this.cascadeConfig.model,
-          tuning: resolveTurnTuning(this.cascadeConfig.tuning),
+          tuning: this.cascadeConfig.schoolVad ? navigationTuning(!!this.cascadeConfig.microsoftTranscriptionKey) : resolveTurnTuning(this.cascadeConfig.tuning),
+          ...(this.cascadeConfig.schoolVad ? {vad_profile:"navigation"} : {}),
           interruption: this.cascadeConfig.interruption,
-          endpoint_ms: Math.max(500, this.cascadeConfig.endpointMs ?? this.controls.vad_silence_ms),
+          endpoint_ms: this.cascadeConfig.schoolVad ? navigationEndpointMs : Math.max(500, this.cascadeConfig.endpointMs ?? this.controls.vad_silence_ms),
           speed: this.cascadeConfig.speed ?? 1,
           temperature: this.cascadeConfig.temperature ?? this.controls.temperature,
           language_hints: this.cascadeConfig.languages ?? this.controls.transcription_language_codes,

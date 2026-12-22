@@ -58,14 +58,18 @@ it("accepts a clear interruption but not fillers, including partial Soniox resul
     expect(hesitationOnly(t)).toBe(false);
 });
 
-it("keeps the ordinary buffered endpoint and input unchanged",()=>{
+it("uses the navigation startup guard, pre-roll and trimmed tail on buffered calls",()=>{
   const old=engine(false,true), vad=engine(true,true);
   for(const level of [0,0,3300,2200,0,0,0,0,0,0]){
     const b=frame(level);
     old.live.sendAudio(b);vad.live.sendAudio(b);
-    expect(vad.submit.mock.calls).toEqual(old.submit.mock.calls);
+
   }
+  expect(old.submit).toHaveBeenCalledOnce();
+  expect(vad.submit).not.toHaveBeenCalled();
+  for (const level of [0,0,700,700,0,0,0,0,0,0]) vad.live.sendAudio(frame(level));
   expect(vad.submit).toHaveBeenCalledOnce();
+  expect(vad.submit.mock.calls[0][0][0].length).toBe((260+200+360)*32);
 });
 
 it("rescues speech from sustained noise without a duplicate at the original endpoint",()=>{
@@ -82,4 +86,35 @@ it("rescues speech from sustained noise without a duplicate at the original endp
   expect(vad.submit).toHaveBeenCalledOnce();
   expect(old.submit).toHaveBeenCalledOnce();
   expect(concat(vad.submit.mock.calls[0][0]).length).toBeLessThan(concat(old.submit.mock.calls[0][0]).length);
+});
+
+it("ignores brief noise, pauses only once for a prompt and resumes after 220 ms",()=>{
+  vi.spyOn(Silero8k.prototype,"score").mockReturnValue(.99);
+  const {live}=engine(true);
+  const now=vi.spyOn(Date,"now").mockReturnValue(1000);
+  live["audioUntil"]=60000;
+  live.sendAudio(frame(900,100));
+  expect(live.playbackPaused()).toBe(false);
+  live.sendAudio(frame(0,20));
+  live.sendAudio(frame(900,120));
+  expect(live.playbackPaused(1219)).toBe(true);
+  expect(live.playbackPaused(1220)).toBe(false);
+  now.mockReturnValue(1500);
+  live.sendAudio(frame(0,100));
+  live.sendAudio(frame(900,400));
+  expect(live.playbackPaused()).toBe(false);
+  const hear=vi.fn();live["hear"]=hear;
+  live["transcription"]({tokens:[{text:"yes",is_final:true},{text:"<end>",is_final:true}]});
+  expect(hear).toHaveBeenCalledWith("yes");
+});
+
+it("checks a full update before clearing playback for a background conversation",()=>{
+  vi.spyOn(Silero8k.prototype,"score").mockReturnValue(.99);
+  const {live}=engine(true);
+  live["audioUntil"]=Date.now()+60000;
+  live.sendAudio(frame(900,200));
+  live["transcription"]({tokens:[{text:"אימא"},{text:" תביאי את זה"}]});
+  expect(live.tutorBusy()).toBe(true);
+  live["transcription"]({tokens:[{text:"אפשר לדבר עם בת?"}]});
+  expect(live.tutorBusy()).toBe(false);
 });

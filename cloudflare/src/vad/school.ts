@@ -1,6 +1,10 @@
 import { upsample8kTo16k } from "../audio";
 import { Silero8k } from "./silero";
-import { SpeechRescue } from "./turns";
+// Navigation pauses once per prompt. Only live STT has interim transcripts.
+export const navigationTuning = (buffered:boolean) => ({
+  energyThreshold:500, minSoundMs:buffered ? 260 : 120, resumeSilenceMs:220
+});
+export const navigationEndpointMs = 600;
 
 // Unlike navigation, even "yes", "no" or "thank you" may be the whole exercise.
 export function hesitationOnly(raw: string): boolean {
@@ -9,7 +13,7 @@ export function hesitationOnly(raw: string): boolean {
 }
 
 // upsample8kTo16k puts the original telephone sample second in each pair.
-function original8k(pcm: Uint8Array) {
+export function original8k(pcm: Uint8Array) {
   const out = new Uint8Array(Math.floor(pcm.length/4)*2);
   for (let i=0; i<out.length; i+=2) {
     out[i] = pcm[i*2+2];
@@ -23,7 +27,7 @@ export class SchoolVad {
   private block = new Int16Array(256);
   private used = 0;
   private score = 0;
-  private rescue?: SpeechRescue;
+
 
   // Soniox controls its own endpoints. Do not buffer its audio for rescue.
   playbackSpeech(pcm: Uint8Array): boolean {
@@ -40,18 +44,4 @@ export class SchoolVad {
     return (peak < 0 ? this.score : peak) >= 0.5;
   }
 
-  bufferedSpeech(pcm: Uint8Array, bufferedBytes: number, submit: (pcm: Uint8Array) => void) {
-    if (!this.rescue) {
-      // Soniox failover replays the rolling backup. Restart recurrent state.
-      this.model = new Silero8k();
-      this.score = 0;
-      this.rescue = new SpeechRescue(audio => submit(upsample8kTo16k(audio)), undefined, {
-        score: frame => this.score = this.model.score(frame),
-      });
-    }
-    this.rescue.push(original8k(pcm), Math.floor(bufferedBytes/640));
-    return this.score >= 0.5;
-  }
-
-  end() { return this.rescue?.end() ?? false; }
 }

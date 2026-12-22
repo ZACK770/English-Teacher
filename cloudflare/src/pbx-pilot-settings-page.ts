@@ -327,24 +327,29 @@ function phoneVoices(selected) {
   $('phone-inworld').hidden=speech!=='inworld';
   $('phone-google-key').placeholder = version.googleConfigured ? 'מפתח כבר שמור · השאר ריק כדי להשתמש בו' : 'הדבק פעם אחת את מפתח Google Cloud';
 }
-function mixText(mix) {
-  const tuning = mix.tuning ?? tuningDefaults;
+function mixText(mix, school = false) {
+  const profile = school && version.schoolVad;
+  const tuning = profile || mix.tuning || tuningDefaults;
+  const endpoint = profile ? profile.endpointMs : mix.endpointMs;
   return [
     'Soniox + OpenRouter + ' + (mix.speech === 'google' ? 'Google' : mix.speech==='soniox' ? 'Soniox TTS' : 'Inworld '+(mix.inworldModel||'inworld-tts-2-flash')+' / '+(mix.speechLanguage||'auto')),
     mix.model + ' / ' + mix.voice, 'מהירות ' + (mix.speech === 'google' && isChirpVoice(mix.voice) ? 'ברירת הספק' : mix.speed),
     'טמפרטורה ' + (mix.temperature ?? 'מהתבנית / ספק'),
     'רמזי שפה ' + (mix.languages?.length ? mix.languages.join(', ') : 'מהתבנית / עברית ואנגלית'),
-    'קטיעה ' + mix.interruption, 'סוף תור ' + (mix.endpointMs ? mix.endpointMs + ' ms' : 'מהתבנית'),
+    'קטיעה ' + mix.interruption, 'סוף תור ' + (endpoint ? endpoint + ' ms' : 'מהתבנית'),
+    profile ? 'זיהוי דיבור כמו בוויז כשר · סף עוצמה ' + tuning.energyThreshold +
+      ' · השהיה אחרי ' + tuning.minSoundMs + ' אלפיות שנייה · חזרה אחרי ' + tuning.resumeSilenceMs +
+      ' אלפיות שנייה של שקט · השהיה אחת לכל תשובה · ההגדרות גוברות על מחווני הניסוי' :
     'כוונון ' + [tuning.energyThreshold, tuning.minSoundMs, tuning.resumeSilenceMs].join(' / '),
   ].join(' · ');
 }
 function currentSchoolMix() {
   const { production, productionEffective } = version;
-  return productionEffective ? mixText(productionEffective) : production ? 'חסר חיבור לספק בתמהיל שפורסם' : 'לא הוחל תמהיל';
+  return productionEffective ? mixText(productionEffective, true) : production ? 'חסר חיבור לספק בתמהיל שפורסם' : 'לא הוחל תמהיל';
 }
 function afterSchoolApply() {
   return version.activeEffective
-    ? mixText(version.activeEffective) + ' · שיחות במכסת הבסיס בשלוחה 1 ממשיכות להשתמש בתרגום הבסיסי של Gemini, לא ב־Cascade.'
+    ? mixText(version.activeEffective, true) + ' · שיחות במכסת הבסיס בשלוחה 1 ממשיכות להשתמש בתרגום הבסיסי של Gemini, לא ב־Cascade.'
     : 'לא ניתן להחיל · חסר חיבור לספק בתמהיל השמור ל־888';
 }
 function showSchool() {
@@ -361,7 +366,7 @@ function showSchool() {
 function showTiers() {
   const tiers=version.productionTiers||{enabled:false};
   for(const tier of ['interest','paid']){
-    write('tier-'+tier,tiers[tier]?mixText(tiers[tier]):'טרם נשמר תמהיל.');
+    write('tier-'+tier,tiers[tier]?mixText(tiers[tier], true):'טרם נשמר תמהיל.');
     $('tier-save-'+tier).disabled=Boolean(tiers.enabled)||!version.activeEffective;
     $('tier-test-'+tier).disabled=!tiers[tier];
   }
@@ -388,7 +393,7 @@ async function testTier(tier){
   }catch(error){write('tier-status',error.message);}
 }
 function showSchoolDraft() {
-  if (version) write('school-draft', mixText(readDraft()));
+  if (version) write('school-draft', mixText(readDraft(), true));
 }
 function applySettings(result) {
   version = {...version, ...result};
