@@ -1,9 +1,12 @@
 export const SERVICE_MODE_COPY = "להשארת הודעה, הקישו אחת. למידע בשיחה עם נציג שירות וירטואלי, הקישו שתיים. לתפריט הראשי, הקישו אפס.";
 
+export const SERVICE_MESSAGE_ONLY_COPY = "השיחה עם הנציג הווירטואלי אינה זמינה כרגע. להשארת הודעה, הקישו אחת. לתפריט הראשי, הקישו אפס.";
+
 // Exact authored fixed IVR fragments only. Caller names, account details,
 // current prices and conversational turns must never be added to this set.
 const fixedCopy = new Set([
   SERVICE_MODE_COPY,
+  SERVICE_MESSAGE_ONLY_COPY,
   "אין לי כרגע מחיר מאומת למסלול הזה. אפשר לברר באתר ספיקול.",
   "אין לי כרגע מחירון מאומת. אפשר לברר באתר ספיקול.",
   "אין מורה זמין כרגע. לאפשרויות נוספות הקישו 9. לחזרה הקישו 0.",
