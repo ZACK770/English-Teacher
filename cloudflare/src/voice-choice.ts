@@ -13,6 +13,7 @@ export function teacherVoiceChoice(text: string): Choice | undefined {
   if (/(?:^| )(?:אל|לא|בלי|אין|שלא|never|not|no|dont|stop|cant|wouldnt|wont|instead|except)(?: |$)/.test(s)) return;
 
   const heRequest = s.replace(/^(?:אשכרה|נו|רגע|טוב|יאללה) /, "").replace(/^(?:יש אפשרות|אפשר|אתה יכול|את יכולה|תוכל|תוכלי|(?:אני )?(?:רוצה|מעדיפה|מעדיף|אשמח|הייתי רוצה)) (?:בבקשה )?/, "");
+  if (/^(?:יש (?:לך |לכם )?(?:עוד קול|קול נוסף|קולות נוספים)|איזה קולות יש (?:לך|לכם))$/.test(s)) return "ask";
   const requested = heRequest.replace(/^(?:תביאו?|תביאי|תנו|תני|תן|תשים|תשימי|להביא|לקבל|לשמוע)(?: לי)? /,"");
   if (/^(?:(?:מישהו אחר|מישהי אחרת|מורה אחר|מורה אחרת) )?קול (?:אחר|שונה)$/.test(requested)) return "toggle";
   if (/^(?:מישהו אחר|מישהי אחרת|מורה אחר|מורה אחרת)$/.test(requested) && requested !== s) return "ask";

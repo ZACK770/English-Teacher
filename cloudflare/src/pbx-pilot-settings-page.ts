@@ -355,7 +355,7 @@ function afterSchoolApply() {
 function showSchool() {
   const { production, productionEffective, productionCanRollback } = version;
   showSchoolDraft();
-  write('school-effective', currentSchoolMix() + (version.trialLuna ? ' · בשיעורי ניסיון באנגלית בלבד המודל הוא GPT-6 Luna דרך OpenRouter' : ''));
+  write('school-effective', currentSchoolMix() + (version.trialGemini ? ' · בשיעורי ניסיון באנגלית בלבד המודל הוא Gemini 3 Flash דרך OpenRouter' : ''));
   write('school-after', afterSchoolApply());
   write('school-status', productionEffective ? 'תמהיל Cascade מוגדר לשלוחה 1.' : production ? 'התמהיל שפורסם אינו זמין.' : 'לא הוחל תמהיל על שלוחה 1.');
   $('school-promote').disabled = false;

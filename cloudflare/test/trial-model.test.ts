@@ -9,10 +9,10 @@ it("never changes paid, direct, test, offer or non-English calls",()=>{
  expect(trialEnabled("free","es",true,normal)).toBe(false);
  expect(trialEnabled("free","en",false,normal)).toBe(false);
 });
-it("caps input and output per million only on Luna's primary trial route",()=>{
- expect(trialModel).toBe("openai/gpt-6-luna");
+it("caps input and output per million only on Gemini's primary trial route",()=>{
+ expect(trialModel).toBe("google/gemini-3-flash-preview");
  const config={trialRoute:true,model:trialModel} as CascadeConfig;
- expect(modelRoute(config,true)).toMatchObject({reasoning:{enabled:false},provider:{require_parameters:true,max_price:{prompt:0.10,completion:0.50}}});
+ expect(modelRoute(config,true)).toMatchObject({reasoning:{enabled:false},provider:{require_parameters:true,max_price:{prompt:0.50,completion:3.00}}});
  for(const route of [modelRoute(config,false),modelRoute({...config,trialRoute:false},true)])
    expect(route).toEqual({provider:{sort:"latency",allow_fallbacks:true}});
 });

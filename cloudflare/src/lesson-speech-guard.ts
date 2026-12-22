@@ -9,7 +9,12 @@ export function explicitLearnerStop(text: string): boolean {
  * structured payload, so discard the rest of this model message, not just the
  * label: its values can include punctuation and arrive across SSE boundaries. */
 export function lessonSpeechPrefix(text: string): { text: string; leaked: boolean } {
+  // A provider may stream the tool arguments as ordinary text without
+  // naming the tool. Stop at the opening brace before any field is voiced.
+  const assessment = /(?:```(?:json)?\s*)?\{\s*["'](?:activity_id|vocabulary|grammar|word_id|skill_id|score)["']\s*:/iu.exec(text);
   const marker = /(?:["'`*{]\s*)?\b(?:summary_he|success_he|next_step_he|record_lesson_summary|report_learning_batch|record_learning_observation|end_session)\b|(?:["'`*]\s*)?\bpoints\s*["'`*]?\s*:\s*\d/iu.exec(text);
+  if (assessment && (!marker || assessment.index < marker.index))
+    return { text: text.slice(0, assessment.index).trimEnd(), leaked: true };
   if (!marker) return { text, leaked: false };
   return { text: text.slice(0, marker.index).replace(/[\s{`*]+$/u, ""), leaked: true };
 }

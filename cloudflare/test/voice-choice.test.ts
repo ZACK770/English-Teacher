@@ -4,6 +4,7 @@ import { teacherVoiceChoice } from "../src/voice-choice";
 
 describe("explicit teacher voice requests", () => {
   it.each([
+    ["יש לך עוד קול?", "ask"],
     ["יש אפשרות לדבר עם בת?", "noa"], ["אפשר לדבר עם בת", "noa"],
     ["אפשר לעבור לנועה", "noa"], ["אני רוצה את נועה", "noa"],
     ["אפשר לדבר עם דניאל", "daniel"], ["אפשר מורה אישה", "noa"],
