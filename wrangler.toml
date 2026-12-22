@@ -15,6 +15,7 @@ cwd = "."
 # Requires BLUE_TTS_URL and BLUE_TTS_TOKEN from Worker secrets.
 SERVICE_BLUE_TTS = "on"
 SCHOOL_VAD = "on"
+SCHOOL_TRIAL_QWEN = "on"
 SERVICE_CHAT = "on"
 MICROSOFT_TRANSCRIPTION_MODE = "service"
 NEDARIM_DIRECT_TEST_ENABLED = "off"

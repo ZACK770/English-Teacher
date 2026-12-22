@@ -204,6 +204,7 @@ async function withCallMix<T extends Row & { call_id: string }>(db: Env["DB"], c
       llm_model: typeof model === "string" ? model : null,
       llm_provider: ["gemini_direct","openrouter"].includes(connection?.llm_provider) ? connection.llm_provider : null,
       llm_partial: !!usage?.llm_partial,
+      trial_backup: !!usage?.trial_backup,
       tts_provider: speech === "BlueV3" ? (event?.blue_failed || amount(usage?.tts_estimated_usd) ? "blue_inworld" : "blue")
         : speech === "Soniox" ? "soniox" : speech === "Google Standard" ? "google_standard" : speech === "Inworld" ? "inworld" : null,
       ai_cost_breakdown_usd: usage ? {
