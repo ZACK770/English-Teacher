@@ -178,6 +178,10 @@ export class CascadeLive {
   readonly resumeHandle = null;
   private readonly events = new AsyncQueue<GeminiEvent>();
   private readonly history: Message[] = [];
+  // Interrupted turns never enter assistant history. Track only real PCM
+  // output, without giving credit for a completed turn or discarding input.
+  private schoolAudioStarted = false;
+  private openingScene = "";
   private readonly context: string[] = [];
   private readonly toolReplies = new Map<string, (value: Message) => void>();
   private readonly tuning: TurnTuning;
@@ -493,6 +497,8 @@ export class CascadeLive {
   startGreeting(text: string) { this.launch(text, false, false, !!this.config.trialRoute); }
   restoreConversation(previous: CascadeLive) {
     this.history.push(...previous.history);
+    this.schoolAudioStarted = previous.schoolAudioStarted;
+    this.openingScene = previous.openingScene;
     this.context.push(...previous.context);
     this.coach = previous.coach;
   }
@@ -778,9 +784,14 @@ export class CascadeLive {
     // guards, but neither advertise nor dispatch tools during this turn.
     const lessonSpeech = tools.some(tool => tool.function.name === "record_lesson_summary");
     const chirpMixedLesson = lessonSpeech && this.config.speech === "google" && this.config.voice.startsWith("chirp-mix-");
-    const repeatedIntroduction = !!this.schoolScope && this.history.some(m=>m.role==="assistant" && typeof m.content==="string" && m.content.trim()) &&
-      !/(?:מי (?:אתה|את|מדבר|מדברת)|מה (?:השם|שמך)|איך קוראים|איזה (?:בית ספר|שירות)|who (?:are you|is this)|your name|what (?:school|service)|speakcall|ספיקול)/i.test(text);
+    const completedReply = !!this.schoolScope && this.history.some(m=>m.role==="assistant" && typeof m.content==="string" && m.content.trim());
+    const interruptedOpening = !!this.schoolScope && this.schoolAudioStarted && !completedReply;
+    const repeatedIntroduction = (completedReply || interruptedOpening) &&
+      !/(?:מי (?:אתה|את|מדבר|מדברת)|מה (?:השם|שמך)|איך קוראים|איזה (?:בית ספר|שירות)|who (?:are you|is this)|your name|what (?:school|service)|(?:is this|are you) speakcall|(?:זה|כאן) ספיקול)/i.test(text);
     if (this.coach?.deliveryFluent() && this.schoolScope) this.schoolScope.level = "fluent";
+    if (interruptedOpening && repeatedIntroduction) {
+      guidance = [guidance, "The opening was interrupted after audio started. Do not restart the welcome, introduce yourself or repeat the scene setup. Respond to the latest learner turn directly. If it only echoes a greeting, ask one short practice question. Do not assume they heard or completed the exercise."].filter(Boolean).join(" ");
+    }
     const utterance = { role: "user", content: text };
     this.history.push(utterance);
     let spokenText = "";
@@ -827,7 +838,7 @@ export class CascadeLive {
       let internalSpeechBlocked = false;
       let safeHistory = "";
       const queueSpeech = (chunk: string) => {
-        if (scopeBlocked || internalSpeechBlocked) return;
+        if (signal.aborted || scopeBlocked || internalSpeechBlocked) return;
         if (this.schoolScope?.trial && unsolicitedTrialPitch(chunk, text)) return;
         if (lessonSpeech) {
           const guarded = lessonSpeechPrefix(chunk);
@@ -838,7 +849,16 @@ export class CascadeLive {
         safeHistory += chunk;
         if (this.schoolScope) {
           if (repeatedIntroduction) {
-            const clean = repeatedSchoolGreeting(chunk);
+            let clean = repeatedSchoolGreeting(chunk);
+            if (interruptedOpening) {
+              clean = clean.replace(/^(?:שלום|היי)[.! ,]*$/u,"")
+                .replace(/^(?:(?:שלום|היי)[!, ]+)?אני י\p{M}*נקי(?:[.!]\s*|$)/u,"");
+              // Suppress only a verbatim Hebrew scene announcement that has
+              // already begun playing, never an exercise or a requested replay.
+              if (this.openingScene && clean.startsWith(this.openingScene) &&
+                  !/(?:שוב|פעם נוספת|חזור|תחזר|לא שמעתי|repeat|again)/i.test(text))
+                clean = clean.slice(this.openingScene.length).trim();
+            }
             if (clean !== chunk.trim()) strippedIdentity = true;
             chunk = clean;
             if (strippedIdentity) {
@@ -1119,11 +1139,21 @@ export class CascadeLive {
   }
 
   private async speak(text: string, signal: AbortSignal, notice = false) {
+    // A queued sentence may reach the synthesis chain after a barge-in.
+    if (signal.aborted) return;
     let noted = false;
     const emitAudio = (pcm24k: Uint8Array) => {
       if (!noted && pcm24k.byteLength && text===VOICE_CLARIFICATION) this.voiceQuestionExpires=Date.now()+20000;
       if (!noted && pcm24k.byteLength && text===OFFER_NOA) this.optionExpires=Date.now()+14000;
-      if (!noted && pcm24k.byteLength) { this.barge?.spoken(text); noted = true; }
+      if (!noted && pcm24k.byteLength) {
+        if (this.schoolScope && !notice && !signal.aborted) {
+          this.schoolAudioStarted = true;
+          if (!this.openingScene)
+            this.openingScene = repeatedSchoolGreeting(text).match(/^היום (?:נזמין|נתרגל|נלמד) [א-ת ״׳]{1,65}[.!]/u)?.[0] ?? "";
+        }
+        this.barge?.spoken(text);
+        noted = true;
+      }
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
       this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     };
