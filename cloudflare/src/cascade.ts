@@ -494,7 +494,10 @@ export class CascadeLive {
     }
   }
 
-  startGreeting(text: string) { this.launch(text, false, false, !!this.config.trialRoute); }
+  startGreeting(text: string) {
+    if (this.config.trialRoute) this.launch(text, false, false, true);
+    else this.prompt(text);
+  }
   restoreConversation(previous: CascadeLive) {
     this.history.push(...previous.history);
     this.schoolAudioStarted = previous.schoolAudioStarted;
