@@ -12,6 +12,7 @@ import { LegalFooter } from './components/legal/LegalFooter';
 import { legalBasePath, legalPageForPath } from './legalRoutes';
 import { AdminAuthGate } from './components/dashboard/AdminAuthGate';
 import { CrmPage } from './components/dashboard/CrmPage';
+import { LocalAiPage } from './components/dashboard/LocalAiPage';
 import './components/dashboard/dashboard.css';
 import './components/portal/portal-polish.css';
 
@@ -114,6 +115,9 @@ export const AppContent: React.FC = () => {
 };
 
 export const App: React.FC = () => {
+  if (/^\/dashboard\/local-ai\/?$/.test(location.pathname.slice(legalBasePath(location.pathname).length))) {
+    return <div className="unified-crm local-ai-shell"><AdminAuthGate><LocalAiPage /></AdminAuthGate></div>;
+  }
   if (isBlogPath(window.location.pathname)) return <BlogPage />;
   const legalPage = legalPageForPath(window.location.pathname);
   if (legalPage) {
