@@ -95,3 +95,15 @@ it.each(["כן","לא"])("asks before switching, and only remembers an explicit 
   expect(f.calls.at(-1)?.voice).toBe(answer==="כן"?"noa":"daniel");
   expect(saved).toEqual(answer==="כן"?["noa"]:[]);
 });
+
+it("clarifies a person request and switches immediately on explicit voice commands",async()=>{
+ const f=fixture("active");
+ await f.turn("אשכרה, תביאי מישהו אחר.");
+ expect(f.calls[0].text).toContain("נועה");
+ await f.turn("נועה");
+ expect(f.calls.at(-1)?.voice).toBe("noa");
+ await f.turn("תביאי לי מישהו אחר, קול אחר.");
+ expect(f.calls.at(-1)?.voice).toBe("daniel");
+ await f.turn("תביאי לי קול אחר.");
+ expect(f.calls.at(-1)?.voice).toBe("noa");
+});

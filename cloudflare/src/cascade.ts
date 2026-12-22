@@ -3,7 +3,7 @@ import {teacherPacing} from "./teacher-pacing";
 import { SchoolVad, navigationTuning, navigationEndpointMs } from "./vad/school";
 import { TelephoneTurns } from "./vad/telephone";
 import { LessonBarge } from "./vad/barge";
-import { OFFER_NOA, offerAnswer, failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
+import { VOICE_CLARIFICATION, OFFER_NOA, offerAnswer, failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
 import { streamSchoolBlue, type SchoolBlue } from "./school-blue";
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
@@ -588,6 +588,7 @@ export class CascadeLive {
 
   private scopeRedirects = 0;
   private optionExpires = 0;
+  private voiceQuestionExpires = 0;
   offerNoa() {
     const blue=this.config.blue;
     if(!blue || blue.failed || blue.chosen || blue.blueVoice!=="daniel" || this.closed ||
@@ -622,6 +623,8 @@ export class CascadeLive {
     const scopeTopic = mixedStop ? undefined : restricted;
     const canRespond = learner && !scopeTopic && !mixedStop && !explicitLearnerStop(text);
     const consent=canRespond && Date.now()<this.optionExpires ? offerAnswer(text) : undefined;
+    const answeringVoiceQuestion=canRespond && Date.now()<this.voiceQuestionExpires;
+    this.voiceQuestionExpires=0;
     this.optionExpires=0;
     if(learner)this.waitUntil=0;
     const pacing=canRespond && this.config.schoolVad ? teacherPacing(text) : undefined;
@@ -633,7 +636,8 @@ export class CascadeLive {
     if(pacing && this.config.blue && !this.config.blue.failed)this.config.blue.slow=pacing==="slow";
     const voiceReply = offering ? OFFER_NOA : consent==="yes" ? teacherVoiceReply("אפשר לדבר עם נועה?", this.config.blue)
       : consent==="no" ? "בסדר, נמשיך עם אותו קול." : canRespond && (this.config.blue || this.schoolScope || this.schoolFaq)
-      ? teacherVoiceReply(text, this.config.blue) : undefined;
+      ? teacherVoiceReply(answeringVoiceQuestion && /^(?:נו?עה|דניאל|גבר|בן|בת|אישה|קול גברי|קול נשי)[.!?, ]*$/u.test(text.trim())
+          ? "אפשר "+text.trim() : answeringVoiceQuestion && offerAnswer(text)==="yes" ? "קול אחר" : text, this.config.blue) : undefined;
     this.syncTeacherVoice();
     // The same local reply path as an FAQ: no grading, LLM, or tool action.
     const faq = voiceReply ?? (canRespond && this.schoolFaq ? schoolFaqReply(text, this.schoolFaq) : undefined);
@@ -1071,6 +1075,7 @@ export class CascadeLive {
   private async speak(text: string, signal: AbortSignal, notice = false) {
     let noted = false;
     const emitAudio = (pcm24k: Uint8Array) => {
+      if (!noted && pcm24k.byteLength && text===VOICE_CLARIFICATION) this.voiceQuestionExpires=Date.now()+20000;
       if (!noted && pcm24k.byteLength && text===OFFER_NOA) this.optionExpires=Date.now()+14000;
       if (!noted && pcm24k.byteLength) { this.barge?.spoken(text); noted = true; }
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
