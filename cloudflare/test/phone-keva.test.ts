@@ -1800,7 +1800,9 @@ describe("approved buyer IVR through actual /3 callback",()=>{
     expect(await callback({isaacBuyerAccounting:"0"})).toMatchObject({name:"isaacBuyerPackage"});
     await callback({isaacBuyerPackage:"7"});
     expect(await callback({isaacBuyerAccounting:"2"})).toMatchObject({name:"isaacCancelSubscription",enabledKeys:"0"});
-    expect(await callback({isaacCancelSubscription:"0"})).toMatchObject({name:"isaacBuyerAccounting"});
+    expect(await callback({isaacCancelSubscription:"0"})).toMatchObject({type:"goTo",goTo:"/4"});
+    expect(await callback()).toMatchObject({name:"isaacBuyerPackage"});
+    expect(await callback({isaacBuyerPackage:"7"})).toMatchObject({name:"isaacBuyerAccounting"});
     expect(await callback({isaacBuyerAccounting:"1"})).toMatchObject({type:"goTo",goTo:"/4"});
     expect(await store.orderForCall("buyer")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
