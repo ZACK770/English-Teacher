@@ -106,6 +106,56 @@ describe("dedicated inbound information and service admission",()=>{
   expect(await callback("service","talk",providerParams)).toMatchObject({type:"goTo",goTo:"/7"});
   expect(await consumeServiceVoiceAdmission(env,callFrame("talk"))).toMatchObject({kind:"accepted",admission:{source:"service"}});
  });
+ it("offers only message and back after two visits and never converts a stale 2 into voicemail or a lesson",async()=>{
+  const id="twice";
+  for(const runs of [1,2]){
+   expect(await callback("service",id)).toMatchObject({enabledKeys:"0,1,2"});
+   expect(await callback("service",id,{isaacServiceMode:"2"})).toMatchObject({goTo:"/7"});
+   expect(await consumeServiceVoiceAdmission(env,callFrame(id))).toMatchObject({kind:"accepted",admission:{runs}});
+  }
+  const limited={name:"isaacServiceMode",enabledKeys:"0,1",files:[{text:"השיחה עם הנציג הווירטואלי אינה זמינה כרגע. להשארת הודעה, הקישו אחת. לתפריט הראשי, הקישו אפס."}]};
+  expect(await callback("service",id)).toMatchObject(limited);
+  expect(await callback("service",id,{isaacServiceMode:"2"})).toMatchObject(limited);
+  expect(await consumeServiceVoiceAdmission(env,callFrame(id))).toMatchObject({kind:"denied"});
+  expect(await callback("service",id,{isaacServiceMode:"0"})).toMatchObject({goTo:"/"});
+  expect(await callback("service",id,{isaacServiceMode:"2"})).toMatchObject(limited);
+  expect(await callback("service",id,{isaacServiceMode:"1"})).toMatchObject({type:"record",name:"isaacMessage"});
+  expect(await callback("service",id,{PBXextensionPath:"/4/2"})).toMatchObject({goTo:"/4/1"});
+  expect(await consumeServiceVoiceAdmission(env,callFrame(id))).toMatchObject({kind:"denied"});
+  expect(count("usage_allocations")).toBe(0);
+ });
+ it("shares the visit limit with sales, even after the service ticket is cleared",async()=>{
+  const id="cross-menu";
+  await callback("sales",id);
+  await callback("sales",id,{isaacBuyerPackage:"6"});
+  await callback("sales",id,{PBXextensionPath:"/3/8"});
+  expect(await callback("sales",id,{PBXextensionPath:"/3/8",isaacBuyerFaq:"4"})).toMatchObject({goTo:"/7"});
+  expect(await consumeServiceVoiceAdmission(env,callFrame(id))).toMatchObject({kind:"accepted",admission:{source:"sales",runs:1}});
+  await callback("service",id);
+  expect(await callback("service",id,{isaacServiceMode:"2"})).toMatchObject({goTo:"/7"});
+  expect(await consumeServiceVoiceAdmission(env,callFrame(id))).toMatchObject({kind:"accepted",admission:{source:"service",runs:2}});
+  const {clearServiceVoiceAdmission}=await import("../src/service-voice-admission");
+  await clearServiceVoiceAdmission(env,id);
+  const limited=await callback("service",id);
+  expect(limited).toMatchObject({name:"isaacServiceMode",enabledKeys:"0,1"});
+  const speak=vi.spyOn(BasicTranslator.prototype,"speak").mockResolvedValue(new Uint8Array(640).fill(2));
+  const rendered=await googleOnlyIvr(limited,env,{...settings(env),publicBaseUrl:"https://example.test"},"/4",true);
+  expect(rendered).toMatchObject({enabledKeys:"0,1",files:[{fileLink:expect.stringContaining("/fixed-google/")}]});
+  expect(speak).toHaveBeenCalledWith(limited.files[0].text,"he-IL","Chirp3-HD-Charon",false);
+  expect(await callback("service",id,{isaacServiceMode:"2"})).toMatchObject({enabledKeys:"0,1"});
+  expect(await consumeServiceVoiceAdmission(env,callFrame(id))).toEqual({kind:"none"});
+ });
+ it("requires a fresh displayed 2 after back and after returning from the first visit",async()=>{
+  const id="replay";
+  await callback("service",id);
+  expect(await callback("service",id,{isaacServiceMode:"0"})).toMatchObject({goTo:"/"});
+  expect(await callback("service",id,{isaacServiceMode:"2"})).toMatchObject({name:"isaacServiceMode"});
+  expect(await consumeServiceVoiceAdmission(env,callFrame(id))).toEqual({kind:"none"});
+  expect(await callback("service",id,{isaacServiceMode:"2"})).toMatchObject({goTo:"/7"});
+  expect(await consumeServiceVoiceAdmission(env,callFrame(id))).toMatchObject({kind:"accepted"});
+  expect(await callback("service",id,{isaacServiceMode:"2"})).toMatchObject({name:"isaacServiceMode"});
+  expect(await consumeServiceVoiceAdmission(env,callFrame(id))).toMatchObject({kind:"denied"});
+ });
  it("admits a selection from native /4/2 and sends an unavailable representative to native voicemail",async()=>{
   const entry={PBXextensionPath:"/4/2"};
   expect(await callback("service","native-talk",entry)).toMatchObject({type:"goTo",goTo:"/7"});

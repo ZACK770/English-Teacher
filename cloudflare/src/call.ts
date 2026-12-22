@@ -239,7 +239,7 @@ export class CallSession {
     const production = mix ? resolveVoiceMix(mix) : null;
     return {
       production,
-      trialLuna: this.env.SCHOOL_TRIAL_LUNA === "on",
+      trialGemini: this.env.SCHOOL_TRIAL_GEMINI === "on",
       schoolVad: this.env.SCHOOL_VAD === "on" ? {
         ...navigationTuning(!!microsoftTranscriptionKey(this.env, "lesson")), endpointMs:navigationEndpointMs,
       } : null,

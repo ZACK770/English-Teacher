@@ -1,6 +1,6 @@
 import type {CascadeConfig} from "./cascade";
 
-export const trialModel = "openai/gpt-6-luna";
+export const trialModel = "google/gemini-3-flash-preview";
 export function trialEnabled(mode:string, language:string | undefined, enabled:boolean,
   exceptions:{offer:boolean; qa:boolean; test:boolean; direct:boolean}) {
   return enabled && mode==="free" && (language ?? "en")==="en" &&
@@ -9,9 +9,9 @@ export function trialEnabled(mode:string, language:string | undefined, enabled:b
 export function modelRoute(config:CascadeConfig, primary:boolean) {
   const trial = primary && config.trialRoute && config.model===trialModel;
   return {
-    // Override any inherited temperature. With strict routing Luna rejects it (HTTP 404).
+    // Keep provider defaults on the capped trial route.
     ...(trial ? {temperature:undefined,reasoning:{enabled:false}} : {}),
     provider:{sort:"latency",allow_fallbacks:true,
-      ...(trial ? {require_parameters:true,max_price:{prompt:0.10,completion:0.50}} : {})},
+      ...(trial ? {require_parameters:true,max_price:{prompt:0.50,completion:3.00}} : {})},
   };
 }

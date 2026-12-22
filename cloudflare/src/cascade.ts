@@ -178,6 +178,10 @@ export class CascadeLive {
   readonly resumeHandle = null;
   private readonly events = new AsyncQueue<GeminiEvent>();
   private readonly history: Message[] = [];
+  // Interrupted turns never enter assistant history. Track only real PCM
+  // output, without giving credit for a completed turn or discarding input.
+  private schoolAudioStarted = false;
+  private openingScene = "";
   private readonly context: string[] = [];
   private readonly toolReplies = new Map<string, (value: Message) => void>();
   private readonly tuning: TurnTuning;
@@ -490,9 +494,14 @@ export class CascadeLive {
     }
   }
 
-  startGreeting(text: string) { this.prompt(text); }
+  startGreeting(text: string) {
+    if (this.config.trialRoute) this.launch(text, false, false, true);
+    else this.prompt(text);
+  }
   restoreConversation(previous: CascadeLive) {
     this.history.push(...previous.history);
+    this.schoolAudioStarted = previous.schoolAudioStarted;
+    this.openingScene = previous.openingScene;
     this.context.push(...previous.context);
     this.coach = previous.coach;
   }
@@ -616,7 +625,7 @@ export class CascadeLive {
       part.text ? { ...part, text: teacherVoicePersona(part.text, voice) } : part) };
   }
 
-  private launch(text: string, learner = false, offering = false) {
+  private launch(text: string, learner = false, offering = false, trialOpening = false) {
     if (!text.trim() || this.closed) return;
     if (this.tutorBusy()) this.interrupt();
     if (this.vad) this.candidateSuppressed = false;
@@ -672,7 +681,7 @@ export class CascadeLive {
     // An optional, separately configured assessor gets only the ambiguous final turn.
     // Shadow never waits; active is bounded and must be separately validated.
     const semanticInput = faq ? undefined : this.coach?.takeSemanticCandidate();
-    void this.answerWithCoach(text, generation.signal, decision, semanticInput, scopeTopic, learner, faq).catch(error => {
+    void this.answerWithCoach(text, generation.signal, decision, semanticInput, scopeTopic, learner, faq, trialOpening).catch(error => {
       if (!generation.signal.aborted) {
         const message = error instanceof Error ? error.message : "";
         const cause = /^(?:openrouter_(?:\d{3}|stream)|inworld_(?:\d{3}|stream)|google_tts_(?:\d{3}|empty|invalid_audio))$/.test(message) ? message : "cascade_response_failed";
@@ -684,7 +693,7 @@ export class CascadeLive {
     });
   }
 
-  private async answerWithCoach(text: string, signal: AbortSignal, decision?: CoachDecision, input?: SemanticInput, scopeTopic?: ReturnType<typeof restrictedSchoolTopic>, learner = false, faq?: string) {
+  private async answerWithCoach(text: string, signal: AbortSignal, decision?: CoachDecision, input?: SemanticInput, scopeTopic?: ReturnType<typeof restrictedSchoolTopic>, learner = false, faq?: string, trialOpening = false) {
     const toolNames = (this.setup.tools ?? []).flatMap(group => group.functionDeclarations ?? []).map(tool => tool.name);
     if (learner && toolNames.includes("record_lesson_summary") && toolNames.includes("end_session") && explicitLearnerStop(text) && !signal.aborted) {
       // Do not generate another exercise or a fabricated recap after a clear
@@ -762,10 +771,10 @@ export class CascadeLive {
     const invite = learner && !signal.aborted && !this.learnerActive && !confusedLearner(text) && !scopeTopic
       ? await this.schoolScope?.trialInvite?.take(decision,
         successfulTrialChoice(String(this.history.at(-1)?.content ?? ""), text)) : undefined;
-    if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined, learner && confusedLearner(text), invite);
+    if (!signal.aborted) await this.answer(text, signal, [guidance, decision ? this.coach?.deliveryGuidance() : undefined].filter(Boolean).join(" ") || undefined, learner && confusedLearner(text), invite, trialOpening);
   }
 
-  private async answer(text: string, signal: AbortSignal, guidance?: string, confusion = false, invite?: string) {
+  private async answer(text: string, signal: AbortSignal, guidance?: string, confusion = false, invite?: string, trialOpening = false) {
     const originalSystem = this.setup.systemInstruction?.parts?.map((part) => part.text ?? "").join("\n") ?? "";
     const scopedSystem = this.schoolScope ? originalSystem.replace(SCHOOL_SCOPE_FINAL, "") : originalSystem;
     const deliverySystem = (this.schoolScope || this.coach?.mode === "active") && this.coach?.deliveryFluent() ? fluentDeliverySystem(scopedSystem) : scopedSystem;
@@ -774,11 +783,18 @@ export class CascadeLive {
       .map(({ name, description, parameters }) => ({
         type: "function", function: { name, description, parameters: parameters ?? { type: "object" } },
       }));
+    // A scripted opening is not learner evidence. Keep the spoken-output
+    // guards, but neither advertise nor dispatch tools during this turn.
     const lessonSpeech = tools.some(tool => tool.function.name === "record_lesson_summary");
     const chirpMixedLesson = lessonSpeech && this.config.speech === "google" && this.config.voice.startsWith("chirp-mix-");
-    const repeatedIntroduction = !!this.schoolScope && this.history.some(m=>m.role==="assistant" && typeof m.content==="string" && m.content.trim()) &&
-      !/(?:מי (?:אתה|את|מדבר|מדברת)|מה (?:השם|שמך)|איך קוראים|איזה (?:בית ספר|שירות)|who (?:are you|is this)|your name|what (?:school|service)|speakcall|ספיקול)/i.test(text);
+    const completedReply = !!this.schoolScope && this.history.some(m=>m.role==="assistant" && typeof m.content==="string" && m.content.trim());
+    const interruptedOpening = !!this.schoolScope && this.schoolAudioStarted && !completedReply;
+    const repeatedIntroduction = (completedReply || interruptedOpening) &&
+      !/(?:מי (?:אתה|את|מדבר|מדברת)|מה (?:השם|שמך)|איך קוראים|איזה (?:בית ספר|שירות)|who (?:are you|is this)|your name|what (?:school|service)|(?:is this|are you) speakcall|(?:זה|כאן) ספיקול)/i.test(text);
     if (this.coach?.deliveryFluent() && this.schoolScope) this.schoolScope.level = "fluent";
+    if (interruptedOpening && repeatedIntroduction) {
+      guidance = [guidance, "The opening was interrupted after audio started. Do not restart the welcome, introduce yourself or repeat the scene setup. Respond to the latest learner turn directly. If it only echoes a greeting, ask one short practice question. Do not assume they heard or completed the exercise."].filter(Boolean).join(" ");
+    }
     const utterance = { role: "user", content: text };
     this.history.push(utterance);
     let spokenText = "";
@@ -796,9 +812,10 @@ export class CascadeLive {
         : undefined;
       const input = {
         messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(lessonSpeech ? [LESSON_SPOKEN_CONTRACT, ...(confusion ? [CONFUSION_GUIDANCE] : [])] : []), ...(chirpMixedLesson ? [CHIRP_MIXED_PRONUNCIATION] : []),
+          ...(trialOpening ? ["APPLICATION OPENING: Speak only the requested short greeting and one practice question. No learner has answered yet. Do not assess, summarize, invoke tools or end the call. Wait for their answer."] : []),
           ...(continuationGuidance ? [continuationGuidance] : []),
           ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
-        ...(tools.length && !learningContinuation ? { tools } : {}),
+        ...(tools.length && !trialOpening && !learningContinuation ? { tools } : {}),
         temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
         max_tokens: 300,
       };
@@ -824,7 +841,7 @@ export class CascadeLive {
       let internalSpeechBlocked = false;
       let safeHistory = "";
       const queueSpeech = (chunk: string) => {
-        if (scopeBlocked || internalSpeechBlocked) return;
+        if (signal.aborted || scopeBlocked || internalSpeechBlocked) return;
         if (this.schoolScope?.trial && unsolicitedTrialPitch(chunk, text)) return;
         if (lessonSpeech) {
           const guarded = lessonSpeechPrefix(chunk);
@@ -835,7 +852,16 @@ export class CascadeLive {
         safeHistory += chunk;
         if (this.schoolScope) {
           if (repeatedIntroduction) {
-            const clean = repeatedSchoolGreeting(chunk);
+            let clean = repeatedSchoolGreeting(chunk);
+            if (interruptedOpening) {
+              clean = clean.replace(/^(?:שלום|היי)[.! ,]*$/u,"")
+                .replace(/^(?:(?:שלום|היי)[!, ]+)?אני י\p{M}*נקי(?:[.!]\s*|$)/u,"");
+              // Suppress only a verbatim Hebrew scene announcement that has
+              // already begun playing, never an exercise or a requested replay.
+              if (this.openingScene && clean.startsWith(this.openingScene) &&
+                  !/(?:שוב|פעם נוספת|חזור|תחזר|לא שמעתי|repeat|again)/i.test(text))
+                clean = clean.slice(this.openingScene.length).trim();
+            }
             if (clean !== chunk.trim()) strippedIdentity = true;
             chunk = clean;
             if (strippedIdentity) {
@@ -977,14 +1003,27 @@ export class CascadeLive {
         queueSpeech("נמשיך מאיפה שעצרנו?");
       await speech;
       if (signal.aborted) return;
+      const receivedText = !!fullText.trim();
       if (this.schoolScope) fullText = filteredText;
       else if (lessonSpeech) fullText = safeHistory;
       if (scopeBlocked && !repairedRefusal) utterance.content = "[Continue a neutral English exercise.]";
-      if (learningContinuation && !fullText.trim()) {
+      // Recover an assessment serialized as text once, without allowing
+      // tool execution or sending protocol fields to the voice provider.
+      if (this.config.trialRoute && this.schoolScope && !trialOpening && !learningContinuation &&
+          !fullText.trim() && internalSpeechBlocked && !calls.size && step < 4) {
+        this.events.push({type:"cascade_llm_diagnostic", attempt, kind:"protocol_as_text", step, learningContinuation});
+        learningContinuation = true;
+        step++;
+        continue;
+      }
+      if ((trialOpening || learningContinuation || (this.config.trialRoute && step === 0 && !calls.size)) && !fullText.trim()) {
         // A successful HTTP response containing only protocol text or no
         // audible answer is not a successful learner turn. Give the existing
         // bounded fallback one opportunity to answer without tools.
-        this.events.push({ type: "cascade_llm_diagnostic", attempt, kind: "empty_spoken_continuation", step, learningContinuation });
+        const kind = !this.config.trialRoute ? "empty_spoken_continuation"
+          : (trialOpening ? "opening_" : learningContinuation ? "continuation_" : "reply_") +
+            (receivedText ? "filtered" : calls.size ? "tool_only" : "empty");
+        this.events.push({ type: "cascade_llm_diagnostic", attempt, kind, step, learningContinuation });
         if (attempt === "primary" && (!direct || (!!this.fallback?.reply && !spokenText.trim()))) {
           attempt = "fallback";
           if (this.config.trialRoute && this.fallback?.reply) this.config.trialFallback = true;
@@ -997,16 +1036,16 @@ export class CascadeLive {
       spokenText += " " + fullText;
       // Preserve explicit ending control; do not persist tool results from a
       // response whose spoken content was rejected.
-      const toolCalls = learningContinuation || fallbackWithoutTools ? [] : [...calls.values()].filter((call) =>
+      const toolCalls = trialOpening || learningContinuation || fallbackWithoutTools ? [] : [...calls.values()].filter((call) =>
         call.id && tools.some((tool) => tool.function.name === call.function.name) &&
         (!scopeBlocked || call.function.name === "end_session"));
-      if (!toolCalls.length) {
+      const finishDeliveredTurn = () => {
         this.history.push({ role: "assistant", content: [priorBookkeepingSpeech, fullText].filter(Boolean).join(" ") });
         this.coach?.tutorCompleted(spokenText);
         this.events.push({ type: "transcript", role: "tutor", text: "", finished: true });
         this.events.push({ type: "turn_complete" });
-        return;
-      }
+      };
+      if (!toolCalls.length) return finishDeliveredTurn();
       const toolExchange: Message[] = [{ role: "assistant", content: fullText || null, tool_calls: toolCalls }];
       for (const call of toolCalls) {
         let args: Message;
@@ -1019,6 +1058,12 @@ export class CascadeLive {
         // Scope narrowly: the observation is already processed exactly once.
         // A plain continuation must never invoke account, email, billing or
         // other side-effect tools, and may not repeat the grading action.
+        // Luna can return a complete spoken question AND the assessment.
+        // Once played, the next turn belongs to the learner. A second request
+        // here can legitimately return nothing and used to demote the call.
+        if (this.config.trialRoute && /[?？]["'”’»)]*$/u.test(spoken.trim())) {
+          return finishDeliveredTurn();
+        }
         priorBookkeepingSpeech = [priorBookkeepingSpeech, fullText].filter(Boolean).join(" ");
         learningContinuation = true;
         this.events.push({ type: "cascade_learning_continuation" });
@@ -1097,11 +1142,21 @@ export class CascadeLive {
   }
 
   private async speak(text: string, signal: AbortSignal, notice = false) {
+    // A queued sentence may reach the synthesis chain after a barge-in.
+    if (signal.aborted) return;
     let noted = false;
     const emitAudio = (pcm24k: Uint8Array) => {
       if (!noted && pcm24k.byteLength && text===VOICE_CLARIFICATION) this.voiceQuestionExpires=Date.now()+20000;
       if (!noted && pcm24k.byteLength && text===OFFER_NOA) this.optionExpires=Date.now()+14000;
-      if (!noted && pcm24k.byteLength) { this.barge?.spoken(text); noted = true; }
+      if (!noted && pcm24k.byteLength) {
+        if (this.schoolScope && !notice && !signal.aborted) {
+          this.schoolAudioStarted = true;
+          if (!this.openingScene)
+            this.openingScene = repeatedSchoolGreeting(text).match(/^היום (?:נזמין|נתרגל|נלמד) [א-ת ״׳]{1,65}[.!]/u)?.[0] ?? "";
+        }
+        this.barge?.spoken(text);
+        noted = true;
+      }
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
       this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     };

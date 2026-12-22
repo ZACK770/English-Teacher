@@ -6,7 +6,7 @@ import { withPublicSalesGoogleAudio,salesAudioLogResult,carryPublicSalesMenu,buy
 import { schoolFaqCatalog, type SchoolFaq } from "./school-faq";
 import { salesFaqResponse } from "./ivr-sales-faq";
 import { startIntroAvailability, startIntroEnabled } from "./start-intro";
-import {issueTutorAdmission,issueServiceVoiceAdmission,clearServiceVoiceAdmission,serviceVoiceAvailable,type ServiceVoiceSource} from "./service-voice-admission";
+import {canOfferServiceVoice,issueTutorAdmission,issueServiceVoiceAdmission,clearServiceVoiceAdmission,serviceVoiceAvailable,type ServiceVoiceSource} from "./service-voice-admission";
 import { PAYMENT_FAILED_MESSAGE } from "../../src/paymentCopy";
 import { OWNER_PRIVATE_MENU_PATH, QUOTA_EXTENSION_PATH, isOwnerPrivatePath } from "../../src/pbx-paths";
 import { adOpening, adRuntimeContext, PHONE_TUTOR_PITCH, registerPirsumfonEntry, startAdEntry } from "./ad-entry";
@@ -21,7 +21,7 @@ import { ProgressStore } from "./progress";
 import { learnerDisplayName, PlanSchema, TeacherSchema, teachersKind } from "./learner";
 import { HIDDEN_CALLER_MESSAGE, visiblePhone } from "./phone";
 import { enqueueVoicemail, processVoicemail } from "./voicemails";
-import { SERVICE_MODE_COPY } from "./static-phone-copy";
+import { SERVICE_MESSAGE_ONLY_COPY, SERVICE_MODE_COPY } from "./static-phone-copy";
 import { reviewedMenuRecordingForText, withRecordedAudio } from "./phone-audio";
 import { pingPirsumfonCaller, pirsumfonWelcome } from "./pirsumfon";
 import { dedicatedOfferResponse, enterSalesOffer, salesOfferResponse } from "./sales-offer";
@@ -518,6 +518,13 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     serviceVoiceTransfer=!!admitted;
     return admitted;
   };
+  const offered = offerContext.service_menu_offered;
+  // Consume a displayed choice once, including on back, voicemail or exit.
+  // A delayed digit from a previous visit must not create another /7 ticket.
+  const usedOffer = offered && await env.DB.prepare(`UPDATE console_settings
+    SET body=json_remove(body,'$.service_menu_offered')
+    WHERE id=? AND json_extract(body,'$.service_menu_offered.expires')=? RETURNING id`)
+    .bind("ivr:"+callId,offered.expires).first();
   if (route === "service" && path === extensionPath(s.projectPath, "/4/2")) {
     if (p.PBXcallStatus === "HANGUP") result = { type:"hangup" };
     else {
@@ -531,14 +538,25 @@ async function authenticatedCallback(p: Record<string, string>, env: Env, s: Set
     result = quotaResponse(p, s.projectPath, paymentBlocked);
   }
   else if(route==="service" && path===extensionPath(s.projectPath,"/4") && p.PBXcallStatus!=="HANGUP" && !p.FILEID_isaacMessage && !p.isaacMessage && !p.isaacThanks &&
-      p.isaacServiceMode!=="1" && serviceVoiceAvailable(env)) {
-    const serviceContext=await b.loadContext(callId);
-    const offered=serviceContext.service_menu_offered;
-    if(serviceContext.service_voice_failed && !["0","ERROR"].includes(p.isaacServiceMode)) result=ivrResponse("service",p,copy,s.projectPath);
-    else if(p.isaacServiceMode==="2"&&offered?.customer===customerId&&offered.expires>Date.now()) result=await voice("service").then(r=>r?{...r,removeParams:["isaacServiceMode","isaacMessage","isaacThanks"]}:ivrResponse("service",p,copy,s.projectPath));
-    else if(p.isaacServiceMode==="0") result={type:"goTo",goTo:extensionPath(s.projectPath),removeParams:REMOVE};
-    else if(p.isaacServiceMode==="ERROR") result={type:"hangup"};
-    else {await b.saveContext(callId,{service_menu_offered:{customer:customerId,expires:Date.now()+120000}});result=menu("isaacServiceMode",SERVICE_MODE_COPY,"0,1,2");}
+      p.isaacServiceMode!=="1" && (serviceVoiceAvailable(env) || !!p.isaacServiceMode)) {
+    const choice=p.isaacServiceMode;
+    if(choice==="0") result={type:"goTo",goTo:extensionPath(s.projectPath),removeParams:REMOVE};
+    else if(choice==="ERROR") result={type:"hangup"};
+    else if(offerContext.service_voice_failed && choice!=="2") result=ivrResponse("service",p,copy,s.projectPath);
+    else {
+      const phone=visiblePhone(p.PBXphone??"");
+      const callerHash=phone ? await sha256Hex(phone) : "";
+      const available=!offerContext.service_voice_failed && await canOfferServiceVoice(env,callId,customerId,callerHash);
+      const messageOnly=()=>menu("isaacServiceMode",SERVICE_MESSAGE_ONLY_COPY,"0,1");
+      if(!available) result=messageOnly();
+      else if(choice==="2" && usedOffer && offered.customer===customerId && offered.callerHash===callerHash && offered.expires>Date.now()) {
+        const admission=await voice("service");
+        result=admission ? {...admission,removeParams:["isaacServiceMode","isaacMessage","isaacThanks"]} : messageOnly();
+      } else {
+        await b.saveContext(callId,{service_menu_offered:{customer:customerId,callerHash,expires:Date.now()+120000}});
+        result=menu("isaacServiceMode",SERVICE_MODE_COPY,"0,1,2");
+      }
+    }
   } else if (route === "offer-hanukkah" || route === "offer-month") {
     result = await dedicatedOfferResponse(b, env, s.projectPath, p, customerId, route === "offer-month" ? "month" : "hanukkah");
   } else if (route === "sales" || directOffer || completedOfferExit) {
