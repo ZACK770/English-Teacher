@@ -12,3 +12,9 @@
 @media(max-width:1100px){.sc-topbar .sc-search{display:none}.sc-breadcrumb{margin-left:200px}}
 @media(max-width:760px){.sc-account-bar{top:22px;left:14px;font-size:10px;gap:10px}.sc-breadcrumb{margin-left:168px;font-size:10px}.sc-breadcrumb strong{display:none}.sc-account-overlay{inset:70px 12px 12px;padding:10px}}
 .crm-root .sc-people-table td,.crm-root .sc-people-table th{padding-inline:13px}.crm-root .sc-search input{box-shadow:none}.crm-root .crm-teacher-form details{border:1px solid var(--line);border-radius:9px;padding:14px}.crm-root .crm-teacher-form details label{margin-top:12px}
+
+.crm-root .sc-customer-voice{display:grid;grid-template-columns:auto 1fr auto 1fr;align-items:baseline;gap:6px 14px;margin:12px 0;padding:14px 18px;background:#f1f8f7;color:#173e40;border-radius:12px;font-size:15px}
+.sc-customer-voice dd{margin:0;font-weight:700}
+.sc-customer-voice small{font-size:12px;font-weight:400;color:#46635e}
+.crm-root .sc-voice-estimate{display:block;font-size:12px;color:#355b56;line-height:1.5;white-space:normal}
+@media(max-width:760px){.crm-root .sc-customer-voice{grid-template-columns:auto 1fr;padding:12px;gap:8px 12px;font-size:14px}}

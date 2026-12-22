@@ -1100,7 +1100,7 @@ describe("CRM read-only endpoints", () => {
     expect((await (await request("people?q=yael&source=pirsumofon-news&status=trial")).json() as any).items).toHaveLength(1);
     expect((await (await request("people?q=missing")).json() as any).items).toEqual([]);
   });
-  it("limits the voice estimate and distinct teacher choices to the requested admin card", async () => {
+  it("shows the latest voice estimate on admin lists, keeping teacher choices on the card", async () => {
     customer(); customer("person2", "0500000002");
     const save = (body: unknown) => sql.prepare("INSERT OR REPLACE INTO console_settings VALUES ('ivr:preferences:person1',?)").run(JSON.stringify(body));
     const card = async (id = "person1") => await (await request("people/" + id)).json() as any;
@@ -1109,7 +1109,10 @@ describe("CRM read-only endpoints", () => {
     expect(first).toMatchObject({ voice_estimate: "male", teacher_voices: ["noa", "daniel"] });
     expect(JSON.stringify(first)).not.toMatch(/private_profile|never-display/);
     expect(await card("person2")).toMatchObject({ voice_estimate: null, teacher_voices: [] });
-    expect(await (await request("people")).text()).not.toMatch(/voice_estimate|teacher_voices|private_profile/);
+    const list = (await (await request("people")).json() as any).items;
+    expect(list).toEqual(expect.arrayContaining([expect.objectContaining({id:"person1",voice_estimate:"male"}),expect.objectContaining({id:"person2",voice_estimate:null})]));
+    expect(JSON.stringify(list)).not.toMatch(/teacher_voices|private_profile|never-display/);
+    expect((await request("active-calls")).ok).toBe(true);
     expect((await request("people/person1", false)).ok).toBe(false);
     save({ voice_estimate: "female", teacher_voices: { basic: "daniel" } });
     expect(await card()).toMatchObject({ voice_estimate: "female", teacher_voices: ["daniel"] });
