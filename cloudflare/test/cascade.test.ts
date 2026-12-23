@@ -84,7 +84,7 @@ function collectRateLimits(engine: CascadeLive) {
 }
 
 describe("isolated Technoline cascade", () => {
-  it.each(["tool", "error", "error after speech", "free"] as const)("isolates the paid Gemini route from OpenRouter (%s)", async (scenario) => {
+  it.each(["tool", "error", "error after speech", "free", "empty", "empty twice", "blocked"] as const)("isolates the paid Gemini route from OpenRouter (%s)", async (scenario) => {
     const budget = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}));
     const env = { GEMINI_BUDGET: { getByName: () => ({ fetch: budget }) } } as unknown as Env;
     const geminiCalls: { url: string; key: string | null; body: any }[] = [];
@@ -98,7 +98,10 @@ describe("isolated Technoline cascade", () => {
       }
       geminiCalls.push({ url, key: new Headers(init.headers).get("x-goog-api-key"), body: JSON.parse(String(init.body)) });
       if (scenario === "error" || (scenario === "error after speech" && geminiCalls.length === 2)) return new Response(null, { status: 503 });
-      const parts = geminiCalls.length === 2 ? [{ text: "Direct reply." }] : scenario === "error after speech"
+      if (scenario === "blocked" && geminiCalls.length > 1) return Response.json({ promptFeedback: { blockReason: "SAFETY" } });
+      if ((scenario === "empty" && geminiCalls.length === 2) || (scenario === "empty twice" && geminiCalls.length > 1))
+        return Response.json({ candidates: [{ finishReason: "STOP" }] });
+      const parts = geminiCalls.length >= 2 ? [{ text: "Direct reply." }] : scenario === "error after speech"
         ? [{ text: "First reply." }, native] : [native];
       return Response.json({ candidates: [{ content: { parts } }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20 } });
     }) as typeof fetch;
@@ -123,7 +126,13 @@ describe("isolated Technoline cascade", () => {
       }
       await run;
       expect(router).toHaveBeenCalledTimes(scenario === "free" ? 1 : 0);
-      expect(backup).toHaveBeenCalledTimes(scenario === "error" ? 1 : 0);
+      expect(backup).toHaveBeenCalledTimes(["error","empty twice","blocked"].includes(scenario) ? 1 : 0);
+      if (scenario === "empty" || scenario === "empty twice") {
+        expect(geminiCalls).toHaveLength(3);
+        expect(geminiCalls[2].body.toolConfig.functionCallingConfig.mode).toBe("NONE");
+        expect(geminiCalls[2].body.contents).toEqual(geminiCalls[1].body.contents);
+      }
+      if (scenario === "blocked") expect(geminiCalls).toHaveLength(2);
       expect(events.some(event => event.type === "audio")).toBe(true);
       if (scenario === "free") {
         expect(geminiCalls).toHaveLength(0);
@@ -139,7 +148,7 @@ describe("isolated Technoline cascade", () => {
           expect(toolCount).toBe(1);
           expect(geminiCalls[1].body.contents).toEqual([
             { role: "user", parts: [{ text: "Please save my result." }] },
-            { role: "model", parts: scenario === "tool" ? [native] : [{ text: "First reply." }, native] },
+            { role: "model", parts: scenario === "error after speech" ? [{ text: "First reply." }, native] : [native] },
             { role: "user", parts: [{ functionResponse: { name: "save_result", response: { saved: true }, id: "native-call" } }] },
           ]);
         }
@@ -644,6 +653,7 @@ describe("isolated Technoline cascade", () => {
         expect(await engine.next()).toMatchObject({ type: "transcript", text: "Nice work." });
         expect(await engine.next()).toMatchObject({ type: "usage" });
         expect(await engine.next()).toMatchObject({ type: "audio" });
+        expect(run.mock.calls[1][1].messages.at(-2)).toMatchObject({ role: "assistant", content: "", tool_calls: [{id:"t1"}] });
         expect(run.mock.calls[1][1].messages.at(-1)).toMatchObject({ role: "tool", tool_call_id: "t1" });
         expect(socket.close).not.toHaveBeenCalled();
       } else {

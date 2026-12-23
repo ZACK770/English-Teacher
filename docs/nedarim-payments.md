@@ -376,3 +376,16 @@ second automatic entitlement or refund. This cannot recall an external module
 or payment iframe already given to the caller, so a verified report is not
 proof that late external payment is impossible. Keep ordinary provider sync
 running; do not disable late reconciliation.
+
+#### Disputed phone failures
+
+The owner report also checks monthly phone orders marked failed with an open
+`pbx_failure` issue in the 48 hours preceding the existing 15-minute cutoff.
+They share the three read-only provider scans. The results are isolated in
+`failed_pbx.reviews` with their own truncation flag and never appear in the
+lock-release evidence list. A report without this field is refreshed once if
+a qualifying failure exists. The regular daily cadence then resumes.
+
+A missing category match cannot distinguish cancellation, gateway failure,
+or a refusal before a transaction was recorded. Check the three source proofs
+before interpreting the counts. This report never attempts a retry or grant.

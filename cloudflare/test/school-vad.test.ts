@@ -118,3 +118,34 @@ it("checks a full update before clearing playback for a background conversation"
   live["transcription"]({tokens:[{text:"אפשר לדבר עם בת?"}]});
   expect(live.tutorBusy()).toBe(false);
 });
+
+it("keeps an ambiguous draft reversible through a final aside",()=>{
+  vi.spyOn(Silero8k.prototype,"score").mockReturnValue(.99);
+  const {live}=engine(true);
+  live["audioUntil"]=Date.now()+10000;
+  live.sendAudio(frame(900,200));
+  live["transcription"]({tokens:[{text:"אימא"}]});
+  live["transcription"]({tokens:[{text:"אימא תביאי לי",is_final:true},{text:"<end>",is_final:true}]});
+  expect(live.tutorBusy()).toBe(true);
+  expect(live.playbackPaused(Date.now()+1200)).toBe(false);
+  live["transcription"]({tokens:[{text:"coffee",is_final:true},{text:"<end>",is_final:true}]});
+  expect(live["holdOutputForInterrupt"]).toBe(true);
+  live.close();
+});
+
+it.each([
+  ["coffee",600,false],["תפוח",400,false],["yes",620,true],["רגע",400,true],["wait",400,true],["repeat",300,true]
+] as const)("starts answering %s immediately with %i ms queued (clear=%s)",(text,remaining,clear)=>{
+  const live = new CascadeLive({schoolVad:true,interruption:"adaptive_clear"} as CascadeConfig,
+    {},vi.fn(),undefined,()=>false,undefined,undefined,undefined,undefined,()=>remaining);
+  live["audioUntil"]=Date.now()+remaining;
+  live["pauseStarted"]=Date.now();
+  const interrupt=vi.spyOn(live as any,"interrupt");
+  const hear=vi.spyOn(live as any,"hear");
+  live["transcription"]({tokens:[{text,is_final:true},{text:"<end>",is_final:true}]});
+  expect(hear).toHaveBeenCalledWith(text);
+  expect(interrupt).toHaveBeenCalledTimes(clear?1:0);
+  if(clear)expect(interrupt).toHaveBeenCalledWith("final");
+  expect(live.playbackPaused()).toBe(clear);
+  live.close();
+});

@@ -99,3 +99,43 @@ it("a real empty continuation gets one backup, sticky until disconnect",async()=
     expect(f.reply).toHaveBeenCalledTimes(2);
   }finally{f.engine.close();}
 });
+
+it("does not replay earlier practice tools during a Gemini learning continuation", async () => {
+  const f = fixture([
+    answer("", "start_ad_practice"), answer("Tea or juice?"),
+    answer("", "report_learning_batch"), answer("Milk or sugar?"),
+    answer("Here you go."),
+  ]);
+  try {
+    await f.turn();
+    await f.turn();
+    expect(f.calls).toEqual(["start_ad_practice", "report_learning_batch"]);
+    const continuation = f.inputs[3];
+    expect(continuation.tools).toBeUndefined();
+    expect(continuation.tool_choice).toBe("none");
+    expect(continuation.messages.slice(1)).toEqual([
+      {role:"user",content:"Tea, please."},
+      {role:"assistant",content:"Tea or juice?"},
+      {role:"user",content:"Tea, please."},
+    ]);
+    await f.turn();
+    expect(f.inputs[4].messages.some((m:any) => m.role === "tool")).toBe(true);
+    expect(f.inputs[4].tool_choice).toBeUndefined();
+    expect(f.reply).not.toHaveBeenCalled();
+  } finally { f.engine.close(); }
+});
+
+it("ignores unsolicited tools on a spoken continuation, including when backup is needed", async () => {
+  const f = fixture([
+    answer("", "start_ad_practice"), answer("Tea or juice?"),
+    answer("", "report_learning_batch"), answer("", "end_session"),
+  ]);
+  try {
+    await f.turn();
+    const events = await f.turn();
+    expect(f.calls).toEqual(["start_ad_practice", "report_learning_batch"]);
+    expect(events).toContainEqual(expect.objectContaining({kind:"continuation_tool_only"}));
+    expect(f.reply).toHaveBeenCalledOnce();
+    expect(f.voice).toEqual(["Tea or juice?", "Backup."]);
+  } finally { f.engine.close(); }
+});

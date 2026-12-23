@@ -30,6 +30,13 @@ const candidateSQL = `SELECT p.id,p.state,p.updated_at FROM payment_orders p
     AND NOT EXISTS(SELECT 1 FROM subscriptions s WHERE s.customer_id=p.customer_id AND s.status IN ('active','paused','past_due'))
   ORDER BY p.created_at,p.id LIMIT ${MAX_ORDERS + 1}`;
 
+// Disputed failures are never evidence for releasing an abandoned order.
+const failedSQL = `SELECT p.id,p.state,p.updated_at FROM payment_orders p
+  WHERE p.channel='phone' AND p.state='failed' AND json_extract(p.snapshot,'$.billing')='monthly'
+    AND julianday(p.updated_at) BETWEEN julianday(?1,'-2 days') AND julianday(?1)
+    AND EXISTS(SELECT 1 FROM payment_issues i WHERE i.order_id=p.id AND i.kind='pbx_failure' AND i.status='open')
+  ORDER BY p.updated_at DESC,p.id LIMIT ${MAX_ORDERS + 1}`;
+
 const sourceSpec = {
   history: { action: "GetHistoryJson", field: "TransactionId" },
   errors: { action: "GetErrorLogsJson", field: "ID" },
@@ -40,6 +47,7 @@ type Report = {
   run_id: string; started_at: string; completed_at: string; cutoff: string;
   candidate_limit: number; candidates_truncated: boolean; page_size: number; max_pages: number;
   source_proof: Record<Source, SourceProof>;
+  failed_pbx?: { truncated: boolean; reviews: Report["orders"] };
   orders: Array<{ order_id: string; state_at_start: string; state_updated_at: string; state_unchanged: boolean; result: Outcome; matches: Record<Source, number> }>;
 };
 
@@ -92,8 +100,8 @@ export async function latestAbandonedPaymentReport(env: Env): Promise<Report | n
   return row ? JSON.parse(row.body) as Report : null;
 }
 
-async function readCandidates(env: Env, cutoff: string): Promise<Candidate[]> {
-  const result = await env.DB.prepare(candidateSQL).bind(cutoff).all<Candidate>();
+async function readCandidates(env: Env, cutoff: string, sql = candidateSQL): Promise<Candidate[]> {
+  const result = await env.DB.prepare(sql).bind(cutoff).all<Candidate>();
   return result.results;
 }
 
@@ -109,7 +117,9 @@ export async function abandonedPaymentReport(env: Env): Promise<Report | null> {
   try {
     const queried = await readCandidates(env, cutoff);
     const candidates = queried.slice(0, MAX_ORDERS);
-    const categories = new Set(candidates.filter(c => /^[0-9a-f]{32}$/.test(c.id)).map(c => PREFIX + c.id));
+    const failed = await readCandidates(env, cutoff, failedSQL);
+    const reviewed = [...candidates, ...failed.slice(0, MAX_ORDERS)];
+    const categories = new Set(reviewed.filter(c => /^[0-9a-f]{32}$/.test(c.id)).map(c => PREFIX + c.id));
     // If there is no candidate, avoid any provider call.
     const empty = (): SourceResult => ({ proof: { state: "ambiguous", reason: "no_candidates", pages: 0, rows: 0, last_id: 0, validated_pages: [] }, matches: new Map() });
     const [history, errors, keva] = categories.size
@@ -119,7 +129,10 @@ export async function abandonedPaymentReport(env: Env): Promise<Report | null> {
     const sourceProof = { history: history.proof, errors: errors.proof, keva: keva.proof };
     const proofs = Object.values(sourceProof);
     const unchangedRows = new Map((await readCandidates(env, cutoff)).map(row => [row.id, row]));
-    const orders: Report["orders"] = candidates.map(candidate => {
+    if (failed.length) {
+      for (const row of await readCandidates(env, cutoff, failedSQL)) unchangedRows.set(row.id, row);
+    }
+    const checked: Report["orders"] = reviewed.map(candidate => {
       const category = PREFIX + candidate.id;
       const unchanged = unchangedRows.get(candidate.id);
       const stateUnchanged = unchanged?.state === candidate.state && unchanged.updated_at === candidate.updated_at;
@@ -135,7 +148,8 @@ export async function abandonedPaymentReport(env: Env): Promise<Report | null> {
     const report: Report = {
       run_id: runId, started_at: started, completed_at: completed, cutoff, candidate_limit: MAX_ORDERS,
       candidates_truncated: queried.length > MAX_ORDERS, page_size: PAGE_SIZE, max_pages: MAX_PAGES,
-      source_proof: sourceProof, orders,
+      source_proof: sourceProof, orders: checked.slice(0, candidates.length),
+      failed_pbx: { truncated: failed.length > MAX_ORDERS, reviews: checked.slice(candidates.length) },
     };
     // Only these review/audit records are written. No payment order, lease,
     // standing order, subscription or receipt is updated or released.
@@ -151,10 +165,12 @@ export async function abandonedPaymentReport(env: Env): Promise<Report | null> {
 
 export async function maybeRunAbandonedPaymentReport(env: Env) {
   if (!env.NEDARIM_MOSAD_ID || !env.NEDARIM_API_KEY) return;
-  const last = await env.DB.prepare("SELECT created_at FROM console_records WHERE kind=? ORDER BY created_at DESC,id DESC LIMIT 1").bind(REPORT_KIND).first<{ created_at: string }>();
-  if (last && Date.now() - Date.parse(last.created_at) < REPORT_INTERVAL_MS) return;
-  const candidates = await readCandidates(env, new Date(Date.now() - ORDER_AGE_MS).toISOString());
-  if (!candidates.length) return;
+  const last = await env.DB.prepare("SELECT created_at,json_type(body,'$.failed_pbx') AS coverage FROM console_records WHERE kind=? ORDER BY created_at DESC,id DESC LIMIT 1").bind(REPORT_KIND).first<{ created_at: string; coverage: string | null }>();
+  const cutoff = new Date(Date.now() - ORDER_AGE_MS).toISOString();
+  if (last && Date.now() - Date.parse(last.created_at) < REPORT_INTERVAL_MS) {
+    // Backfill an older-format report once, only if a disputed failure exists.
+    if (last.coverage || !(await readCandidates(env, cutoff, failedSQL)).length) return;
+  } else if (!(await readCandidates(env, cutoff)).length && !(await readCandidates(env, cutoff, failedSQL)).length) return;
   await abandonedPaymentReport(env);
 }
 

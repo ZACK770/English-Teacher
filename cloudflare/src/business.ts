@@ -297,11 +297,7 @@ export class BusinessStore {
     if (policy.product === "school" && !unmeteredTeacher) {
       const { SubscriptionStore } = await import("./subscriptions");
       await new SubscriptionStore(this.db).renewDueException(customerId, now);
-      const offer = await this.db.prepare(`SELECT r.id, ${receiptOnHold} AS held FROM sales_receipts r
-        JOIN subscriptions s ON s.id=r.subscription_id
-        WHERE r.customer_id=? AND r.package_id=? AND s.period_number=1
-        AND r.valid_from<=? AND s.current_period_end>? LIMIT 1`)
-        .bind(customerId, SALES_OFFER_PACKAGE, now, now).first<{ id: string; held: number }>();
+      const offer = await this.currentSchoolOffer(customerId, now);
       if (offer) {
         if (offer.held) return blocked;
         const allocation = await this.db.prepare(`INSERT OR IGNORE INTO usage_allocations
@@ -532,17 +528,71 @@ export class BusinessStore {
   }
 
   private async usableReceipts(customerId: string, product: string, now = nowIso()) {
-    const { results } = await this.db.prepare(`SELECT r.id,r.package_id
+    const { results } = await this.db.prepare(`SELECT r.id,r.package_id,
+        r.minutes * 60 - COALESCE(SUM(COALESCE(u.billed_seconds,u.reserved_seconds)),0) AS remaining
       FROM sales_receipts r LEFT JOIN usage_allocations u ON u.receipt_id=r.id
       WHERE (r.customer_id=? OR r.subscription_id IN
         (SELECT m.subscription_id FROM subscription_members m JOIN subscriptions s ON s.id=m.subscription_id
          WHERE m.customer_id=? AND m.removed_at IS NULL AND s.status IN ('active','cancelled','past_due')))
       AND NOT ${receiptOnHold}
       AND r.product=? AND r.expires_at>? AND (r.valid_from IS NULL OR r.valid_from<=?)
-      GROUP BY r.id HAVING r.minutes * 60 - COALESCE(SUM(COALESCE(u.billed_seconds,u.reserved_seconds)),0) >= 1
+      GROUP BY r.id HAVING remaining >= 1
       ORDER BY r.expires_at`)
-      .bind(customerId, customerId, product, now, now).all<{ id: string; package_id: string }>();
+      .bind(customerId, customerId, product, now, now).all<{ id: string; package_id: string; remaining: number }>();
     return results;
+  }
+
+  private currentSchoolOffer(customerId: string, now: string) {
+    return this.db.prepare(`SELECT r.id, ${receiptOnHold} AS held FROM sales_receipts r
+      JOIN subscriptions s ON s.id=r.subscription_id
+      WHERE r.customer_id=? AND r.package_id=? AND s.period_number=1
+      AND r.valid_from<=? AND s.current_period_end>? LIMIT 1`)
+      .bind(customerId, SALES_OFFER_PACKAGE, now, now).first<{ id: string; held: number }>();
+  }
+
+  private async schoolTrialRemaining(customerId: string, total: number) {
+    const trialUsed = total > 0 ? await this.db.prepare(`
+      SELECT COALESCE(SUM(COALESCE(billed_seconds,reserved_seconds)),0) AS seconds
+      FROM usage_allocations WHERE customer_id=?
+        AND (product='school-opening' OR (product='school' AND receipt_id IS NULL))
+    `).bind(customerId).first<{ seconds: number }>() : null;
+    return Math.max(0, total - (trialUsed?.seconds ?? 0));
+  }
+
+  /** Read only. Never call reserveCall or trigger a renewal to answer a service question. */
+  async schoolTimeLeft(customerId: string, botId: string, phone: string) {
+    const now = nowIso();
+    const [receipts, offer] = await Promise.all([
+      this.usableReceipts(customerId, "school", now), this.currentSchoolOffer(customerId, now),
+    ]);
+    if (offer?.held) return {kind:"blocked"} as const;
+    let seconds = receipts.reduce((sum, r) => sum + (r.id === offer?.id ? 0 : r.remaining), 0);
+    if (offer) {
+      // Promotional week allows at most three calls of ten minutes each.
+      const used = await this.db.prepare(`SELECT COUNT(*) AS calls, SUM(COALESCE(billed_seconds,reserved_seconds)) AS seconds
+        FROM usage_allocations WHERE receipt_id=? AND COALESCE(billed_seconds,reserved_seconds)>0`)
+        .bind(offer.id).first<{calls:number;seconds:number|null}>();
+      if (!used) return null;
+      seconds += Math.max(0, Math.min((3 - used.calls) * 600, 1800 - (used.seconds ?? 0)));
+    }
+    if (seconds >= 1) return {kind:"package",seconds:Math.floor(seconds)} as const;
+    if (offer) return {kind:"offerEnded"} as const;
+    if (await this.schoolPaymentFailed(customerId) || await this.isSchoolAccessSuspended(customerId, now)) {
+      return {kind:"blocked"} as const;
+    }
+    if (await this.db.prepare(`SELECT 1 FROM console_settings WHERE id=? AND json_extract(body,'$.customer_id')=?`)
+      .bind("teacher-unmetered:" + await sha256Hex(phone), customerId).first()) return null;
+
+    const policy = AccessPolicySchema.parse(await this.record("policies", botId) ?? SCHOOL_FREE_POLICY);
+    if (!policy.enabled || policy.product !== "school" || policy.basic_enabled) return null;
+    if (policy.trial_total_seconds > 0) {
+      const trial = await this.schoolTrialRemaining(customerId, policy.trial_total_seconds);
+      return {kind:"trial",seconds:Math.floor(trial)} as const;
+    }
+    // Legacy policies grant separate opening and monthly calls.
+    const summary = await this.accessSummary(customerId, [], policy);
+    if (!summary.limited || summary.payment_failed) return null;
+    return {kind:"legacy",seconds:Math.floor(summary.opening_minutes * 60 + summary.free_calls_left * policy.free_call_seconds)} as const;
   }
 
   async schoolPaymentFailed(customerId: string) {
@@ -564,7 +614,7 @@ export class BusinessStore {
       (await this.usableReceipts(customerId, "school")).length > 0;
   }
 
-  async accessSummary(customerId: string, receipts?: Record<string, any>[]) {
+  async accessSummary(customerId: string, receipts?: Record<string, any>[], selectedPolicy?: AccessPolicy) {
     if (!receipts) {
       receipts = (await this.db.prepare(`SELECT r.*, ${receiptOnHold} AS on_hold, COALESCE(SUM(COALESCE(u.billed_seconds,u.reserved_seconds)),0) AS spent_seconds
         FROM sales_receipts r LEFT JOIN usage_allocations u ON u.receipt_id=r.id
@@ -575,7 +625,7 @@ export class BusinessStore {
     if (!paid && await this.isSchoolAccessSuspended(customerId)) {
       return { paid: false, payment_failed, limited: true, opening_minutes: 0, free_calls_left: 0, free_call_minutes: 0, plan_name: "", max_call_minutes: 0 };
     }
-    const policies = (await this.list("policies")).map((p) => AccessPolicySchema.parse(p)).filter((p) => p.product === "school");
+    const policies = selectedPolicy ? [selectedPolicy] : (await this.list("policies")).map((p) => AccessPolicySchema.parse(p)).filter((p) => p.product === "school");
     const policy = policies.find((p) => p.enabled) ?? (policies.length ? undefined : AccessPolicySchema.parse(SCHOOL_FREE_POLICY));
     if (!policy) return { paid, payment_failed, limited: false, opening_minutes: 0, free_calls_left: 0, free_call_minutes: 0, plan_name: "", max_call_minutes: 0 };
     const used = await this.db
@@ -586,12 +636,7 @@ export class BusinessStore {
     const live = receipts.find((r) => r.product === "school" && !r.on_hold && r.expires_at > now && r.minutes * 60 - r.spent_seconds >= 1);
     const pkg = live ? PackageSchema.safeParse(await this.record("packages", live.package_id)) : null;
     const opening = await this.db.prepare("SELECT 1 FROM usage_allocations WHERE customer_id=? AND product='school-opening' AND (billed_seconds IS NULL OR billed_seconds>=60 OR (?>0 AND billed_seconds>0))").bind(customerId, policy.trial_total_seconds).first();
-    const trialUsed = policy.trial_total_seconds > 0 ? await this.db.prepare(`
-      SELECT COALESCE(SUM(COALESCE(billed_seconds,reserved_seconds)),0) AS seconds
-      FROM usage_allocations WHERE customer_id=?
-        AND (product='school-opening' OR (product='school' AND receipt_id IS NULL))
-    `).bind(customerId).first<{ seconds: number }>() : null;
-    const trialRemaining = Math.max(0, policy.trial_total_seconds - (trialUsed?.seconds ?? 0));
+    const trialRemaining = await this.schoolTrialRemaining(customerId, policy.trial_total_seconds);
     const freeCallsLeft = Math.max(0, policy.free_calls_month - (used?.n ?? 0));
     return {
       paid, payment_failed, limited: true,

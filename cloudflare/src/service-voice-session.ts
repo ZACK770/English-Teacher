@@ -3,6 +3,7 @@ import {saveVoiceEstimate} from "./teacher-voice-store";
 import {ServiceRecording,safeTurn} from "./service-recording";
 import {planSpeech} from "./plan-speech";
 import {reserveBlue} from "./blue-slots";
+import {ServiceMinutes} from "./service-minutes";
 import {ServiceChat} from "./service-chat";
 import {serviceBlue} from "./service-blue";
 import { monthlyGrantResetEnabled } from "./subscriptions";
@@ -55,7 +56,7 @@ export class ServiceVoiceSession {
   }
   stop(reason="admin_requested",disconnected=false){this.disconnected ||= disconnected;this.abort.abort(reason);this.input.end();}
   pbxClosed(){this.stop("caller_disconnected",true);}
-  private async speak(synth:BasicTranslator,text:string){
+  private async speak(synth:BasicTranslator,text:string,record=true){
     this.busy=true;
     try{
       let pcm: Uint8Array | null = null;
@@ -76,7 +77,7 @@ export class ServiceVoiceSession {
       this.abort.signal.throwIfAborted();
       for(let offset=0;offset<pcm.length;offset+=FRAME_BYTES){
         const frame=new Uint8Array(FRAME_BYTES);frame.set(pcm.subarray(offset,offset+FRAME_BYTES));
-        this.socket.send(frame);this.recording?.send(frame,text);await sleep(FRAME_MS,this.abort.signal);
+        this.socket.send(frame);if(record)this.recording?.send(frame,text);await sleep(FRAME_MS,this.abort.signal);
       }
     }finally{this.input.discard(()=>true);this.busy=false;}
   }
@@ -119,6 +120,7 @@ export class ServiceVoiceSession {
         ]);
         return { ...schoolFaqCatalog(packages, paymentsConfigured(this.env), availability.available), monthlyGrantReset };
       };
+      const minutes=target==="service"?new ServiceMinutes(b,this.start,this.admission):null;
       const conversation=target==="service"&&this.env.SERVICE_CHAT==="on"
         ? new ServiceChat(this.env,loadFaq,this.abort.signal)
         : new ServiceVoiceConversation(loadFaq, input => recordServiceIntake(this.env.DB, {...input,...intakeOwner}), visiblePhone(this.start.caller) ?? "", target,
@@ -169,6 +171,15 @@ export class ServiceVoiceSession {
             continue;
           }
           if(!heard)continue;
+          // Keep personal account questions and responses out of CRM audio and model history.
+          const personal=await minutes?.answer(heard);
+          if(this.abort.signal.aborted)break;
+          if(personal){
+            turns++;
+            await progress.logDiagnostic("service-faq",this.start.callId,"service_answer",{route:"minutes"}).catch(()=>{});
+            await this.speak(synth,personal,false);lastVoice=Date.now();
+            continue;
+          }
           this.recording?.receive(utterance,heard);
           if(estimate && safeTurn(heard,true)){
             for(let i=0;i+FRAME_BYTES<=utterance.length;i+=FRAME_BYTES)

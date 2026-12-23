@@ -27,7 +27,12 @@ export async function whisperTurn(ai: NonNullable<Env["AI"]>, pcm: Uint8Array, s
 
 export async function workersAiReply(ai: NonNullable<Env["AI"]>, input: Record<string, unknown>, signal: AbortSignal) {
   const model = "@cf/meta/llama-3.1-8b-instruct-fast";
-  const result = await within(signal, () => ai.run(model, input)) as ChatCompletionsOutput;
+  // Workers AI rejects OpenAI's null content on tool-only assistant turns
+  // (5006). Keep matched calls and results, without mutating Gemini history.
+  const messages = Array.isArray(input.messages) ? input.messages.map(message =>
+    message.role === "assistant" && message.content == null && Array.isArray(message.tool_calls)
+      ? { ...message, content: "" } : message) : input.messages;
+  const result = await within(signal, () => ai.run(model, { ...input, messages })) as ChatCompletionsOutput;
   const choice = typeof result === "object" && "choices" in result ? result.choices?.[0] : undefined;
   const message = choice && "message" in choice ? choice.message : undefined;
   if (!message?.content?.trim() && !message?.tool_calls?.length) throw new Error("workers_ai_empty");
