@@ -197,3 +197,36 @@ describe("abandoned payment report", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe("failed telephone order audit", () => {
+  function failure(id: string) {
+    order(id, {state:"failed"});
+    db.sql.prepare("INSERT INTO payment_issues(id,order_id,kind,message,created_at) VALUES (?,?,'pbx_failure','private failure',?)").run(id,id,old);
+  }
+  it("backfills disputed failures once, separately from release evidence", async () => {
+    order(a);
+    mockProvider(form => Response.json(form.Action==="GetErrorLogsJson" ? [{ID:1,Groupe:"dibura-"+b,Error:"private failure"}] : []));
+    const legacy = (await abandonedPaymentReport(env))!;
+    db.sql.prepare("UPDATE console_records SET body=json_remove(body,'$.failed_pbx') WHERE id=?").run(legacy.run_id);
+    failure(b); order(c,{state:"failed"}); failure(d);
+    db.sql.prepare("UPDATE payment_issues SET status='resolved' WHERE order_id=?").run(d);
+    vi.setSystemTime(Date.parse(now)+600000);
+    await maybeRunAbandonedPaymentReport(env);
+    const report = (await latestAbandonedPaymentReport(env))!;
+    expect(report.orders.map(o=>o.order_id)).toEqual([a]);
+    expect(report.failed_pbx?.reviews).toEqual([expect.objectContaining({order_id:b,state_at_start:"failed",result:"found",matches:{history:0,errors:1,keva:0}})]);
+    expect(JSON.stringify(report)).not.toContain("private failure");
+    expect(db.sql.prepare("SELECT state FROM payment_orders WHERE id=?").get(b)).toMatchObject({state:"failed"});
+    await maybeRunAbandonedPaymentReport(env);
+    expect(calls.length).toBe(6);
+  });
+  it("requires complete provider evidence even with no abandoned orders", async () => {
+    failure(b);
+    mockProvider(form => form.Action==="GetKevaJson" ? new Response("",{status:503}) : Response.json([]));
+    await maybeRunAbandonedPaymentReport(env);
+    const report = (await latestAbandonedPaymentReport(env))!;
+    expect(report.orders).toEqual([]);
+    expect(report.failed_pbx?.reviews[0].result).toBe("error");
+    expect(calls.length).toBe(3);
+  });
+});
