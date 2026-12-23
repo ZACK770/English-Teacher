@@ -562,6 +562,12 @@ export class BusinessStore {
   /** Read only. Never call reserveCall or trigger a renewal to answer a service question. */
   async schoolTimeLeft(customerId: string, botId: string, phone: string) {
     const now = nowIso();
+    if (await this.db.prepare(`SELECT 1 FROM console_settings s JOIN customer_phones p ON p.phone=?
+      WHERE s.id=? AND p.customer_id=? AND json_extract(s.body,'$.customer_id')=p.customer_id`)
+      .bind(phone, "teacher-unmetered:" + await sha256Hex(phone), customerId).first()) {
+      if (await this.schoolPaymentBlocked(customerId) || await this.isSchoolAccessSuspended(customerId, now)) return {kind:"blocked"} as const;
+      return {kind:"unmetered"} as const;
+    }
     const [receipts, offer] = await Promise.all([
       this.usableReceipts(customerId, "school", now), this.currentSchoolOffer(customerId, now),
     ]);
@@ -580,9 +586,6 @@ export class BusinessStore {
     if (await this.schoolPaymentFailed(customerId) || await this.isSchoolAccessSuspended(customerId, now)) {
       return {kind:"blocked"} as const;
     }
-    if (await this.db.prepare(`SELECT 1 FROM console_settings WHERE id=? AND json_extract(body,'$.customer_id')=?`)
-      .bind("teacher-unmetered:" + await sha256Hex(phone), customerId).first()) return null;
-
     const policy = AccessPolicySchema.parse(await this.record("policies", botId) ?? SCHOOL_FREE_POLICY);
     if (!policy.enabled || policy.product !== "school" || policy.basic_enabled) return null;
     if (policy.trial_total_seconds > 0) {

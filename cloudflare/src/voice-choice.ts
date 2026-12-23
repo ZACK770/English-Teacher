@@ -1,7 +1,20 @@
+import { BLUE_VOICES, isBlueVoice, femaleBlueVoice } from "./blue-voices";
 import type { SchoolBlue } from "./school-blue";
 
 type Voice = SchoolBlue["blueVoice"];
 type Choice = Voice | "toggle" | "ask";
+
+// Resolve names only after an explicit request, or a direct answer to the voice menu.
+export function namedBlueVoice(raw:string): Voice | undefined {
+  const name=raw.normalize("NFKC").toLowerCase().replace(/\p{M}/gu,"").replace(/[.!?,]+$/u,"").trim();
+  if (isBlueVoice(name)) return name;
+  if (name==="נעה") return "noa";
+  if (name==="מיה") return "maya";
+  if (name==="יהונתן" || name==="יונתן" || name==="jonatan") return "jonathan";
+  if (name==="דויד") return "david";
+  if (name==="מיכאיל" || name==="מייקל") return "michael";
+  return (Object.keys(BLUE_VOICES) as Voice[]).find(key=>BLUE_VOICES[key]===name);
+}
 
 // Match complete commands, not learner identity, quoted vocabulary or an
 // exercise that happens to include the word "female" or "male".
@@ -13,7 +26,7 @@ export function teacherVoiceChoice(text: string): Choice | undefined {
   if (/(?:^| )(?:אל|לא|בלי|אין|שלא|never|not|no|dont|stop|cant|wouldnt|wont|instead|except)(?: |$)/.test(s)) return;
 
   const heRequest = s.replace(/^(?:אשכרה|נו|רגע|טוב|יאללה) /, "").replace(/^(?:יש אפשרות|אפשר|אתה יכול|את יכולה|תוכל|תוכלי|(?:אני )?(?:רוצה|מעדיפה|מעדיף|אשמח|הייתי רוצה)) (?:בבקשה )?/, "");
-  if (/^(?:יש (?:לך |לכם )?(?:עוד קול|קול נוסף|קולות נוספים)|איזה קולות יש (?:לך|לכם))$/.test(s)) return "ask";
+  if (/^(?:יש (?:לך |לכם )?(?:עוד קול|קול נוסף|קולות נוספים)|(?:איזה|אילו) קולות (?:יש(?: לך| לכם)?|זמינים))$/.test(s)) return "ask";
   const requested = heRequest.replace(/^(?:תביאו?|תביאי|תנו|תני|תן|תשים|תשימי|להביא|לקבל|לשמוע)(?: לי)? /,"");
   if (/^(?:(?:מישהו אחר|מישהי אחרת|מורה אחר|מורה אחרת) )?קול (?:אחר|שונה)$/.test(requested)) return "toggle";
   if (/^(?:מישהו אחר|מישהי אחרת|מורה אחר|מורה אחרת)$/.test(requested) && requested !== s) return "ask";
@@ -26,6 +39,10 @@ export function teacherVoiceChoice(text: string): Choice | undefined {
     .replace(/^(?:תן|תני|שים|שימי|לשמוע|לדבר|תדבר[וי]?|דבר[וי]?)(?: לי)? /, "")
     .replace(/^(?:את )?(?:ה?קול|ה?מורה)(?: שלך)? ל/, "")
     .replace(/^(?:את )?[בל]?ה?(?:קול|מורה) (?:של )?/, "");
+  if (heRequest !== s || change.test(heRequest) || talk.test(heRequest) || /^(?:ה?קול של |תביאי? לי |תנו לי |תני לי |תן לי )/.test(s)) {
+    const voice = namedBlueVoice(he) ?? namedBlueVoice(he.replace(/^(?:את |ל)/,"")) ?? namedBlueVoice(requested.replace(/^את /,""));
+    if (voice) return voice;
+  }
   if (he !== s && (/קול|מורה/.test(s) || change.test(heRequest) || talk.test(heRequest))) {
     if (/^ל?(?:אישה|אשה|בת|נשי|נקבה|נקבי|נועה|נעה)$/.test(he)) return "noa";
     if (/^ל?(?:גבר|איש|בן|גברי|זכר|זכרי|דניאל)$/.test(he)) return "daniel";
@@ -39,6 +56,10 @@ export function teacherVoiceChoice(text: string): Choice | undefined {
   if (/^(?:switch|change|swap) (?:your |the )?(?:teacher |tutor )?voices?$/.test(enRequest)) return "toggle";
   const en = enRequest.replace(/^(?:switch|change|swap|use|give me|speak (?:in|with|to)|talk (?:in|with|to)|hear|have|get)(?: (?:the|your) (?:teacher |tutor )?voice)?(?: to)? /, "")
     .replace(/^(?:a|the) /, "");
+  if (en !== s && /(?:^| )(?:speak|talk|switch|change|swap|voice|tutor|teacher)(?: |$)/.test(s)) {
+    const voice = namedBlueVoice(en.replace(/ (?:teacher|tutor|voice)$/, ""));
+    if (voice) return voice;
+  }
   if (/^(?:female|feminine|womans?|girl|noa) (?:teacher|tutor|voice)$/.test(en)) return "noa";
   if (/^(?:male|masculine|mans?|boy|daniel) (?:teacher|tutor|voice)$/.test(en)) return "daniel";
   if (/^(?:different|another|other) voice$/.test(en)) return "toggle";
@@ -48,7 +69,7 @@ export function teacherVoiceChoice(text: string): Choice | undefined {
   }
 }
 
-export const VOICE_CLARIFICATION = "להחליף את קול המורה? אפשר לומר נועה, דניאל, או פשוט קול אחר.";
+export const VOICE_CLARIFICATION = "להחליף את קול המורה? אפשר לומר נועה, דניאל, אדם, דוד, יונתן, איתן, מיכאל, אריאל, מאיה, שירה, תמר, שרה, יעל, אמה או לילי.";
 export const OFFER_NOA = "נוח לך יותר לתרגל עם נועה, המורה לאנגלית? אפשר להגיד כן או לא.";
 export function offerAnswer(text:string):"yes"|"no"|undefined {
   const answer=text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase().replace(/[^\p{L}]+/gu," ").trim();
@@ -64,9 +85,10 @@ export function teacherVoiceReply(text: string, blue?: SchoolBlue): string | und
   const lang = /[א-ת]/.test(text) ? "he" : "en";
   if (!blue || blue.failed) return unavailable[lang];
   if (choice==="ask") return VOICE_CLARIFICATION;
-  blue.blueVoice = choice === "toggle" ? (blue.blueVoice === "noa" ? "daniel" : "noa") : choice;
+  blue.blueVoice = choice === "toggle" ? (femaleBlueVoice(blue.blueVoice) ? "daniel" : "noa") : choice;
   blue.chosen=true;
-  blue.onChoice?.(blue.blueVoice);
+  // Save only after the local renderer has actually delivered audio.
+  blue.pendingChoice = blue.blueVoice;
   return sample[lang];
 }
 
@@ -78,8 +100,8 @@ export function failedVoiceReply(text: string) {
 // Only change the two application-authored self-reference rules. In
 // particular, never change instructions about how to address the caller.
 export function teacherVoicePersona(text: string, voice: Voice) {
-  const self = voice === "noa" ? "feminine" : "masculine";
-  const example = voice === "noa" ? "אני יודעת, אני שמחה, אני יכולה" : "אני יודע, אני שמח, אני יכול";
+  const self = femaleBlueVoice(voice) ? "feminine" : "masculine";
+  const example = femaleBlueVoice(voice) ? "אני יודעת, אני שמחה, אני יכולה" : "אני יודע, אני שמח, אני יכול";
   return text.replace(/refer to yourself in (?:feminine|masculine) Hebrew forms\./g, "refer to yourself in " + self + " Hebrew forms.")
     .replace(/The tutor speaks about themself in (?:feminine|masculine) Hebrew \([^)]*\)/g,
       "The tutor speaks about themself in " + self + " Hebrew (" + example + ")");

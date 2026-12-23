@@ -26,6 +26,10 @@ it("clearly separates the uncertain voice estimate from explicit teacher choices
   expect(html).toContain("הערכת מגדר לפי קול</dt><dd>אישה");
   expect(html).toContain("השערה אוטומטית, לא זיהוי ודאי");
   expect(html).toContain("קול המורה שנבחר</dt><dd>דניאל");
+  const more = render({ teacher_voices:["adam","david","jonathan","ethan","michael","ariel","adam","constructor"] });
+  expect(more).toContain("אדם · דוד · יונתן · איתן · מיכאל · אריאל</dd>");
+  expect(more).toContain("לא ידוע");
+  expect(render({teacher_voices:["__proto__"]})).toContain("לא נבחר");
   expect(render({ voice_estimate: "male", teacher_voices: ["noa", "daniel"] })).toContain("נועה · דניאל");
 });
 

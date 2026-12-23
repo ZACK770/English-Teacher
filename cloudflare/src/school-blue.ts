@@ -1,16 +1,19 @@
+import { isBlueVoice, type BlueVoice } from "./blue-voices";
 import {blueSpeech} from "./plan-speech";
 import type { CascadeConfig } from "./cascade";
 import type { Env } from "./env";
 
 // One mutable object per call, shared across notices, reconnects and turns.
 export type SchoolBlue = {
-  blueVoice: "daniel" | "noa";
+  blueVoice: BlueVoice;
+  address?: "male" | "female";
+  pendingChoice?: BlueVoice;
   blueUrl: string;
   blueToken: string;
   failed: boolean;
   slow?: boolean;
   chosen?: boolean;
-  onChoice?: (voice: "daniel" | "noa") => void;
+  onChoice?: (voice: BlueVoice) => void;
 };
 
 export async function schoolBlue(config: CascadeConfig, env: Pick<Env, "BLUE_TTS_URL" | "BLUE_TTS_TOKEN">,
@@ -31,8 +34,8 @@ export async function schoolBlue(config: CascadeConfig, env: Pick<Env, "BLUE_TTS
 
 // Blue returns signed PCM16 little-endian mono at 24 kHz, without a WAV header.
 export async function streamSchoolBlue(request: typeof fetch, config: SchoolBlue, text: string, signal: AbortSignal, emit: (pcm: Uint8Array) => void) {
-  const {blueUrl, blueToken, blueVoice = "daniel"} = config;
-  if (!blueUrl || !blueToken || !["daniel", "noa"].includes(blueVoice)) throw Error("blue_config");
+  const {blueUrl, blueToken, blueVoice} = config;
+  if (!blueUrl || !blueToken || !isBlueVoice(blueVoice)) throw Error("blue_config");
   const url = new URL(blueUrl);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw Error("blue_url");
   const timeout = new AbortController();
@@ -48,7 +51,8 @@ export async function streamSchoolBlue(request: typeof fetch, config: SchoolBlue
       body: JSON.stringify({text: blueSpeech(text), voice: blueVoice, ...(config.slow ? {slow:true} : {})})
     });
     const type = (res.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
-    if (res.status !== 200 || !res.body || !["audio/pcm", "application/octet-stream", "audio/raw"].includes(type)) {
+    const delivered = res.headers.get("X-Blue-Voice");
+    if ((delivered !== null && delivered !== blueVoice) || res.status !== 200 || !res.body || !["audio/pcm", "application/octet-stream", "audio/raw"].includes(type)) {
       void res.body?.cancel().catch(() => {});
       throw Error("blue_response");
     }

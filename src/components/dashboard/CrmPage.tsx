@@ -1,3 +1,4 @@
+import { BLUE_VOICES, isBlueVoice, type BlueVoice } from "../../../cloudflare/src/blue-voices";
 import { VoiceEstimate, estimateText, type VoiceEstimateValue } from "./VoiceEstimate";
 import { CarePanel } from './CarePanel';
 import { useEffect, useRef, useState } from 'react';
@@ -28,10 +29,11 @@ type CardPayment = { available: boolean; orders: number; paid: number; latest_st
 type Person = Subscription & { voice_estimate?: VoiceEstimateValue; verified_revenue_ils: number; latest_payment?: { id: string; amount_ils: number; at: string } | null; current_streak: number; practice_days_30: number; id: string; name: string; phone: string; email: string; notes: string; channels: string[]; first_seen: string; last_activity: string; ad_source: string; track: string; calls_count: number; minutes_used: number; total_cost_ils: number; revenue_ils: number; status: Status; status_label: string; card_payment: CardPayment };
 type Call = CallEngineDetails & { bot_id?: string; recording?: boolean; call_id: string; started_at: string; duration_seconds: number; teacher: string; summary_he: string; success_he: string; next_step_he: string; has_transcript: boolean; ai_cost_ils: number; telephony_cost_ils: number; total_cost_ils: number; input_text_tokens: number; input_audio_tokens: number; output_text_tokens: number; output_audio_tokens: number; thoughts_tokens: number };
 type Step = { id: string; kind: string; call_id: string | null; at: string; label: string; channel?: 'phone' | 'web' | 'unknown'; input?: Record<string, unknown>; destination?: string; campaign?: string; status?: string; amount_ils?: number; plan?: string; summary?: string; transcript?: string; scheduled_at?: string };
-type VoiceFacts = { voice_estimate?: 'male' | 'female' | null; teacher_voices?: ('noa' | 'daniel')[] };
+type VoiceFacts = { voice_estimate?: 'male' | 'female' | null; teacher_voices?: BlueVoice[] };
 export function CustomerVoiceFacts({ voice_estimate, teacher_voices }: VoiceFacts) {
   const estimate = estimateText(voice_estimate);
-  const voices = [teacher_voices?.includes('noa') && 'נועה', teacher_voices?.includes('daniel') && 'דניאל'].filter(Boolean);
+  const voices = Array.isArray(teacher_voices)
+    ? [...new Set(teacher_voices.filter(isBlueVoice))].map(id => BLUE_VOICES[id]) : [];
   return <>
     <dt>הערכת מגדר לפי קול</dt><dd>{estimate}<br/><small>השערה אוטומטית, לא זיהוי ודאי</small></dd>
     <dt>קול המורה שנבחר</dt><dd>{voices.join(' · ') || 'לא נבחר'}</dd>
@@ -148,13 +150,14 @@ type ActiveCall = { voice_estimate?: VoiceEstimateValue; call_id: string; starte
 function VoiceMeasurements({ details }: { details: VoiceDetails }) {
   const events = details.events;
   const model = events.slice().reverse().find(event => ['school_voice_selected','gemini_connect_started','session_started'].includes(event.event_name) && event.details.model);
+  const voice = model?.details.voice;
   const latency = events.find(event => event.event_name === 'first_audio_sent_to_phone');
   const usage = events.slice().reverse().find(event => ['pilot_usage','cascade_usage','crm_usage'].includes(event.event_name))?.details;
   const totals = events.slice().reverse().find(event => ['pilot_usage','crm_usage'].includes(event.event_name))?.details;
   const usd = (value: unknown) => typeof value === 'number' ? '$' + value.toFixed(5) : '—';
   const show = (value: unknown) => typeof value === 'number' || typeof value === 'string' ? String(value) : '—';
   return <div className="crm-muted">
-    <p>מודל: {show(details.summary?.model || model?.details.model)} · קול: {show(model?.details.voice)} · שמע ראשון: {latency ? Math.round(latency.since_call_start_ms) + ' ms' : '—'}</p>
+    <p>מודל: {show(details.summary?.model || model?.details.model)} · קול: {isBlueVoice(voice) ? BLUE_VOICES[voice] : show(voice)} · שמע ראשון: {latency ? Math.round(latency.since_call_start_ms) + ' ms' : '—'}</p>
     <p>טוקנים קלט / פלט: {show(details.summary?.input_text_tokens ?? totals?.input)} / {show(details.summary?.output_text_tokens ?? totals?.output)} · עלות AI: {usd(details.summary?.estimated_cost_usd ?? usage?.total)}</p>
     {usage?.llm_reported_usd !== undefined && <p>מודל מדווח {usd(usage.llm_reported_usd)} · תמלול משוער {usd(usage.stt_estimated_usd)} · הקראה משוערת {usd(usage.tts_estimated_usd)}</p>}
     <details><summary>אירועי שיחה וכלי מורה</summary>{events.map((event, i) => <p key={i}>{Math.round(event.since_call_start_ms)} ms · {event.event_name}{typeof event.details.name === 'string' ? ' · ' + event.details.name : ''}{typeof event.details.elapsed_ms === 'number' ? ' · ' + event.details.elapsed_ms + ' ms' : ''}</p>)}</details>

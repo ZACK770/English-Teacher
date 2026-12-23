@@ -1,3 +1,4 @@
+import {addressSpeech} from "./address-speech";
 import {VoiceOption} from "./voice-option";
 import {saveVoiceEstimate} from "./teacher-voice-store";
 import {ServiceRecording,safeTurn} from "./service-recording";
@@ -42,6 +43,7 @@ export class ServiceVoiceSession {
   private busy=false;
   private recording?: ServiceRecording;
   private blueEnabled=false;
+  private callerVoice?: "male" | "female";
   constructor(private socket:WebSocket,private env:Env,private s:Settings,private ownerId:string,
     private start:StartFrame,private admission:ServiceVoiceAdmission){}
   receive(data:string|ArrayBuffer){
@@ -59,17 +61,18 @@ export class ServiceVoiceSession {
   private async speak(synth:BasicTranslator,text:string,record=true){
     this.busy=true;
     try{
+      const spoken=addressSpeech(text,this.callerVoice);
       let pcm: Uint8Array | null = null;
       let provider = "blue-daniel";
       if(this.blueEnabled){
-        pcm=await serviceBlue(text,this.env,this.abort.signal);
+        pcm=await serviceBlue(spoken,this.env,this.abort.signal);
         if(!pcm)this.blueEnabled=false;
       }
       this.abort.signal.throwIfAborted();
       if (!pcm) {
-        pcm=await approvedServiceVoiceRecording(text,this.env).catch(()=>null);
+        pcm=await approvedServiceVoiceRecording(spoken,this.env).catch(()=>null);
         provider=pcm ? "recording" : "google";
-        pcm??=await synth.speak(planSpeech(text),"he-IL","Standard-B");
+        pcm??=await synth.speak(planSpeech(spoken),"he-IL","Standard-B");
       }
       void new ProgressStore(this.env.DB).logDiagnostic("service-faq",this.start.callId,"service_tts",{
         provider, source:this.admission.source, greeting:text===SERVICE_VOICE_GREETING||text===SALES_VOICE_GREETING
@@ -107,6 +110,7 @@ export class ServiceVoiceSession {
       const {BLUE_TTS_URL:blueUrl,BLUE_TTS_TOKEN:blueToken}=this.env;
       if(this.blueEnabled && blueUrl && blueToken && this.env.SCHOOL_VOICE_OPTION==="on"){
         estimate=new VoiceOption({blueVoice:"daniel",chosen:true,failed:false,blueUrl,blueToken},fetch,value=>{
+          this.callerVoice=value;
           estimateWrite=saveVoiceEstimate(this.env.DB,this.admission.customerId,"service-faq",value)
             .catch(()=>console.warn("voice_estimate_not_saved"));
         },status=>{void progress.logDiagnostic("service-faq",this.start.callId,"voice_option_status",{status}).catch(()=>{});});

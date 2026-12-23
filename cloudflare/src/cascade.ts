@@ -1,9 +1,10 @@
+import { addressSpeech } from "./address-speech";
 import { modelRoute } from "./trial-model";
 import {teacherPacing} from "./teacher-pacing";
 import { SchoolVad, navigationTuning, navigationEndpointMs } from "./vad/school";
 import { TelephoneTurns } from "./vad/telephone";
-import { LessonBarge, shortLessonAnswer } from "./vad/barge";
-import { teacherVoiceChoice, VOICE_CLARIFICATION, OFFER_NOA, offerAnswer, failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
+import { LessonBarge, lessonCommand, shortLessonAnswer } from "./vad/barge";
+import { namedBlueVoice, teacherVoiceChoice, VOICE_CLARIFICATION, OFFER_NOA, offerAnswer, failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
 import { streamSchoolBlue, type SchoolBlue } from "./school-blue";
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
@@ -149,6 +150,7 @@ async function* lines(response: Response): AsyncGenerator<string> {
 
 /** A fixed notice spoken independently of the failed conversation model/STT. */
 export async function synthesizeCascadeNotice(config: CascadeConfig, text: string, request: typeof fetch = fetch): Promise<{ pcm24k: Uint8Array; cost: number }> {
+  if (config.blue) text = addressSpeech(text, config.blue.address);
   if (config.blue && !config.blue.failed) {
     const chunks: Uint8Array[] = [];
     try {
@@ -320,6 +322,7 @@ export class CascadeLive {
     const safeReason = /^soniox_[a-z0-9_]{1,64}$/.test(reason) ? reason : "soniox_connect_failed";
     this.fallback.report("soniox", safeReason);
     this.detachSoniox();
+    this.vad?.resetOverlap();
     this.learnerText = "";
     this.learnerEndMs = 0;
     if (!this.sonioxRetried) {
@@ -483,6 +486,17 @@ export class CascadeLive {
       if (!this.socket) return;
       try { this.sendSonioxAudio(pcm); } catch { void this.recoverSoniox("soniox_socket_error"); }
     }
+    if (this.vad && this.adaptive) {
+      // Audio already went to the recognizer. Keep playing the tutor without
+      // an acoustic pause, even while STT emits tentative words.
+      if (this.schoolPlaying()) {
+        if (this.vad.sustained(pcm)) {
+          this.learnerText = this.vad.takePrefix() + this.learnerText;
+          this.interrupt("acoustic");
+        }
+      } else this.vad.resetOverlap();
+      return;
+    }
     const sampleSeconds = pcm.byteLength / 32000;
     if (this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
         this.tutorBusy()) {
@@ -544,6 +558,14 @@ export class CascadeLive {
     this.events.end();
   }
 
+  // A pending model request with no audio is not playback. Learners can
+  // still add a word to their answer while the teacher is thinking.
+  private schoolPlaying() {
+    return !!this.vad && this.adaptive && !this.holdOutputForInterrupt &&
+      this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
+      (Date.now() < this.audioUntil || !this.tutorPlaybackDrained());
+  }
+
   // Let a completed reply finish its last syllables while the next answer
   // starts generating. The session plays both in FIFO order, with no timer.
   private finishTail(text: string) {
@@ -554,6 +576,7 @@ export class CascadeLive {
   }
 
   private interrupt(cause: Extract<GeminiEvent, {type:"interrupted"}>["cause"] = "prompt") {
+    this.vad?.resetOverlap();
     this.coach?.tutorInterrupted();
     const pauseMs = this.pauseStarted === null ? undefined : Date.now() - this.pauseStarted;
     this.pauseStarted = null;
@@ -568,7 +591,15 @@ export class CascadeLive {
   }
 
   private incidental(text: string, final = true) {
-    return this.barge?.ignore(text, {playing:this.tutorBusy(), final}) ?? false;
+    if (!this.barge) return false;
+    const playing = this.adaptive ? this.schoolPlaying() : this.tutorBusy();
+    if (this.barge.ignore(text, {playing, final})) return true;
+    if (!playing || !this.adaptive || lessonCommand(text)) return false;
+    // A short answer to a question or a repetition exercise is a full turn.
+    // Other overlap needs sustained speech, not just an STT endpoint.
+    if (final && this.barge.expectsAnswer()) return false;
+    if (final && !this.bufferedTranscription) this.vad?.retain(text);
+    return true;
   }
 
   private transcription(event: { error_code?: number; error_type?: string; tokens?: { text?: string; is_final?: boolean; end_ms?: number }[] }) {
@@ -612,10 +643,7 @@ export class CascadeLive {
     // Review the whole recognition update, not the first word of an aside.
     // A finalized endpoint above has already cleared learnerText.
     const draft = this.learnerText + partial;
-    if (this.vad && this.adaptive && this.tutorBusy() &&
-        this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
-        (this.pauseStarted !== null || this.speechFrames + 1e-9 >= navigationTuning(false).minSoundMs/1000) &&
-        /[\p{L}\p{N}]/u.test(draft) && !this.incidental(draft, false)) this.interrupt("draft");
+    if (this.schoolPlaying() && lessonCommand(draft) && !this.incidental(draft, false)) this.interrupt("draft");
     if (partial && !this.incidental(draft, false)) this.events.push({ type: "interim_transcript", text: this.learnerText + partial });
   }
 
@@ -656,6 +684,8 @@ export class CascadeLive {
         this.speechFrames = 0;
       } else this.interrupt(learner ? "final" : "prompt");
     }
+    this.vad?.resetOverlap();
+    this.barge?.startReply();
     if (this.vad) this.candidateSuppressed = false;
     // The recognizer has finalized the turn, and the next LLM request has not begun.
     // No extra provider call or delay; the coach consumes only the previous complete turn.
@@ -679,10 +709,11 @@ export class CascadeLive {
       return;
     }
     if(pacing && this.config.blue && !this.config.blue.failed)this.config.blue.slow=pacing==="slow";
+    const voiceRequest = answeringVoiceQuestion && (namedBlueVoice(text) || /^(?:גבר|בן|בת|אישה|קול גברי|קול נשי)[.!?, ]*$/u.test(text.trim()))
+      ? "אפשר "+text.trim() : answeringVoiceQuestion && offerAnswer(text)==="yes" ? "קול אחר" : text;
     const voiceReply = offering ? OFFER_NOA : consent==="yes" ? teacherVoiceReply("אפשר לדבר עם נועה?", this.config.blue)
       : consent==="no" ? "בסדר, נמשיך עם אותו קול." : canRespond && (this.config.blue || this.schoolScope || this.schoolFaq)
-      ? teacherVoiceReply(answeringVoiceQuestion && /^(?:נו?עה|דניאל|גבר|בן|בת|אישה|קול גברי|קול נשי)[.!?, ]*$/u.test(text.trim())
-          ? "אפשר "+text.trim() : answeringVoiceQuestion && offerAnswer(text)==="yes" ? "קול אחר" : text, this.config.blue) : undefined;
+      ? teacherVoiceReply(voiceRequest, this.config.blue) : undefined;
     this.syncTeacherVoice();
     // The same local reply path as an FAQ: no grading, LLM, or tool action.
     const faq = voiceReply ?? (canRespond && this.schoolFaq ? schoolFaqReply(text, this.schoolFaq) : undefined)
@@ -1186,26 +1217,35 @@ export class CascadeLive {
     // A queued sentence may reach the synthesis chain after a barge-in.
     if (signal.aborted) return;
     let noted = false;
+    const utterance = text;
     const emitAudio = (pcm24k: Uint8Array) => {
-      if (!noted && pcm24k.byteLength && text===VOICE_CLARIFICATION) this.voiceQuestionExpires=Date.now()+20000;
-      if (!noted && pcm24k.byteLength && text===OFFER_NOA) this.optionExpires=Date.now()+14000;
+      if (!noted && pcm24k.byteLength && utterance===VOICE_CLARIFICATION) this.voiceQuestionExpires=Date.now()+20000;
+      if (!noted && pcm24k.byteLength && utterance===OFFER_NOA) this.optionExpires=Date.now()+14000;
       if (!noted && pcm24k.byteLength) {
         if (this.schoolScope && !notice && !signal.aborted) {
           this.schoolAudioStarted = true;
           if (!this.openingScene)
             this.openingScene = repeatedSchoolGreeting(text).match(/^היום (?:נזמין|נתרגל|נלמד) [א-ת ״׳]{1,65}[.!]/u)?.[0] ?? "";
         }
-        this.barge?.spoken(text);
+        this.barge?.spoken(utterance, Date.now(), Math.max(Date.now(), this.audioUntil));
         noted = true;
       }
       this.audioUntil = Math.max(Date.now(), this.audioUntil) + pcm24k.byteLength / 48;
       this.events.push({ type: "audio", pcm24k, ...(notice ? { notice: true } : {}) });
     };
+    if (this.schoolScope || this.config.blue)
+      text = addressSpeech(utterance, this.config.blue?.address);
     const blue = this.config.blue;
     if (blue && !blue.failed && this.speechFallbackIndex === null) {
       let sent = false;
       try {
+        const requested = blue.blueVoice;
         await streamSchoolBlue(this.request, blue, text, signal, pcm => {
+          if (signal.aborted) return;
+          if (!sent && blue.pendingChoice === requested && requested === blue.blueVoice) {
+            blue.pendingChoice = undefined;
+            blue.onChoice?.(requested);
+          }
           sent = true;
           emitAudio(pcm);
         });

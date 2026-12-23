@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { CascadeLive, synthesizeCascadeNotice, type CascadeConfig } from "../src/cascade";
-import { schoolBlue } from "../src/school-blue";
+import { BLUE_VOICES, isBlueVoice } from "../src/blue-voices";
+import { schoolBlue, streamSchoolBlue } from "../src/school-blue";
 
 const env = { BLUE_TTS_URL: "https://voice.invalid/pcm", BLUE_TTS_TOKEN: "mock" };
 const base: CascadeConfig = { model: "mock", voice: "Adrian", inworldKey: "mock",
@@ -24,6 +25,19 @@ function fixture(config: CascadeConfig, blue: () => Response) {
 }
 
 describe("BlueV3 school audio", () => {
+  it("sends each catalog ID unchanged and rejects invalid choices before contacting Blue", async () => {
+    const config = await schoolBlue(base, env, async () => true);
+    const request = vi.fn(async (_url:string, _init:RequestInit) => pcm(1,2));
+    const speak = (voice: unknown) => streamSchoolBlue(request as typeof fetch,
+      {...config.blue!, blueVoice:voice as never}, "שלום", new AbortController().signal, vi.fn());
+    for (const unknown of [undefined, null, "unknown", "constructor"]) {
+      await expect(speak(unknown)).rejects.toThrow("blue_config");
+    }
+    expect(request).not.toHaveBeenCalled();
+    for (const voice of Object.keys(BLUE_VOICES).filter(isBlueVoice)) await speak(voice);
+    expect(request.mock.calls.map(([,init]) => JSON.parse(String(init.body)).voice)).toEqual(Object.keys(BLUE_VOICES));
+  });
+
   it("sends embedded pacing feedback to the lesson and slows actual Blue requests until reset", async()=>{
     const config = await schoolBlue({...base,schoolVad:true}, env,async()=>true);
     const f=fixture(config,()=>pcm(1,2));

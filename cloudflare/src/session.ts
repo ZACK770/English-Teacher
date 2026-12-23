@@ -550,11 +550,13 @@ export class TutorSession {
           }
           if(this.env.SCHOOL_VOICE_OPTION==="on") {
             this.voiceOption=new VoiceOption(selected.blue,fetch,estimate=>{
+              if (selected.blue) selected.blue.address = estimate;
               this.voiceWrite=this.voiceWrite.then(()=>saveVoiceEstimate(this.env.DB,this.customerId,profileId,estimate))
                 .catch(()=>{console.warn("voice_estimate_not_saved");});
             });
           }
           selected.blue.onChoice=voice=>{
+            void this.latency("school_voice_changed",{voice}).catch(()=>{});
             this.voiceOption?.cancel();
             this.voiceWrite=this.voiceWrite.then(()=>saveTeacherVoice(this.env.DB,this.customerId,profileId,voice))
               .catch(()=>{console.warn("teacher_voice_not_saved");});
