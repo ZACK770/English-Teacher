@@ -60,3 +60,40 @@ it("keeps commands, corrections, billing and safety-related requests out of echo
     expect(gate.ignore(text,final),text).toBe(false);
   }
 });
+
+it("keeps short drafts reversible, accepts non-echo finals and responds to commands immediately",()=>{
+  const gate = new LessonBarge();
+  gate.spoken("היום נלמד להזמין קפה.",1000);
+  for(const text of ["coffee", "cold water", "שלום", "אני רוצה", "כן", "לא", "yes", "no", "2"]){
+    expect(gate.ignore(text,interim),text).toBe(true);
+    expect(gate.ignore(text,final),text).toBe(false);
+  }
+  for(const text of ["עצור", "רגע", "לא הבנתי", "לאט", "stop", "help", "repeat", "hang up"])
+    expect(gate.ignore(text,interim),text).toBe(false);
+});
+
+it("filters acknowledgments over a statement but keeps question and practice responses",()=>{
+  const gate = new LessonBarge();
+  gate.spoken("Let's start with a short introduction.",1000);
+  for(const text of ["okay", "got it", "הבנתי", "בסדר"]){
+    expect(gate.ignore(text,final),text).toBe(true);
+    expect(gate.ignore(text,{...final,playing:false}),text).toBe(false);
+  }
+  gate.spoken("Is that clear?",1300);
+  expect(gate.ignore("okay",final)).toBe(false);
+  const practice = new LessonBarge();
+  practice.spoken("Repeat after me: okay.",1000);
+  expect(practice.ignore("okay",final)).toBe(false);
+});
+
+it("rejects clipped teaching cues without rejecting the language exercise",()=>{
+  const gate = new LessonBarge();
+  gate.spoken("Repeat after me: good morning.",1000);
+  expect(gate.ignore("repeat after me",final)).toBe(true);
+  expect(gate.ignore("good morning",final)).toBe(false);
+  gate.spoken("היום נלמד לומר good morning.",1300);
+  expect(gate.ignore("היום נלמד",final)).toBe(true);
+  expect(gate.ignore("היום נלמד",{...final,playing:false})).toBe(false);
+  expect(gate.ignore("היום חם",final)).toBe(false);
+  expect(gate.ignore("good morning",final)).toBe(false);
+});

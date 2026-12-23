@@ -22,7 +22,7 @@ function safeReply(answer: string, guide: string): boolean {
   const text = answer.normalize("NFKC").replace(/[\u0591-\u05c7\u200b-\u200f]/g,"");
   if (!/[א-ת]/.test(text) || text.length > 340 || /[<>*#@{}]|https?:|www\.|\d[\d .()-]{5,}\d/i.test(text)) return false;
   // A text-only model cannot provide receipts, inspect an account or promise follow-up.
-  if (/נרשמ|נקלט|נפתח|נשלח|העברתי|העברנו|פתחתי|רשמתי|עדכנתי|הוספתי|טיפלתי|בוצע|חויב|זוכ[יה]|בוטל|ביטלתי|אושר|נשארו ל|יתרתך|אחזור אל|נחזור אל|יחזור אל|ייצור קשר|מספר (?:כרטיס|אשראי|טלפון|זהות)|סיסמ|קוד אימות/.test(text)) return false;
+  if (/נרשמ|נקלט|נפתח|נשלח|העברתי|העברנו|פתחתי|רשמתי|עדכנתי|הוספתי|טיפלתי|בוצע|חויב|זוכ[יה]|בוטל|ביטלתי|אושר|(?:נשאר|נותר)ו? ל|יתרתך|יתרת הדקות שלכם|יש ל(?:ך|כם|כן) (?:עוד )?(?:.{1,12} )?(?:דקות|דקה)|(?:נגמר|הסתיים) ל|אחזור אל|נחזור אל|יחזור אל|ייצור קשר|מספר (?:כרטיס|אשראי|טלפון|זהות)|סיסמ|קוד אימות/.test(text)) return false;
   const numbers = new Set(guide.match(/\d+(?:[.,]\d+)*/g));
   const normalized=text.replace(/(הקישו|הקש|שלוחה|מקש|לחצו) [0-5](?![\d.,]*\d)/g,"$1");
   return (normalized.match(/\d+(?:[.,]\d+)*/g) ?? []).every(n => numbers.has(n));
@@ -79,7 +79,7 @@ export class ServiceChat {
       if (/(?:שלוחה|מקש|הקשה על|מקישה? על|לוחץ על|לוחצת על) (?:מספר )?(?:אחת|אחד|1)(?: |$)/.test(exit)
           && /בחינם|חינם|ניסיון|נסיון|ללא תשלום/.test(exit) && !/חויב|חיוב|ביטל|לבטל|שילמ|החזר|כרטיס/.test(exit)){
         this.route="lesson_access";
-        return remember("במקש אחת בתפריט הראשי מתחילים שיעור. אם נשאר לכם זמן ניסיון, אפשר לתרגל בחינם במסגרת הזמן הזה. אין לי גישה ליתרה האישית שלכם.");
+        return remember("במקש אחת בתפריט הראשי מתחילים שיעור. אם נשאר לכם זמן ניסיון, אפשר לתרגל בחינם במסגרת הזמן הזה.");
       }
       const comparison=schoolPlanComparison(text,faq);
       if(comparison){this.route="catalog";return remember(comparison.text);}

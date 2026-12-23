@@ -4,7 +4,7 @@ import type { SchoolScopeTopic } from "./school-scope";
 
 export type GeminiEvent =
   | { type: "audio"; pcm24k: Uint8Array; notice?: true }
-  | { type: "interrupted"; pause_ms?: number }
+  | { type: "interrupted"; pause_ms?: number; cause?: "acoustic" | "draft" | "final" | "prompt" | "stt_failure" }
   | { type: "pilot_interruption"; phase: "candidate" | "resumed"; elapsed_ms: number }
   | { type: "transcript"; role: "learner" | "tutor"; text: string; rawText?: string; finished?: boolean }
   | { type: "interim_transcript"; text: string }

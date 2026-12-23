@@ -17,6 +17,7 @@ export type SchoolDirectInput = {
   messages: Record<string, unknown>[];
   tools?: { function: { name: string; description?: string; parameters: Record<string, unknown> } }[];
   temperature?: number;
+  speechOnly?: boolean;
 };
 
 function functionResult(content: string) {
@@ -60,6 +61,7 @@ function nativeInput(input: SchoolDirectInput) {
     contents,
     ...(input.tools?.length ? { tools: [{ functionDeclarations: input.tools.map(({ function: { parameters, ...tool } }) =>
       ({ ...tool, parametersJsonSchema: parameters })) }] } : {}),
+    ...(input.speechOnly && input.tools?.length ? { toolConfig: { functionCallingConfig: { mode: "NONE" } } } : {}),
     generationConfig: { maxOutputTokens: MAX_OUTPUT, temperature: input.temperature, thinkingConfig: { thinkingLevel: "MINIMAL" } },
   };
 }
@@ -87,7 +89,8 @@ export async function schoolDirectGeminiReply(env: Env, key: string, input: Scho
       throw new Error("gemini_direct_" + response.status);
     }
     const result = await response.json<{
-      candidates?: { content?: { parts?: GeminiPart[] } }[];
+      candidates?: { content?: { parts?: GeminiPart[] }; finishReason?: string }[];
+      promptFeedback?: { blockReason?: string };
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
     }>();
     const usage = result.usageMetadata;
@@ -102,7 +105,11 @@ export async function schoolDirectGeminiReply(env: Env, key: string, input: Scho
       if (!part.thought && part.text?.trim()) return [{ choices: [{ delta: { content: part.text } }] }];
       return [];
     });
-    if (!chunks.length) throw new Error("gemini_direct_empty");
+    if (!chunks.length) {
+      const reason = result.candidates?.[0]?.finishReason;
+      const blocked = result.promptFeedback?.blockReason || (reason && !["STOP","MAX_TOKENS","MALFORMED_FUNCTION_CALL","UNEXPECTED_TOOL_CALL"].includes(reason));
+      throw new Error(blocked ? "gemini_direct_blocked" : "gemini_direct_empty");
+    }
     return new Response([...chunks, { usage: { cost, prompt_tokens, completion_tokens } }]
       .map(chunk => "data: " + JSON.stringify(chunk) + "\n\n").join(""));
   } finally {

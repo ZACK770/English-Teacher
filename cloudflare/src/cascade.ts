@@ -2,8 +2,8 @@ import { modelRoute } from "./trial-model";
 import {teacherPacing} from "./teacher-pacing";
 import { SchoolVad, navigationTuning, navigationEndpointMs } from "./vad/school";
 import { TelephoneTurns } from "./vad/telephone";
-import { LessonBarge } from "./vad/barge";
-import { VOICE_CLARIFICATION, OFFER_NOA, offerAnswer, failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
+import { LessonBarge, shortLessonAnswer } from "./vad/barge";
+import { teacherVoiceChoice, VOICE_CLARIFICATION, OFFER_NOA, offerAnswer, failedVoiceReply, teacherVoicePersona, teacherVoiceReply } from "./voice-choice";
 import { streamSchoolBlue, type SchoolBlue } from "./school-blue";
 import { schoolFaqReply, type SchoolFaq } from "./school-faq";
 import { successfulTrialChoice, unsolicitedTrialPitch, type TrialPlanInvite } from "./trial-plan-invite";
@@ -95,14 +95,26 @@ function safeProviderCode(value: unknown): string | number | undefined {
   return typeof value === "string" && knownCodes.test(value) ? value : undefined;
 }
 
+// A past tool exchange can elicit another call even when declarations
+// are omitted. Only project the dialogue for this one spoken continuation.
+// Keep the full history (including native signatures) for later turns.
+function spokenHistory(history: Message[]): Message[] {
+  return history.flatMap(message => {
+    if (message.role === "tool") return [];
+    if (!Array.isArray(message.tool_calls)) return [message];
+    return typeof message.content === "string" && message.content.trim()
+      ? [{ role: "assistant", content: message.content }] : [];
+  });
+}
+
 function llmFailureDetails(error: unknown) {
   const message = error instanceof Error ? error.message : "";
-  const kind = /^(?:openrouter_\d{3}|openrouter_stream|workers_ai_empty|gemini_direct_(?:\d{3}|empty))$/.test(message)
+  const kind = /^(?:openrouter_\d{3}|openrouter_stream|workers_ai_empty|gemini_direct_(?:\d{3}|empty|blocked))$/.test(message)
     ? message : "provider_request_failed";
-  const providerError = error as { status?: unknown; statusCode?: unknown; code?: unknown; providerCode?: unknown } | null;
+  const providerError = error as { status?: unknown; statusCode?: unknown; httpCode?: unknown; code?: unknown; providerCode?: unknown; internalCode?: unknown } | null;
   const statusFromMessage = Number(/^(?:openrouter|gemini_direct)_(\d{3})$/.exec(kind)?.[1]);
-  const status = safeHttpStatus(statusFromMessage) ?? safeHttpStatus(providerError?.status) ?? safeHttpStatus(providerError?.statusCode);
-  const code = safeProviderCode(providerError?.providerCode) ?? safeProviderCode(providerError?.code);
+  const status = safeHttpStatus(statusFromMessage) ?? safeHttpStatus(providerError?.status) ?? safeHttpStatus(providerError?.statusCode) ?? safeHttpStatus(providerError?.httpCode);
+  const code = safeProviderCode(providerError?.providerCode) ?? safeProviderCode(providerError?.code) ?? safeProviderCode(providerError?.internalCode);
   return {
     kind,
     ...(status === undefined ? {} : { httpStatus: status }),
@@ -241,6 +253,7 @@ export class CascadeLive {
     private readonly fallback?: CascadeFallback,
     private readonly schoolScope?: { level: LessonPlan["level"]; trialInvite?: TrialPlanInvite; trial?: boolean },
     private readonly schoolFaq?: SchoolFaq,
+    private readonly playbackRemainingMs?: () => number,
   ) {
     this.setup = setup.setup ?? {};
     if (config.schoolVad) { this.vad = new SchoolVad(); this.barge = new LessonBarge(); }
@@ -435,7 +448,7 @@ export class CascadeLive {
   }
 
   private async askToRepeat(since: number) {
-    if (this.tutorBusy()) this.interrupt();
+    if (this.tutorBusy()) this.interrupt("stt_failure");
     const generation = new AbortController();
     this.generation = generation;
     this.events.push({ type: "cascade_unavailable", since });
@@ -482,7 +495,7 @@ export class CascadeLive {
       const minimum = this.adaptive ? tuning.minSoundMs / 1000 : RECOGNIZED_SPEECH_SECONDS;
       if (this.speechFrames + 1e-9 < minimum) return;
       if (!this.adaptive && this.config.interruption !== "observe") {
-        this.interrupt();
+        this.interrupt("acoustic");
       } else if (this.pauseStarted === null && !this.candidateSuppressed) {
         this.candidateSuppressed = true;
         this.pauseStarted = now;
@@ -531,7 +544,16 @@ export class CascadeLive {
     this.events.end();
   }
 
-  private interrupt() {
+  // Let a completed reply finish its last syllables while the next answer
+  // starts generating. The session plays both in FIFO order, with no timer.
+  private finishTail(text: string) {
+    if (!this.vad || !this.adaptive || this.generation || this.holdOutputForInterrupt ||
+        !this.playbackRemainingMs || this.audioUntil > Date.now() + 600) return false;
+    const ms = this.playbackRemainingMs();
+    return ms > 0 && ms <= 600 && shortLessonAnswer(text) && !teacherPacing(text) && !teacherVoiceChoice(text);
+  }
+
+  private interrupt(cause: Extract<GeminiEvent, {type:"interrupted"}>["cause"] = "prompt") {
     this.coach?.tutorInterrupted();
     const pauseMs = this.pauseStarted === null ? undefined : Date.now() - this.pauseStarted;
     this.pauseStarted = null;
@@ -542,7 +564,7 @@ export class CascadeLive {
     this.audioUntil = 0;
     this.speechFrames = 0;
     this.events.discard((event) => event.type === "audio");
-    this.events.push({ type: "interrupted", pause_ms: pauseMs });
+    this.events.push({ type: "interrupted", pause_ms: pauseMs, cause });
   }
 
   private incidental(text: string, final = true) {
@@ -564,7 +586,7 @@ export class CascadeLive {
       if (!this.vad && this.adaptive && this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
           (this.pauseStarted !== null || recognizedInterruption) &&
           !ENDPOINTS.has(text) && !this.incidental(this.learnerText + partial + text, false) && /[\p{L}\p{N}]/u.test(text)) {
-        this.interrupt();
+        this.interrupt("draft");
       }
       if (text && !ENDPOINTS.has(text) && !this.learnerActive) {
         this.learnerActive = true;
@@ -577,7 +599,8 @@ export class CascadeLive {
         if (this.learnerEndMs > 0) this.pruneAudioBackup(this.learnerEndMs);
         this.learnerEndMs = 0;
         if (!utterance || this.incidental(utterance)) continue;
-        if (this.vad && this.adaptive && this.tutorBusy() && this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION") this.interrupt();
+        if (this.vad && this.adaptive && this.tutorBusy() && this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
+            !this.finishTail(utterance)) this.interrupt("final");
         this.events.push({ type: "voice_activity", activity: "end", offset_ms: null });
         this.hear(utterance);
       } else if (token.is_final) {
@@ -592,7 +615,7 @@ export class CascadeLive {
     if (this.vad && this.adaptive && this.tutorBusy() &&
         this.setup.realtimeInputConfig?.activityHandling !== "NO_INTERRUPTION" &&
         (this.pauseStarted !== null || this.speechFrames + 1e-9 >= navigationTuning(false).minSoundMs/1000) &&
-        /[\p{L}\p{N}]/u.test(draft) && !this.incidental(draft, false)) this.interrupt();
+        /[\p{L}\p{N}]/u.test(draft) && !this.incidental(draft, false)) this.interrupt("draft");
     if (partial && !this.incidental(draft, false)) this.events.push({ type: "interim_transcript", text: this.learnerText + partial });
   }
 
@@ -627,7 +650,12 @@ export class CascadeLive {
 
   private launch(text: string, learner = false, offering = false, trialOpening = false) {
     if (!text.trim() || this.closed) return;
-    if (this.tutorBusy()) this.interrupt();
+    if (this.tutorBusy()) {
+      if (learner && this.finishTail(text)) {
+        this.pauseStarted = null;
+        this.speechFrames = 0;
+      } else this.interrupt(learner ? "final" : "prompt");
+    }
     if (this.vad) this.candidateSuppressed = false;
     // The recognizer has finalized the turn, and the next LLM request has not begun.
     // No extra provider call or delay; the coach consumes only the previous complete turn.
@@ -805,16 +833,19 @@ export class CascadeLive {
     // For production school only, once the observation was handled, ask for a
     // plain spoken continuation without another grading tool opportunity.
     let learningContinuation = false;
+    let directSpeechRetry = false;
     let priorBookkeepingSpeech = "";
     for (let step = 0; step < 5;) {
-      const continuationGuidance = learningContinuation
+      const continuationGuidance = directSpeechRetry
+        ? "APPLICATION CONTINUATION: the application has already processed the last tool request. Follow the actual result, including any required confirmation. Respond only in brief spoken words. Do not repeat actions, call tools, disclose internal fields or claim an unconfirmed outcome."
+        : learningContinuation
         ? "APPLICATION CONTINUATION: the background learning observation has been handled. Do not call any tools, repeat the assessment, mention scores or claim mastery. Answer the learner's latest actual request directly in a brief natural spoken response. Do not repeat spoken words already delivered: " + JSON.stringify(priorBookkeepingSpeech.slice(-500))
         : undefined;
       const input = {
         messages: [{ role: "system", content: [system, ...this.context, ...(guidance ? [guidance] : []), ...(lessonSpeech ? [LESSON_SPOKEN_CONTRACT, ...(confusion ? [CONFUSION_GUIDANCE] : [])] : []), ...(chirpMixedLesson ? [CHIRP_MIXED_PRONUNCIATION] : []),
           ...(trialOpening ? ["APPLICATION OPENING: Speak only the requested short greeting and one practice question. No learner has answered yet. Do not assess, summarize, invoke tools or end the call. Wait for their answer."] : []),
           ...(continuationGuidance ? [continuationGuidance] : []),
-          ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...this.history],
+          ...(this.schoolScope ? [SCHOOL_SCOPE_FINAL] : [])].join("\n\n") }, ...(learningContinuation ? spokenHistory(this.history) : this.history)],
         ...(tools.length && !trialOpening && !learningContinuation ? { tools } : {}),
         temperature: this.config.temperature ?? this.setup.generationConfig?.temperature,
         max_tokens: 300,
@@ -824,7 +855,9 @@ export class CascadeLive {
           Authorization: "Bearer " + this.config.openrouterKey, "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          ...input, model: attempt === "primary" ? this.config.model
+          ...input,
+          ...(attempt === "primary" && this.config.trialRoute && (trialOpening || learningContinuation) ? { tool_choice: "none" } : {}),
+          model: attempt === "primary" ? this.config.model
             : this.config.model === "openai/gpt-4.1-mini" ? "google/gemini-2.5-flash" : "openai/gpt-4.1-mini",
           stream: true, stream_options: { include_usage: true }, ...modelRoute(this.config, attempt === "primary"),
         }),
@@ -917,7 +950,7 @@ export class CascadeLive {
       const fallbackWithoutTools = !!direct && attempt === "fallback" && step > 0;
       try {
         let response: Response;
-        if (direct && attempt === "primary") response = await direct(input, signal);
+        if (direct && attempt === "primary") response = await direct(directSpeechRetry ? { ...input, speechOnly: true } : input, signal);
         else if (attempt === "fallback" && this.fallback?.reply) {
           const fallbackInput = direct ? {
             ...input,
@@ -982,6 +1015,14 @@ export class CascadeLive {
           this.events.push({ type: "cascade_llm_diagnostic", attempt, ...llmFailureDetails(error), step, learningContinuation });
         }
         const failedAt = Date.now();
+        // One paid, budgeted retry after a completed action. Retain Google's
+        // signed result for confirmation but never dispatch another tool.
+        if (attempt === "primary" && direct && this.schoolScope && step > 0 &&
+            !spokenText.trim() && !learningContinuation && !directSpeechRetry &&
+            error instanceof Error && error.message === "gemini_direct_empty") {
+          directSpeechRetry = true;
+          continue;
+        }
         if (attempt === "primary") {
           if (!providerError && !this.fallback?.reply) throw error;
           if (!fullText && (!direct || (!!this.fallback?.reply && !spokenText.trim()))) {
@@ -1016,7 +1057,7 @@ export class CascadeLive {
         step++;
         continue;
       }
-      if ((trialOpening || learningContinuation || (this.config.trialRoute && step === 0 && !calls.size)) && !fullText.trim()) {
+      if ((trialOpening || learningContinuation || directSpeechRetry || (this.config.trialRoute && step === 0 && !calls.size)) && !fullText.trim()) {
         // A successful HTTP response containing only protocol text or no
         // audible answer is not a successful learner turn. Give the existing
         // bounded fallback one opportunity to answer without tools.
@@ -1036,7 +1077,7 @@ export class CascadeLive {
       spokenText += " " + fullText;
       // Preserve explicit ending control; do not persist tool results from a
       // response whose spoken content was rejected.
-      const toolCalls = trialOpening || learningContinuation || fallbackWithoutTools ? [] : [...calls.values()].filter((call) =>
+      const toolCalls = trialOpening || learningContinuation || directSpeechRetry || fallbackWithoutTools ? [] : [...calls.values()].filter((call) =>
         call.id && tools.some((tool) => tool.function.name === call.function.name) &&
         (!scopeBlocked || call.function.name === "end_session"));
       const finishDeliveredTurn = () => {

@@ -1,3 +1,4 @@
+import {ServiceMinutes} from "../src/service-minutes";
 import {googleOnlyIvr} from "../src/speakcall-google-ivr";
 import { menuRecording } from "./menu-recording-fixture";
 import {beforeEach,afterEach,describe,expect,it,vi} from "vitest";
@@ -369,4 +370,79 @@ it("answers real sales comparison and lowest price questions without opening a c
  const standard=new ServiceVoiceConversation(async()=>schoolFaqCatalog(rows,true,false),save,phone,"sales");
  expect((await standard.respond("מה החבילה הכי זולה")).text).not.toContain("25");
  expect(save).not.toHaveBeenCalled();
+});
+
+describe("authenticated service minutes",()=>{
+ const id="service-minutes";
+ async function prepare(){
+  db.sql.exec("INSERT OR REPLACE INTO bots (id,label,role,enabled,phone_enabled,web_enabled,active_version,created_at,updated_at) VALUES ('isaac-basic','Teacher','teacher',1,1,1,1,'2026-12-08','2026-12-08')");
+  await b.save("policies",{enabled:true,product:"school",trial_total_seconds:420,opening_seconds:240},"isaac-basic");
+  await callback("service",id);
+  await callback("service",id,{isaacServiceMode:"2"});
+  const taken=await consumeServiceVoiceAdmission(env,callFrame(id));
+  if(taken.kind!=="accepted")throw Error("missing admission");
+  return {minutes:new ServiceMinutes(b,callFrame(id),taken.admission),admission:taken.admission};
+ }
+ const question="כמה דקות נשארו לי?";
+ const usage=(call:string,product:string,seconds:number,receipt:string|null=null,pending=false)=>
+  db.sql.prepare("INSERT INTO usage_allocations VALUES(?,'service-owner',?,?,?,?,?)").run(call,product,receipt,seconds,pending?null:seconds,new Date().toISOString());
+ it("counts the shared opening and trial pool once, down to one usable second",async()=>{
+  const {minutes}=await prepare();
+  expect(await minutes.answer(question)).toContain("7 דקות");
+  usage("opening","school-opening",231.133);
+  expect(await minutes.answer("מה היתרה שלי")).toContain("3 דקות ו־8 שניות");
+  usage("follow","school",187.867);
+  expect(await minutes.answer(question)).toContain("שנייה אחת");
+  usage("pending","school",0.01,null,true);
+  expect(await minutes.answer(question)).toContain("הסתיים זמן הניסיון");
+  db.sql.exec("UPDATE usage_allocations SET billed_seconds=188.867 WHERE call_id='follow'");
+  const before=db.sql.prepare("SELECT total_changes() AS n").get();
+  for(const text of ["אתם לא מסכימים לפתוח לי את השיעור אנגלית בשלוחה אחד","למה אתם לא מסכימים לפתוח לי את השיעור באנגלית בשלוחה אחת","מהטלפון השני כן אפשר, למה אני לא יכולה להיכנס לשלוחה אחד","למה זה נחסם אחרי כמה זמן","עוד פעם בבקשה"]){
+   expect(await minutes.answer(text)).toMatch(/הסתיים זמן הניסיון.*שלוחה אחת/);
+  }
+  expect(db.sql.prepare("SELECT total_changes() AS n").get()).toEqual(before);
+ });
+ it("counts only current school receipts, including outstanding reservations, ahead of free access",async()=>{
+  const {minutes}=await prepare();
+  for(const key of ["valid","expired","reversed","future","translator","other"]){
+   db.sql.prepare("INSERT INTO sales_receipts(id,customer_id,package_id,product,reference,amount_ils,vat_rate,minutes,expires_at,created_at,valid_from,payment_reversed_at) VALUES (?,?,'school-pace',?,?,119,0,12,?,'2020-01-01',?,?)")
+    .run(key,key==="other"?"other":"service-owner",key==="translator"?key:"school",key,key==="expired"?"2021":"2999",key==="future"?"2900":"2020",key==="reversed"?"2021":null);
+  }
+  usage("allocated","school",60,"valid",true);
+  usage("billed","school",75,"valid");
+  expect(await minutes.answer(question)).toContain("9 דקות ו־45 שניות בחבילה");
+  expect(await minutes.answer("למה שלוחה 1 לא עובדת")).toContain("אם שלוחה אחת עדיין");
+ });
+ it("does not reveal other numbers, or guess on identity changes, stale calls and read failures",async()=>{
+  const {minutes,admission}=await prepare();
+  const lookup=vi.spyOn(b,"schoolTimeLeft");
+  for(const text of ["כמה דקות נשארו במספר אחר","מה היתרה של אחי","כמה זמן נשאר למספר 0500000002"])expect(await minutes.answer(text)).toContain("רק");
+  for(const text of ["כמה דקות במנוי סטארט","איך מתחילים שיעור","הדקות נצברות?"])expect(await minutes.answer(text)).toBeUndefined();
+  for(const start of [callFrame(id,""),callFrame(id,"0500000002"),callFrame("other-call")])
+   expect(await new ServiceMinutes(b,start,admission).answer(question)).toContain("לא הצלחתי");
+  expect(lookup).not.toHaveBeenCalled();
+  lookup.mockRejectedValueOnce(Error("internal"));
+  expect(await minutes.answer(question)).toContain("לא הצלחתי");
+  db.sql.exec("DELETE FROM customer_phones");
+  expect(await minutes.answer(question)).toContain("לא הצלחתי");
+  expect(lookup).toHaveBeenCalledOnce();
+ });
+ it.each(["on","off"] as const)("speaks the balance before any model or CRM intake, service chat %s",async chat=>{
+  const {admission}=await prepare();
+  env.SERVICE_CHAT=chat;
+  const speak=vi.spyOn(BasicTranslator.prototype,"speak").mockResolvedValue(new Uint8Array(320));
+  const socket={send:vi.fn(),close:vi.fn()} as unknown as WebSocket;
+  const session=new ServiceVoiceSession(socket,env,settings(env),"minutes-do",callFrame(id),admission);
+  const done=session.run("",null,true);
+  try{
+   vi.mocked(env.AI!.run).mockResolvedValueOnce({text:question} as never);
+   await vi.waitFor(()=>expect(speak).toHaveBeenCalledOnce());
+   await new Promise(r=>setTimeout(r,50));
+   session.receive(new Int16Array(3200).fill(2000).buffer);
+   session.receive(new Uint8Array(12800).buffer);
+   await vi.waitFor(()=>expect(speak.mock.calls[1]?.[0]).toContain("7 דקות"));
+   expect(env.AI!.run).toHaveBeenCalledOnce();
+   expect(count("usage_allocations")).toBe(0);
+  }finally{session.pbxClosed();await done;}
+ });
 });

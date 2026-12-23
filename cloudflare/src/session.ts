@@ -1042,7 +1042,7 @@ export class TutorSession {
             this.lastSpeechActivity = Date.now();
           }
         }
-        await this.latency("tutor_interrupted", this.cascadeConfig ? { ...queued, clear_sent: clearSent, candidate_ms: event.pause_ms ?? null } : queued);
+        await this.latency("tutor_interrupted", this.cascadeConfig ? { ...queued, clear_sent: clearSent, candidate_ms: event.pause_ms ?? null, cause: event.cause } : queued);
       } else if (event.type === "transcript") {
         if (this.safety?.transcript(event.role, event.rawText ?? event.text, event.finished) && !this.safetyMuted) {
           await this.blockForTutor(this.safety.criticalCandidate(event.finished));
@@ -1250,7 +1250,8 @@ export class TutorSession {
       },
     };
     return new CascadeLive(this.cascadeConfig, setup, undefined, coach, () => !this.safetyMuted && this.output.length === 0 && this.partial.byteLength === 0, semantic, fallback,
-      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level, trialInvite:this.trialInvite, trial:this.controls.trial_phone === true} : undefined, this.schoolFaq);
+      this.schoolCascade && !this.offerCall && this.controls?.phone_lesson && plan && (plan.language??"en")==="en" ? {level:plan.level, trialInvite:this.trialInvite, trial:this.controls.trial_phone === true} : undefined, this.schoolFaq,
+      () => this.safetyMuted || this.partial.byteLength ? Infinity : this.output.length * FRAME_MS);
   }
 
   private async reconnectGemini(preservePlayback = false) {

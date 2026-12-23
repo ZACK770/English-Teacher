@@ -137,10 +137,9 @@ async function enrolledPhoneCourse(b:BusinessStore,customerId:string,phoneTeache
   return enrollment ? courses[enrollment.course_id].bot_id as string : null;
 }
 
-export async function startSchool(b: BusinessStore, progress: ProgressStore, s: Settings, callId: string, customerId: string, selected?: string): Promise<IVRResponse> {
-  if (await b.schoolPaymentBlocked(customerId)) return { type: "goTo", goTo: extensionPath(s.projectPath, QUOTA_EXTENSION_PATH), removeParams: REMOVE };
+export async function phoneSchoolSelection(b: BusinessStore, progress: ProgressStore, customerId: string, selected?: string) {
   const bots = (await progress.listBots()).filter((bot) => bot.enabled && bot.phone_enabled && bot.role === "teacher");
-  if (!bots.length) return menu("isaacTeacher", (await getCopy(b)).school, "0,9");
+  if (!bots.length) return null;
   const saved = await b.loadContext("preferences:" + customerId);
   const customer = (await b.record("customers", customerId)) ?? {};
   const enrolled = await enrolledPhoneCourse(b,customerId,new Set(bots.map(bot=>bot.id)));
@@ -154,6 +153,14 @@ export async function startSchool(b: BusinessStore, progress: ProgressStore, s: 
   const candidates = [selected, courseBot, activeBase, customer.preferred_bot, saved.teacher_bot, saved.selected_bot, "isaac-basic", ...bots.map((bot) => bot.id)];
   const botId = candidates.find((candidate) => bots.some((bot) => bot.id === candidate));
   const teacherFallback = !!saved.active_teacher && !activeBase && !selected && !courseBot;
+  return {botId, saved, mode, teacherFallback};
+}
+
+export async function startSchool(b: BusinessStore, progress: ProgressStore, s: Settings, callId: string, customerId: string, selected?: string): Promise<IVRResponse> {
+  if (await b.schoolPaymentBlocked(customerId)) return { type: "goTo", goTo: extensionPath(s.projectPath, QUOTA_EXTENSION_PATH), removeParams: REMOVE };
+  const selection = await phoneSchoolSelection(b, progress, customerId, selected);
+  if (!selection) return menu("isaacTeacher", (await getCopy(b)).school, "0,9");
+  const {botId, saved, mode, teacherFallback} = selection;
   const campaign = saved.pirsumfon_campaign || saved.ad_campaign;
   const ad = campaign && !PlanSchema.safeParse(saved.plan).success && (await b.loadContext(callId)).entry !== "ad"
     ? { entry: "ad", campaign, ad_new_caller: true, pirsumfon_sales: !!saved.pirsumfon_campaign } : {};
