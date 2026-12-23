@@ -58,6 +58,7 @@ export class ServiceMinutes {
     const result = await this.store.schoolTimeLeft(customerId, selection.botId, phone);
     if (!result) return unavailable;
     if (result.kind === "blocked") return "הגישה לשיעור במספר הזה אינה זמינה כרגע. אפשר לחזור לתפריט השירות ולהשאיר הודעה לבדיקה.";
+    if (result.kind === "unmetered") return "במספר הזה אפשר כרגע ללמוד עם המורה בטלפון ללא מכסת דקות. לכל שיחה יש מגבלת זמן, ואפשר להתקשר שוב.";
     if (result.kind === "offerEnded") return "מכסת השיחות בהטבה במספר הזה הסתיימה. לבירור אפשר להשאיר הודעה בתפריט השירות.";
     if (!Number.isSafeInteger(result.seconds)) return unavailable;
     if (result.seconds < 1) return "במספר הזה הסתיים זמן הניסיון ולא נותרו דקות זמינות לשיעור בשלוחה אחת. לבירור אפשר להשאיר הודעה בתפריט השירות.";

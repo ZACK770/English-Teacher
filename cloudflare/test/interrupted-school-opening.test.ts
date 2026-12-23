@@ -3,6 +3,8 @@ import {CascadeLive} from "../src/cascade";
 import type {GeminiEvent} from "../src/gemini";
 
 const greeting = "שלום, אני יַנקי מספיקול.";
+// This test counts spoken greetings independently of TTS vowel marks.
+const spokenBrand = (text:string) => text.replace(/\p{M}/gu,"").includes("ספיקול");
 const scene = "היום נזמין במסעדה.";
 const exercise = "Repeat after me: Water, please.";
 const stream = (chunks:string[]) => new Response(chunks.map(content=>
@@ -61,13 +63,13 @@ it("breaks the fragmented greeting loop without dropping a single short learner 
       expect(f.requests.at(-1)?.[0].content).toContain("opening was interrupted");
       expect(f.requests.at(-1)?.at(-1)?.content).toBe(text);
     }
-    expect(f.spoken.filter(v=>v.includes("ספיקול"))).toHaveLength(1);
+    expect(f.spoken.filter(spokenBrand)).toHaveLength(1);
     expect(f.spoken.filter(v=>v.includes("במסעדה"))).toHaveLength(1);
     expect(f.spoken.at(-1)).toContain("Water");
     f.release();
     f.hear("מי אתה?");
     await f.read("turn_complete");
-    expect(f.spoken.filter(v=>v.includes("ספיקול"))).toHaveLength(2);
+    expect(f.spoken.filter(spokenBrand)).toHaveLength(2);
   } finally { f.engine.close(); }
 });
 
@@ -82,7 +84,7 @@ it("keeps an explicit request to repeat and carries opening state through a prov
     b.release();
     b.hear("לא שמעתי, תחזור שוב");
     await b.read("turn_complete");
-    expect(b.spoken.join(" ")).not.toContain("ספיקול");
+    expect(b.spoken.some(spokenBrand)).toBe(false);
     expect(b.spoken.join(" ")).toContain("במסעדה");
     expect(b.spoken.join(" ")).toContain("Water");
   } finally {a.engine.close();b.engine.close();}
@@ -94,7 +96,7 @@ it("does not treat an unplayed opening as heard",async()=>{
     f.engine.startGreeting("Start");
     f.hear("שלום");
     await f.read("audio");
-    expect(f.spoken.at(-1)).toContain("ספיקול");
+    expect(f.spoken.at(-1)).toContain("מְסְפִיקוֹל");
     expect(f.requests.at(-1)?.[0].content).not.toContain("opening was interrupted");
   } finally {f.engine.close();}
 });

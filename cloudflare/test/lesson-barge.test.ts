@@ -97,3 +97,20 @@ it("rejects clipped teaching cues without rejecting the language exercise",()=>{
   expect(gate.ignore("היום חם",final)).toBe(false);
   expect(gate.ignore("good morning",final)).toBe(false);
 });
+
+it("only opens the reply window for the current prompt and its modeled exercise",()=>{
+  const gate=new LessonBarge();
+  gate.spoken("In English we say hello.",1000);
+  expect(gate.expectsAnswer(1500)).toBe(false);
+  gate.spoken("Repeat after me.",1100,2500);
+  gate.spoken("Good morning.",1200,3500);
+  gate.spoken("The word morning means בוקר.",1300,4500);
+  expect(gate.expectsAnswer(2400)).toBe(false);
+  expect(gate.expectsAnswer(2500)).toBe(true);
+  expect(gate.expectsAnswer(3500)).toBe(true);
+  expect(gate.expectsAnswer(4600)).toBe(false);
+  gate.spoken("הכול ברור?",4800);
+  expect(gate.expectsAnswer(4900)).toBe(true);
+  gate.startReply();
+  expect(gate.expectsAnswer(5000)).toBe(false);
+});

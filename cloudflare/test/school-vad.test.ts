@@ -46,7 +46,7 @@ it("accepts a clear interruption but not fillers, including partial Soniox resul
   live["audioUntil"]=Date.now()+60000;
   const hear=vi.fn();live["hear"]=hear;
   for(let i=0;i<5;i++)live.sendAudio(frame(4600));
-  expect(live.playbackPaused()).toBe(true);
+  expect(live.playbackPaused()).toBe(false);
   live["transcription"]({tokens:[{text:"אממ"}]});
   live["transcription"]({tokens:[{text:"אממ",is_final:true},{text:"<end>",is_final:true}]});
   expect(live.tutorBusy()).toBe(true);
@@ -88,24 +88,85 @@ it("rescues speech from sustained noise without a duplicate at the original endp
   expect(concat(vad.submit.mock.calls[0][0]).length).toBeLessThan(concat(old.submit.mock.calls[0][0]).length);
 });
 
-it("ignores brief noise, pauses only once for a prompt and resumes after 220 ms",()=>{
+it("keeps speaking through incidental drafts and finals and interrupts once at three seconds, retaining the whole turn",()=>{
+  vi.spyOn(Silero8k.prototype,"score").mockReturnValue(.99);
+  const {live,send}=engine(true);
+  live["audioUntil"]=Date.now()+60000;
+  const generation=live["generation"]=new AbortController();
+  const hear=vi.fn();live["hear"]=hear;
+  const interrupt=vi.spyOn(live as any,"interrupt");
+  live["barge"]!.spoken("Here is a short explanation.");
+  live.sendAudio(frame(900,500));
+  live["transcription"]({tokens:[{text:"okay",is_final:true},{text:"<end>",is_final:true}]});
+  live["transcription"]({tokens:[{text:"a bit of unrelated speech"}]});
+  live["transcription"]({tokens:[{text:"unrelated",is_final:true},{text:"<end>",is_final:true}]});
+  live.sendAudio(frame(0,500));
+  live.sendAudio(frame(900,1000));
+  live["transcription"]({tokens:[{text:"I wanted",is_final:true},{text:"<end>",is_final:true}]});
+  live.sendAudio(frame(900,1000));
+  live["transcription"]({tokens:[{text:"to ask",is_final:true},{text:" you"}]});
+  live.sendAudio(frame(900,980));
+  expect(generation.signal.aborted).toBe(false);
+  expect(live.playbackPaused()).toBe(false);
+  expect(hear).not.toHaveBeenCalled();
+  expect(interrupt).not.toHaveBeenCalled();
+  live.sendAudio(frame(900,20));
+  expect(generation.signal.aborted).toBe(true);
+  expect(interrupt).toHaveBeenCalledWith("acoustic");
+  live.acknowledgeInterrupt();
+  live.sendAudio(frame(900,100));
+  live["transcription"]({tokens:[{text:" you something.",is_final:true},{text:"<end>",is_final:true}]});
+  expect(hear).toHaveBeenCalledExactlyOnceWith("I wanted to ask you something.");
+  expect(interrupt).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledTimes(7);
+});
+
+it("bridges a brief gap but never adds independent bursts or cuts on silence",()=>{
   vi.spyOn(Silero8k.prototype,"score").mockReturnValue(.99);
   const {live}=engine(true);
+  live["audioUntil"]=Date.now()+60000;
+  for(let i=0;i<4;i++){
+    live.sendAudio(frame(900,1200));
+    live.sendAudio(frame(0,400));
+    expect(live.playbackPaused()).toBe(false);
+    expect(live.tutorBusy()).toBe(true);
+  }
+  live.sendAudio(frame(900,1500));
+  live.sendAudio(frame(0,120));
+  live.sendAudio(frame(900,1400));
+  expect(live.tutorBusy()).toBe(false);
+});
+
+it("accepts a short answer when no playback has begun, even with generation pending",()=>{
+  const {live}=engine(true);
+  const generation=live["generation"]=new AbortController();
+  const hear=vi.fn();live["hear"]=hear;
+  live["transcription"]({tokens:[{text:"tea",is_final:true},{text:"<end>",is_final:true}]});
+  expect(hear).toHaveBeenCalledExactlyOnceWith("tea");
+  expect(generation.signal.aborted).toBe(true);
+});
+
+it.each(["עצור", "רגע", "לא הבנתי", "אפשר לדבר עם בת?", "normal speed", "let me think", "I don't understand", "stop"])(
+  "immediately honors an explicit draft command %s",text=>{
+    const {live}=engine(true);
+    live["audioUntil"]=Date.now()+60000;
+    live["transcription"]({tokens:[{text}]});
+    expect(live.tutorBusy()).toBe(false);
+  });
+
+it("accepts an exercise answer only after the cue reaches playback",()=>{
+  const {live}=engine(true);
+  const hear=vi.fn();live["hear"]=hear;
   const now=vi.spyOn(Date,"now").mockReturnValue(1000);
   live["audioUntil"]=60000;
-  live.sendAudio(frame(900,100));
-  expect(live.playbackPaused()).toBe(false);
-  live.sendAudio(frame(0,20));
-  live.sendAudio(frame(900,120));
-  expect(live.playbackPaused(1219)).toBe(true);
-  expect(live.playbackPaused(1220)).toBe(false);
-  now.mockReturnValue(1500);
-  live.sendAudio(frame(0,100));
-  live.sendAudio(frame(900,400));
-  expect(live.playbackPaused()).toBe(false);
-  const hear=vi.fn();live["hear"]=hear;
-  live["transcription"]({tokens:[{text:"yes",is_final:true},{text:"<end>",is_final:true}]});
-  expect(hear).toHaveBeenCalledWith("yes");
+  live["barge"]!.spoken("The opening.");
+  live["barge"]!.spoken("Repeat after me: water.",1000,4000);
+  const answer=()=>live["transcription"]({tokens:[{text:"water",is_final:true},{text:"<end>",is_final:true}]});
+  answer();
+  expect(hear).not.toHaveBeenCalled();
+  now.mockReturnValue(4200);
+  answer();
+  expect(hear).toHaveBeenCalledExactlyOnceWith("water");
 });
 
 it("checks a full update before clearing playback for a background conversation",()=>{
@@ -128,6 +189,7 @@ it("keeps an ambiguous draft reversible through a final aside",()=>{
   live["transcription"]({tokens:[{text:"אימא תביאי לי",is_final:true},{text:"<end>",is_final:true}]});
   expect(live.tutorBusy()).toBe(true);
   expect(live.playbackPaused(Date.now()+1200)).toBe(false);
+  live["barge"]!.spoken("Which drink would you like?");
   live["transcription"]({tokens:[{text:"coffee",is_final:true},{text:"<end>",is_final:true}]});
   expect(live["holdOutputForInterrupt"]).toBe(true);
   live.close();
@@ -139,7 +201,7 @@ it.each([
   const live = new CascadeLive({schoolVad:true,interruption:"adaptive_clear"} as CascadeConfig,
     {},vi.fn(),undefined,()=>false,undefined,undefined,undefined,undefined,()=>remaining);
   live["audioUntil"]=Date.now()+remaining;
-  live["pauseStarted"]=Date.now();
+  live["barge"]!.spoken("What do you prefer?");
   const interrupt=vi.spyOn(live as any,"interrupt");
   const hear=vi.spyOn(live as any,"hear");
   live["transcription"]({tokens:[{text,is_final:true},{text:"<end>",is_final:true}]});

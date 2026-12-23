@@ -1,4 +1,5 @@
 ﻿import { crmPayments } from "./crm-payments";
+import { BLUE_VOICES, isBlueVoice } from "./blue-voices";
 import { crmBehavior } from "./crm-behavior";
 ﻿import { ACTIVE_SCHOOL_PACKAGE_ID_SQL, ACTIVE_SCHOOL_START_MINUTES_SQL, BusinessStore } from "./business";
 import { practiceInternal } from "./practice";
@@ -31,13 +32,14 @@ const stamp = (r: Row) => r.at || r.created_at || r.started_at || "";
 const phoneKey = (value: string) => visiblePhone(value || "") || value;
 const safe = (value: number) => Math.round(value * 10000) / 10000;
 
+const blueVoices = Object.keys(BLUE_VOICES).filter(isBlueVoice);
 function voiceFacts(prefs?: Row) {
   const estimate = prefs?.voice_estimate;
   const byProfile = prefs?.teacher_voices;
   const selected = byProfile && typeof byProfile === "object" && !Array.isArray(byProfile) ? Object.values(byProfile) : [];
   return {
     voice_estimate: estimate === "male" || estimate === "female" ? estimate : null,
-    teacher_voices: ["noa", "daniel"].filter(voice => selected.includes(voice)),
+    teacher_voices: blueVoices.filter(voice => selected.includes(voice)),
   };
 }
 

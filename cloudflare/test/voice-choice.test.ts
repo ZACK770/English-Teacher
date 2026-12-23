@@ -5,6 +5,9 @@ import { teacherVoiceChoice } from "../src/voice-choice";
 describe("explicit teacher voice requests", () => {
   it.each([
     ["יש לך עוד קול?", "ask"],
+    ["אילו קולות יש?", "ask"],["רוצה לדבר עם אדם","adam"],["אני רוצה לדבר עם דניאל","daniel"],
+    ["אפשר לעבור ליונתן?", "jonathan"], ["רוצה לדבר עם Michael", "michael"], ["רוצה לדבר עם נועה", "noa"],
+    ["אפשר לדבר עם אריאל?", "ariel"], ["Switch to David", "david"], ["Can I speak to Ethan?", "ethan"],
     ["יש אפשרות לדבר עם בת?", "noa"], ["אפשר לדבר עם בת", "noa"],
     ["אפשר לעבור לנועה", "noa"], ["אני רוצה את נועה", "noa"],
     ["אפשר לדבר עם דניאל", "daniel"], ["אפשר מורה אישה", "noa"],
@@ -26,7 +29,7 @@ describe("explicit teacher voice requests", () => {
     ["Can I speak to a woman?", "noa"],
   ])("%s", (text, choice) => expect(teacherVoiceChoice(text)).toBe(choice));
 
-  it.each(["I'm a woman", "אני גבר", "יש לי מורה אישה", "מה זה קול נשי באנגלית", "אל תשני את הקול",
+  it.each(["I want a lily", "עמוס","רוצה לדבר עם עמוס","רוצה לדבר עם אדריאן","אני אדם","איך אומרים דוד באנגלית","אני לא רוצה לדבר עם יונתן","David", "I'm a woman", "אני גבר", "יש לי מורה אישה", "מה זה קול נשי באנגלית", "אל תשני את הקול",
     "לא רוצה קול נשי", "אני לא רוצה להחליף לקול גברי", "Don't change your voice", "I do not want a female teacher",
     "How do you say male voice?", "My teacher is a man", "Noa", "Are you a woman?", "No, change the voice",
     "תדבר לאט", "Change my address", "קול נשי או קול גברי", "אני רוצה ללמוד עם אמא שלי"])
@@ -107,4 +110,33 @@ it("clarifies a person request and switches immediately on explicit voice comman
  expect(f.calls.at(-1)?.voice).toBe("daniel");
  await f.turn("תביאי לי קול אחר.");
  expect(f.calls.at(-1)?.voice).toBe("noa");
+});
+
+it("plays each selected local voice on the same call and remembers only successful selections",async()=>{
+ const f=fixture("active"), saved:string[]=[];
+ f.config.blue!.onChoice=v=>saved.push(v);
+ await f.turn("איזה קולות יש?");
+ expect(f.calls.at(-1)?.text).toContain("אדם, דוד, יונתן");
+ await f.turn("דוד");
+ for (const name of ["מיכאל","איתן","אדם","יונתן","אריאל","מאיה","שירה","תמר","שרה","יעל","אמה","לילי","נועה","דניאל"]) {
+   await f.turn("רוצה לדבר עם "+name);
+ }
+ expect(saved).toEqual(["david","michael","ethan","adam","jonathan","ariel","maya","shira","tamar","sara","yael","emma","lily","noa","daniel"]);
+ expect(f.calls.slice(1).map(x=>x.voice)).toEqual(saved);
+ expect(f.calls.every(x=>!x.voiceId)).toBe(true);
+});
+it("does not confuse teacher selection with caller address",async()=>{
+ const f=fixture("active");
+ f.config.blue!.address="female";
+ for(const name of ["דניאל","אדם","מיכאל","נועה"]){
+   await f.turn("אני רוצה לדבר עם "+name);
+   await f.engine["speak"]("שלום, אני יַנקי מספיקול. נוח לך?",new AbortController().signal);
+   expect(f.calls.at(-1)?.text).toContain("יַנקי מְסְפִיקוֹל. נוח לָךְ?");
+ }
+});
+it("does not persist a failed voice switch",async()=>{
+ const f=fixture("failed"), saved:string[]=[];
+ f.config.blue!.onChoice=v=>saved.push(v);
+ await f.turn("אפשר לדבר עם אריאל?");
+ expect(saved).toEqual([]);
 });

@@ -386,6 +386,24 @@ describe("authenticated service minutes",()=>{
  const question="כמה דקות נשארו לי?";
  const usage=(call:string,product:string,seconds:number,receipt:string|null=null,pending=false)=>
   db.sql.prepare("INSERT INTO usage_allocations VALUES(?,'service-owner',?,?,?,?,?)").run(call,product,receipt,seconds,pending?null:seconds,new Date().toISOString());
+ it("reports only active primary-number grants and admits an exhausted caller through the lesson menu",async()=>{
+  const {minutes,admission}=await prepare();
+  usage("trial","school",420);
+  const key="teacher-unmetered:"+admission.callerHash;
+  const grant={customer_id:admission.customerId};
+  await b.putSetting(key,grant);
+  expect(await minutes.answer(question)).toContain("ללא מכסת דקות");
+  expect(await minutes.answer(question)).toContain("לכל שיחה יש מגבלת זמן");
+  const entry="granted-lesson";
+  expect(await callback("school",entry)).toMatchObject({goTo:"/7"});
+  expect(await consumeTutorAdmission(env,callFrame(entry))).toBe(true);
+  const customer=await b.customerForCall(entry);
+  expect(customer).toBe(admission.customerId);
+  const {selected_bot}=await b.loadContext(entry);
+  expect(await b.reserveCall(customer!,selected_bot,entry,600,"voice",false,phone))
+    .toEqual({mode:"unrestricted",seconds:600});
+  expect(count("sales_receipts")).toBe(0);
+ });
  it("counts the shared opening and trial pool once, down to one usable second",async()=>{
   const {minutes}=await prepare();
   expect(await minutes.answer(question)).toContain("7 דקות");

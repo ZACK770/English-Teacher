@@ -1116,6 +1116,10 @@ describe("CRM read-only endpoints", () => {
     expect((await request("people/person1", false)).ok).toBe(false);
     save({ voice_estimate: "female", teacher_voices: { basic: "daniel" } });
     expect(await card()).toMatchObject({ voice_estimate: "female", teacher_voices: ["daniel"] });
+    save({ voice_estimate: "female", teacher_voices: { basic:"ariel", advanced:"adam", duplicate:"adam",
+      a:"jonathan", b:"ethan", c:"michael", d:"david", unknown:"constructor" } });
+    expect(await card()).toMatchObject({ voice_estimate: "female",
+      teacher_voices: ["adam", "david", "jonathan", "ethan", "michael", "ariel"] });
     save({ voice_estimate: "noa", teacher_voices: ["daniel"] });
     expect(await card()).toMatchObject({ voice_estimate: null, teacher_voices: [] });
   });

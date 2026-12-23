@@ -1,6 +1,5 @@
 import type { Env } from "./env";
-
-type Voice = "noa" | "daniel";
+import { isBlueVoice, type BlueVoice } from "./blue-voices";
 
 // A phone profile is often a shared bot (e.g. isaac-basic), never a customer
 // identity. Keep each choice in the account preferences cleared by CRM reset.
@@ -13,22 +12,22 @@ function preference(customerId: string, profileId: string) {
   return { key: "ivr:preferences:" + customerId, path: '$.teacher_voices."' + profileId + '"' };
 }
 
-export async function loadTeacherVoice(db: Env["DB"], customerId: string, profileId: string): Promise<Voice | undefined> {
+export async function loadTeacherVoice(db: Env["DB"], customerId: string, profileId: string): Promise<BlueVoice | undefined> {
   const scope = preference(customerId, profileId);
   if (!scope) return;
   try {
     const row = await db.prepare("SELECT json_extract(body, ?) AS voice FROM console_settings WHERE id=?")
       .bind(scope.path, scope.key).first<{ voice: unknown }>();
-    if (row?.voice === "noa" || row?.voice === "daniel") return row.voice;
+    if (isBlueVoice(row?.voice)) return row.voice;
   } catch {
     // A missing or damaged preference must not block a lesson.
     return;
   }
 }
 
-export async function saveTeacherVoice(db: Env["DB"], customerId: string, profileId: string, voice: Voice): Promise<void> {
+export async function saveTeacherVoice(db: Env["DB"], customerId: string, profileId: string, voice: BlueVoice): Promise<void> {
   const scope = preference(customerId, profileId);
-  if (!scope || (voice !== "noa" && voice !== "daniel")) return;
+  if (!scope || !isBlueVoice(voice)) return;
   // Atomic path update preserves existing preferences and concurrent profile changes.
   const result = await db.prepare(`INSERT INTO console_settings(id,body) VALUES (?,json_set('{}',?,?))
     ON CONFLICT(id) DO UPDATE SET body=json_set(console_settings.body,?,?)

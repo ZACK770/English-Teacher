@@ -1,3 +1,4 @@
+import {BLUE_VOICES, isBlueVoice} from "../src/blue-voices";
 import {DatabaseSync} from "node:sqlite";
 import {afterEach, expect, it} from "vitest";
 import type {Env} from "../src/env";
@@ -33,6 +34,25 @@ it("isolates shared bots by account and preserves other profile choices and lear
   expect(await loadTeacherVoice(db, "account-a", "isaac-basic")).toBe("daniel");
   const row = sql.prepare("SELECT body FROM console_settings WHERE id=?").get("ivr:preferences:account-a");
   expect(JSON.parse(String(row?.body))).toEqual({pace:"slow", teacher_voices:{"isaac-basic":"daniel","isaac-advanced":"noa"}});
+});
+
+it("round-trips every supported Blue voice and rejects untrusted IDs without changing the selection", async () => {
+  const {db} = fixture();
+  expect(BLUE_VOICES).toEqual({
+    noa:"נועה", daniel:"דניאל", adam:"אדם", david:"דוד",
+    jonathan:"יונתן", ethan:"איתן", michael:"מיכאל", ariel:"אריאל",
+    maya:"מאיה",shira:"שירה",tamar:"תמר",sara:"שרה",yael:"יעל",emma:"אמה",lily:"לילי",
+  });
+  for (const id of Object.keys(BLUE_VOICES)) {
+    if (!isBlueVoice(id)) throw new Error("catalog voice rejected");
+    await saveTeacherVoice(db, "account-a", "basic", id);
+    expect(await loadTeacherVoice(db, "account-a", "basic")).toBe(id);
+  }
+  for (const value of ["constructor", "__proto__", "toString", "Noa", "adam ", "אדם", null, undefined, ["noa"], {}]) {
+    expect(isBlueVoice(value)).toBe(false);
+    await saveTeacherVoice(db, "account-a", "basic", value as never);
+  }
+  expect(await loadTeacherVoice(db, "account-a", "basic")).toBe("lily");
 });
 
 it("never persists an unscoped, anonymous or phone-based choice", async () => {
