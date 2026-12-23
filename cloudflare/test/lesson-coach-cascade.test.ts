@@ -55,13 +55,13 @@ describe("pre-generation hook in the actual CascadeLive engine", () => {
     await f.engine.connect();
     try {
       f.engine.startGreeting("Start now");await f.complete();
-      expect(f.spoken.join(" ")).toContain("ספיקול");
+      expect(f.spoken.join(" ")).toContain("יַנקי מְסְפִיקוֹל");
       f.spoken.length=0;
       f.input("אני לא מבין, תדבר לאט, פחות מילים");const events=await f.complete();
       expect(f.spoken).toEqual(["Good job!","Try again."]);
       expect(JSON.stringify(events)).not.toContain("ספיקול");
       f.input("מי אתה?");await f.complete();
-      expect(f.spoken.join(" ")).toContain("ספיקול");
+      expect(f.spoken.join(" ")).toContain("יַנקי מְסְפִיקוֹל");
       expect(f.modelRequests.at(-1).messages.at(-2).content).toBe("Good job! Try again.");
     } finally {f.engine.close();}
   });
