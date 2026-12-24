@@ -388,7 +388,12 @@ export class CallSession {
       return pilotLab(request,this.env,"calls");
     }
     if (isPilot && path === "/v1/internal/pilot-ready") {
-      return Response.json({ ok: true, configured: Boolean((await this.pilotCallConfig()).cascade) });
+      return Response.json({
+        ok: true, configured: Boolean((await this.pilotCallConfig()).cascade),
+        ...(this.env.pilotRestaurantWaiter ? {
+          restaurant_joe_configured: Boolean(this.env.BLUE_TTS_URL && this.env.BLUE_TTS_TOKEN),
+        } : {}),
+      });
     }
     if (isPilot && ["/v1/admin/pilot/settings", "/v1/internal/school-voice"].includes(path)) {
       return this.pilotSettings(request);

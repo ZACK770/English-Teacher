@@ -29,9 +29,14 @@ import {schoolConversationHelp, stockSchoolRefusal, refusalRecovery} from "./sch
 import { SCHOOL_SCOPE_FINAL } from "./content-rules";
 import type { GeminiPart, SchoolDirectInput } from "./school-direct-gemini";
 
+import type { BlueVoice } from "./blue-voices";
+import { RestaurantRoleplay, type RestaurantLevel, type RestaurantTurn, type RestaurantWaiter, type PiperWaiter } from "./restaurant-roleplay";
+
 type Message = Record<string, unknown>;
 export type CascadeConfig = {
   schoolVad?: boolean;
+  restaurantRoleplay?: RestaurantLevel;
+  restaurantWaiter?: RestaurantWaiter;
   trialRoute?: boolean;
   trialFallback?: boolean;
   blue?: SchoolBlue;
@@ -191,6 +196,7 @@ export async function synthesizeCascadeNotice(config: CascadeConfig, text: strin
 export class CascadeLive {
   readonly resumeHandle = null;
   private readonly events = new AsyncQueue<GeminiEvent>();
+  private readonly restaurant?: RestaurantRoleplay;
   private readonly history: Message[] = [];
   // Interrupted turns never enter assistant history. Track only real PCM
   // output, without giving credit for a completed turn or discarding input.
@@ -258,6 +264,7 @@ export class CascadeLive {
     private readonly playbackRemainingMs?: () => number,
   ) {
     this.setup = setup.setup ?? {};
+    if (config.restaurantRoleplay) this.restaurant = new RestaurantRoleplay(config.restaurantRoleplay, config.restaurantWaiter);
     if (config.schoolVad) { this.vad = new SchoolVad(); this.barge = new LessonBarge(); }
     this.tuning = resolveTurnTuning(config.tuning);
   }
@@ -522,7 +529,7 @@ export class CascadeLive {
   }
 
   startGreeting(text: string) {
-    if (this.config.trialRoute) this.launch(text, false, false, true);
+    if (this.restaurant || this.config.trialRoute) this.launch(text, false, false, true);
     else this.prompt(text);
   }
   restoreConversation(previous: CascadeLive) {
@@ -715,12 +722,17 @@ export class CascadeLive {
       : consent==="no" ? "בסדר, נמשיך עם אותו קול." : canRespond && (this.config.blue || this.schoolScope || this.schoolFaq)
       ? teacherVoiceReply(voiceRequest, this.config.blue) : undefined;
     this.syncTeacherVoice();
+    // For this rehearsal, help belongs to the scene controller. Keep the
+    // ordinary stop, scope, voice and verified service handlers available.
+    const restaurantTurn = this.restaurant && !scopeTopic && !mixedStop && !voiceReply &&
+      (canRespond || (!learner && trialOpening));
     // The same local reply path as an FAQ: no grading, LLM, or tool action.
     const faq = voiceReply ?? (canRespond && this.schoolFaq ? schoolFaqReply(text, this.schoolFaq) : undefined)
-      ?? (canRespond && this.schoolScope ? schoolConversationHelp(text,this.previousSchoolReply()) : undefined);
+      ?? (canRespond && this.schoolScope && !restaurantTurn ? schoolConversationHelp(text,this.previousSchoolReply()) : undefined);
+    const scene = restaurantTurn && !faq ? this.restaurant : undefined;
     if (scopeTopic || faq) this.coach?.tutorInterrupted();
     if (learner) this.schoolScope?.trialInvite?.observe(text);
-    if (learner && this.coach && !scopeTopic && !faq) {
+    if (learner && this.coach && !scopeTopic && !faq && !scene) {
       const started = performance.now();
       try {
         if (!this.tutorPlaybackDrained()) this.coach.tutorInterrupted();
@@ -739,17 +751,72 @@ export class CascadeLive {
     this.generation = generation;
     // An optional, separately configured assessor gets only the ambiguous final turn.
     // Shadow never waits; active is bounded and must be separately validated.
-    const semanticInput = faq ? undefined : this.coach?.takeSemanticCandidate();
-    void this.answerWithCoach(text, generation.signal, decision, semanticInput, scopeTopic, learner, faq, trialOpening).catch(error => {
+    const semanticInput = faq || scene ? undefined : this.coach?.takeSemanticCandidate();
+    const reply = scene
+      ? this.answerRestaurant(learner ? scene.reply(text) : scene.opening(), generation.signal)
+      : this.answerWithCoach(text, generation.signal, decision, semanticInput, scopeTopic, learner, faq, trialOpening);
+    void reply.catch(error => {
       if (!generation.signal.aborted) {
         const message = error instanceof Error ? error.message : "";
-        const cause = /^(?:openrouter_(?:\d{3}|stream)|inworld_(?:\d{3}|stream)|google_tts_(?:\d{3}|empty|invalid_audio))$/.test(message) ? message : "cascade_response_failed";
+        const cause = /^(?:restaurant_voice_unavailable|openrouter_(?:\d{3}|stream)|inworld_(?:\d{3}|stream)|google_tts_(?:\d{3}|empty|invalid_audio))$/.test(message) ? message : "cascade_response_failed";
         console.warn("Teacher pilot response failed", cause);
         this.close(cause);
       }
     }).finally(() => {
       if (this.generation === generation) this.generation = null;
     });
+  }
+
+  private async answerRestaurant(turn: RestaurantTurn, signal: AbortSignal) {
+    const lines = turn.order
+      ? [{ speaker: "waiter" as const, text: await this.restaurantConfirmation(turn.order, signal) }]
+      : turn.lines;
+    let previousSpeaker: "coach" | "waiter" | undefined;
+    for (const { speaker, text } of lines) {
+      if (signal.aborted) return;
+      if (previousSpeaker && previousSpeaker !== speaker) {
+        const pauseMs = 380;
+        this.audioUntil = Math.max(Date.now(), this.audioUntil) + pauseMs;
+        this.events.push({ type: "audio", pcm24k: new Uint8Array(48 * pauseMs) });
+      }
+      this.events.push({ type: "transcript", role: "tutor", text, rawText: text, sceneSpeaker: speaker });
+      const piper = speaker === "waiter" && typeof this.config.restaurantWaiter === "object"
+        ? this.config.restaurantWaiter : undefined;
+      await this.speak(text, signal, false, this.restaurant?.voiceFor(speaker, this.config.blue?.blueVoice), piper);
+      previousSpeaker = speaker;
+    }
+    if (!signal.aborted) {
+      if (turn.order) this.restaurant?.markServed();
+      this.events.push({ type: "transcript", role: "tutor", text: "", finished: true });
+      this.events.push({ type: "turn_complete" });
+    }
+  }
+
+  private async restaurantConfirmation(order: NonNullable<RestaurantTurn["order"]>, signal: AbortSignal) {
+    const drink = order.drink + (order.withoutIce ? " without ice" : "");
+    const choices = [`Here's your ${drink}.`, `Here you go. One ${drink}.`, `There you are. One ${drink}.`];
+    try {
+      const res = await this.request(LLM_URL, {
+        method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+        headers: { Authorization: "Bearer " + this.config.openrouterKey, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: this.config.model, max_tokens: 12,
+          messages: [
+            { role: "system", content: "You are a waiter. Pick the most natural line to say after receiving this order. Return just its number, 1, 2, or 3." },
+            { role: "user", content: choices.map((line, index) => `${index + 1}. ${line}`).join("\n") },
+          ],
+          ...modelRoute(this.config, true),
+        }),
+      });
+      if (res.ok) {
+        const result = await res.json() as { choices?: { message?: { content?: string } }[] };
+        const id = result.choices?.[0]?.message?.content?.trim() ?? "";
+        if (/^[123]$/.test(id)) return choices[Number(id) - 1];
+      }
+    } catch {
+      // A provider problem must not change the learner's order or role.
+    }
+    return choices[0];
   }
 
   private async answerWithCoach(text: string, signal: AbortSignal, decision?: CoachDecision, input?: SemanticInput, scopeTopic?: ReturnType<typeof restrictedSchoolTopic>, learner = false, faq?: string, trialOpening = false) {
@@ -1213,7 +1280,7 @@ export class CascadeLive {
     });
   }
 
-  private async speak(text: string, signal: AbortSignal, notice = false) {
+  private async speak(text: string, signal: AbortSignal, notice = false, sceneVoice?: BlueVoice, piper?: PiperWaiter) {
     // A queued sentence may reach the synthesis chain after a barge-in.
     if (signal.aborted) return;
     let noted = false;
@@ -1235,14 +1302,25 @@ export class CascadeLive {
     };
     if (this.schoolScope || this.config.blue)
       text = addressSpeech(utterance, this.config.blue?.address);
+    if (piper) {
+      const audio = await piper.synthesize(text, signal);
+      if (signal.aborted) return;
+      if (!audio.byteLength || audio.byteLength % 2) throw Error("restaurant_voice_unavailable");
+      emitAudio(audio);
+      return;
+    }
     const blue = this.config.blue;
+    if (sceneVoice && (!blue || blue.failed || this.speechFallbackIndex !== null)) {
+      throw Error("restaurant_voice_unavailable");
+    }
     if (blue && !blue.failed && this.speechFallbackIndex === null) {
       let sent = false;
       try {
-        const requested = blue.blueVoice;
-        await streamSchoolBlue(this.request, blue, text, signal, pcm => {
+        const requested = sceneVoice ?? blue.blueVoice;
+        const delivery = sceneVoice ? { ...blue, blueVoice: sceneVoice } : blue;
+        await streamSchoolBlue(this.request, delivery, text, signal, pcm => {
           if (signal.aborted) return;
-          if (!sent && blue.pendingChoice === requested && requested === blue.blueVoice) {
+          if (!sceneVoice && !sent && blue.pendingChoice === requested && requested === blue.blueVoice) {
             blue.pendingChoice = undefined;
             blue.onChoice?.(requested);
           }
@@ -1252,6 +1330,7 @@ export class CascadeLive {
         return;
       } catch {
         if (signal.aborted) return;
+        if (sceneVoice) throw Error("restaurant_voice_unavailable");
         blue.failed = true;
         this.syncTeacherVoice();
         text = failedVoiceReply(text);

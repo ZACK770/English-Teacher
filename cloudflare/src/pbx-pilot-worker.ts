@@ -1,6 +1,16 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "./env";
-export { default, CallSession } from "./pbx-pilot-entry";
+import { CallSession as SharedCallSession } from "./call";
+import { piperJoeForPilot } from "./pilot-restaurant-audio";
+export { default } from "./pbx-pilot-entry";
+
+export class CallSession extends SharedCallSession {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env.PBX_PILOT_RESTAURANT_REHEARSAL === "1"
+      ? { ...env, pilotRestaurantWaiter: piperJoeForPilot }
+      : env);
+  }
+}
 
 export class SchoolVoiceSettings extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
