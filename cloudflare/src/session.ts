@@ -368,6 +368,15 @@ export class TutorSession {
         await pilotLog(this.env,"caller_not_authorized");
         return;
       }
+      if (cascadePilot && !this.pilotBrowser && isCh14Owner(start.caller) &&
+          this.env.pilotRestaurantWaiter && this.cascadeConfig) {
+        const rehearsal = await schoolBlue({
+          ...this.cascadeConfig, voice: "Amos", speech: "inworld", googleKey: undefined,
+          restaurantRoleplay: "guided", restaurantWaiter: this.env.pilotRestaurantWaiter,
+        }, this.env, async () => true);
+        if (!rehearsal.blue) throw new Error("Pilot restaurant teacher voice unavailable");
+        this.cascadeConfig = rehearsal;
+      }
       helpEligible = !this.portal && !this.pilotBrowser && !cascadePilot && !testChannel;
       this.callerPhone = this.portal ? "" : start.caller;
       this.leaseCallId = start.callId;
@@ -413,6 +422,7 @@ export class TutorSession {
         model: this.cascadeConfig.model, voice: this.cascadeConfig.voice,
         speech_model:this.cascadeConfig.inworldModel,speech_language:this.cascadeConfig.speechLanguage, speech: this.cascadeConfig.speech==="soniox"?"Soniox":this.cascadeConfig.googleKey ? ("Google "+googleVoiceModel(this.cascadeConfig.voice)) : "Inworld",
         transcript_enabled: this.env.PBX_PILOT_CAPTURE === "1",
+        ...(this.cascadeConfig.restaurantRoleplay === "guided" ? { rehearsal: "restaurant_joe" } : {}),
       } : {});
       const defaults = profileId === this.s.adultStudentId ? adultControls(this.s.storeTranscripts) : controlsFromSettings(this.s.storeTranscripts);
       this.controls = await this.progress.loadControls(profileId, defaults);

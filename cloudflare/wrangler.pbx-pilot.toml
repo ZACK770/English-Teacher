@@ -11,8 +11,14 @@ routes = [
   { pattern = "speakool.net/dashboard/pilot-888*", zone_name = "speakool.net" }
 ]
 
+[[rules]]
+type = "Data"
+globs = ["**/pilot-assets/*.pcm"]
+fallthrough = true
+
 [vars]
 PBX_CASCADE_PILOT = "1"
+PBX_PILOT_RESTAURANT_REHEARSAL = "1"
 PHONE_YIDDISH_PAUSED = "on"
 CONTENT_SAFETY_MODE = "on"
 STORE_TRANSCRIPTS = "0"

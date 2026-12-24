@@ -6,7 +6,7 @@ export type GeminiEvent =
   | { type: "audio"; pcm24k: Uint8Array; notice?: true }
   | { type: "interrupted"; pause_ms?: number; cause?: "acoustic" | "draft" | "final" | "prompt" | "stt_failure" }
   | { type: "pilot_interruption"; phase: "candidate" | "resumed"; elapsed_ms: number }
-  | { type: "transcript"; role: "learner" | "tutor"; text: string; rawText?: string; finished?: boolean }
+  | { type: "transcript"; role: "learner" | "tutor"; text: string; rawText?: string; finished?: boolean; sceneSpeaker?: "coach" | "waiter" }
   | { type: "interim_transcript"; text: string }
   | { type: "voice_activity"; activity: "start" | "end"; offset_ms: number | null }
   | { type: "lesson_coach"; details: CoachEvent }

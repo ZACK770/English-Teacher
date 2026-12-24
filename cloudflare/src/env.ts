@@ -1,3 +1,4 @@
+import type { PiperWaiter } from "./restaurant-roleplay";
 import type { TurnTuning } from "./turn-tuning";
 export type PilotInterruption = "legacy" | "observe" | "adaptive" | "adaptive_clear";
 
@@ -22,6 +23,9 @@ export interface Env {
   LESSON_COACH_SEMANTIC_MODE?: "off" | "shadow" | "active";
   SCHOOL_TEACHER_SPEED?: string;
   PBX_CASCADE_PILOT?: string;
+  PBX_PILOT_RESTAURANT_REHEARSAL?: string;
+  // In-process dependency supplied by the isolated 888 worker only.
+  pilotRestaurantWaiter?: PiperWaiter;
   PBX_PILOT_SONIOX_KEY?: string;
   PBX_PILOT_OPENROUTER_KEY?: string;
   OPENROUTER_MANAGEMENT_API_KEY?: string;

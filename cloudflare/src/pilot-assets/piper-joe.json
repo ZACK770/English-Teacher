@@ -1,0 +1,90 @@
+{
+  "Hi! What can I get you to drink?": [
+    0,
+    39938
+  ],
+  "Yes, we have cola.": [
+    39938,
+    28978
+  ],
+  "Here's your cola.": [
+    68916,
+    22848
+  ],
+  "Here you go. One cola.": [
+    91764,
+    36410
+  ],
+  "There you are. One cola.": [
+    128174,
+    37524
+  ],
+  "Here's your cola without ice.": [
+    165698,
+    31952
+  ],
+  "Here you go. One cola without ice.": [
+    197650,
+    46626
+  ],
+  "There you are. One cola without ice.": [
+    244276,
+    48112
+  ],
+  "Yes, we have coke.": [
+    292388,
+    28978
+  ],
+  "Here's your coke.": [
+    321366,
+    19320
+  ],
+  "Here you go. One coke.": [
+    340686,
+    34366
+  ],
+  "There you are. One coke.": [
+    375052,
+    36224
+  ],
+  "Here's your coke without ice.": [
+    411276,
+    29350
+  ],
+  "Here you go. One coke without ice.": [
+    440626,
+    44582
+  ],
+  "There you are. One coke without ice.": [
+    485208,
+    45882
+  ],
+  "Yes, we have water.": [
+    531090,
+    29164
+  ],
+  "Here's your water.": [
+    560254,
+    20806
+  ],
+  "Here you go. One water.": [
+    581060,
+    34924
+  ],
+  "There you are. One water.": [
+    615984,
+    36224
+  ],
+  "Here's your water without ice.": [
+    652208,
+    30280
+  ],
+  "Here you go. One water without ice.": [
+    682488,
+    47184
+  ],
+  "There you are. One water without ice.": [
+    729672,
+    48856
+  ]
+}
